@@ -77,6 +77,8 @@ const DEFAULT_OPTIONS = Object.freeze({
   thank_you_message: null,
   auto_select_region: true,
   auto_select_variant: true,
+  // The storefront's Arabic speaks to a woman ("اكتبي", "اختاري").
+  address_feminine: false,
 });
 
 const localized = (max) =>
@@ -109,6 +111,7 @@ const checkoutFormSettingsKeys = {
   thank_you_message: Joi.string().trim().max(500).allow(null, '').optional(),
   auto_select_region: Joi.boolean().allow(null).optional(),
   auto_select_variant: Joi.boolean().allow(null).optional(),
+  address_feminine: Joi.boolean().allow(null).optional(),
 };
 
 /** What the checkout body may carry for the fields with no column of their own. */
@@ -205,6 +208,7 @@ function resolveCheckoutForm(workspace) {
     thank_you_message: text(stored.thank_you_message) || null,
     auto_select_region: bool('auto_select_region'),
     auto_select_variant: bool('auto_select_variant'),
+    address_feminine: bool('address_feminine'),
   };
 }
 
