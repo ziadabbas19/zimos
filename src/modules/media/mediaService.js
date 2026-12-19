@@ -7,7 +7,9 @@ const logger = require('../../core/utils/logger');
 const { AppError, NotFoundError } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
 const { getStorage, UPLOAD_ROOT } = require('./storage');
+const queue = require('../../core/queue');
 const { processMerchantImage } = require('./imageProcessing');
+const { thumbnailFor } = require('./mediaThumbnails');
 
 const Op = db.Sequelize.Op;
 
@@ -101,6 +103,7 @@ async function storeImage(workspaceId, file, req) {
     path,
     mimeType: sig.mime,
     sizeBytes: processed.length,
+    ...(isModel || video ? {} : await thumbnailFor({ workspaceId, url, path, mimeType: sig.mime }, processed)),
   });
 
   const result = { id: asset.id, url, path, mimeType: sig.mime, size: processed.length };
@@ -123,6 +126,7 @@ async function storeImage(workspaceId, file, req) {
 const toPublicAsset = (row) => ({
   id: row.id,
   url: row.url,
+  thumbnailUrl: row.thumbnailUrl || null,
   mimeType: row.mimeType,
   size: row.sizeBytes,
   createdAt: row.createdAt,
@@ -157,6 +161,11 @@ async function listMedia(workspaceId, { limit = DEFAULT_LIMIT, before } = {}) {
   });
   const hasMore = rows.length > limit;
   const page = rows.slice(0, limit);
+  if (page.some((row) => !row.thumbnailUrl && row.mimeType.startsWith('image/'))) {
+    await queue
+      .add('io', 'media.thumbnails', { workspaceId }, { workspaceId, dedupeKey: `media-thumbnails:${workspaceId}` })
+      .catch((err) => logger.warn(`media thumbnails not queued: ${err.message}`, { workspaceId }));
+  }
   return {
     media: page.map(toPublicAsset),
     nextCursor: hasMore ? page[page.length - 1].id : null,
@@ -178,6 +187,7 @@ async function deleteMedia(workspaceId, mediaId, req) {
 
   try {
     await getStorage().remove(asset.path);
+    if (asset.thumbnailPath) await getStorage().remove(asset.thumbnailPath);
   } catch (err) {
     logger.error(`media delete: stored object "${asset.path}" was not removed: ${err.message}`, {
       workspaceId,

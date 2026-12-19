@@ -454,6 +454,20 @@ device (`push/pushDigest.js`). Off: nothing of it, and the bell is as before.
   slug as well as its id (they refused the slug with 422, so a store on its own address
   drew no rewards bar in the cart).
 
+### Products on an offer
+- `GET /store/:id/products?onOffer=true`: only products on an active bundle or in an
+  active combo. Each then carries `bundleSaving: { quantity, fullAmount, totalAmount } | null`,
+  the most its bundle saves (minor units).
+
+### Media library
+- Each item has `thumbnailUrl` (migration 755): a 480px WebP, or the picture itself when
+  it is an icon or a GIF; null until an older picture gets its copy.
+- Imported products' pictures are copied into the library by a job after the import. For
+  stores imported before: `node scripts/copy-product-images.js --workspace <uuid> [--apply]`.
+
+### Order form
+- `checkout_settings.address_feminine` (false): the storefront's Arabic speaks to a woman.
+
 ### Product addresses
 - A product or collection named in Arabic gets its name in Latin letters as its slug
   ("ساعة" → `sa3a`) instead of `product`, `product-2`. Existing slugs stay.
