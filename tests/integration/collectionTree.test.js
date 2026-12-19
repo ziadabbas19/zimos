@@ -141,8 +141,9 @@ describe('collection tree', () => {
     const first = await ctx.create({ name: 'قمصان' });
     const second = await ctx.create({ name: 'بناطيل رجالي' });
     const latin = await ctx.create({ name: 'Summer — 2026 ' });
-    expect(first.slug).toBe('collection');
-    expect(second.slug).toBe('collection-2');
+    expect(first.slug).toBe('qmsan');
+    expect(second.slug).toBe('bnatyl-rgaly');
+    expect((await ctx.create({ name: '夏服' })).slug).toBe('collection');
     expect(latin.slug).toBe('summer-2026');
   });
 
@@ -150,9 +151,23 @@ describe('collection tree', () => {
     const ctx = await setup();
     const create = (name) =>
       request(app).post(`${ctx.base}/products`).set(ctx.H).send({ name }).then((res) => res.body.product.slug);
-    expect(await create('قميص كتان أبيض')).toBe('product');
-    expect(await create('ساعة')).toBe('product-2');
+    expect(await create('قميص كتان أبيض')).toBe('qmys-ktan-abyd');
+    expect(await create('ساعة')).toBe('sa3a');
+    expect(await create('ساعة')).toBe('sa3a-2');
+    expect(await create('夏服')).toBe('product');
     expect(await create('Linen shirt')).toBe('linen-shirt');
+  });
+
+  it('changes a product address, refusing one already taken', async () => {
+    const ctx = await setup();
+    const make = (name) => request(app).post(`${ctx.base}/products`).set(ctx.H).send({ name }).then((res) => res.body.product);
+    const patch = (id, slug) => request(app).patch(`${ctx.base}/products/${id}`).set(ctx.H).send({ slug });
+    const [shirt, watch] = [await make('Linen shirt'), await make('ساعة')];
+    expect((await patch(watch.id, 'Gold Watch')).body.product.slug).toBe('gold-watch');
+    const taken = await patch(shirt.id, 'gold-watch');
+    expect(taken.status).toBe(409);
+    expect(taken.body.error.code).toBe('SLUG_TAKEN');
+    expect((await patch(shirt.id, shirt.slug)).status).toBe(200);
   });
 
   it('lists the option names in use', async () => {

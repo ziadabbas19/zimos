@@ -454,6 +454,12 @@ device (`push/pushDigest.js`). Off: nothing of it, and the bell is as before.
   slug as well as its id (they refused the slug with 422, so a store on its own address
   drew no rewards bar in the cart).
 
+### Product addresses
+- A product or collection named in Arabic gets its name in Latin letters as its slug
+  ("ساعة" → `sa3a`) instead of `product`, `product-2`. Existing slugs stay.
+- `PATCH /products/:id { slug }` writes the slug the same way; 409 `SLUG_TAKEN` when
+  another product has it. The old address redirects, as before.
+
 ### Element styles
 - `element.settings.style.*.buttonColor`: the words on a template band's buttons;
   `color` no longer reaches them.

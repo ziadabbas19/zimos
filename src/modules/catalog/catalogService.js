@@ -3,9 +3,10 @@
 const crypto = require('crypto');
 const db = require('../../db/models');
 const { scoped } = require('../../core/utils/scopedRepository');
-const { AppError, NotFoundError, ValidationError } = require('../../core/errors/AppError');
+const { AppError, ConflictError, NotFoundError, ValidationError } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
 const slugify = require('../../core/utils/slugify');
+const latinLetters = require('../../core/utils/latinLetters');
 const inventoryService = require('../inventory/inventoryService');
 const { resolveProductShipping } = require('../shipping/shippingRules');
 const { MAX_COLLECTION_DEPTH, findTreeProblem } = require('./collectionTree');
@@ -37,13 +38,13 @@ function productShippingFields(current, data) {
 }
 
 /**
- * A URL slug for a new product or collection. slugify keeps ASCII word
- * characters only, so an all-Arabic name comes back as "-" (several words) or
- * the generic "workspace" (one word) — which then shows in the store's URLs.
- * Anything with no Latin letter or digit left gets `fallback` instead.
+ * A URL slug for a new product or collection, an Arabic name in Latin letters
+ * (latinLetters). slugify keeps ASCII word characters only, so a name in any
+ * other script comes back as "-" (several words) or the generic "workspace"
+ * (one word). Anything with no Latin letter or digit left gets `fallback`.
  */
 function slugFor(source, fallback) {
-  const slugged = slugify(source);
+  const slugged = slugify(latinLetters(source));
   if (slugged === 'workspace' && !/workspace/i.test(source)) return fallback;
   const trimmed = slugged.replace(/^-+|-+$/g, '');
   return /[a-z0-9]/i.test(trimmed) ? trimmed : fallback;
@@ -227,6 +228,12 @@ async function updateProduct(workspaceId, productId, data, req) {
     });
     const before = product.toJSON();
     const { shippingMode, shippingExtraAmount, ...rest } = data;
+    if (rest.slug !== undefined && rest.slug !== before.slug) {
+      // Written the same way as a new one's; the old address redirects (modules/urlRedirects).
+      rest.slug = slugFor(rest.slug, before.slug);
+      const taken = rest.slug !== before.slug && (await db.Product.count({ where: { workspaceId, slug: rest.slug }, transaction: t }));
+      if (taken) throw new ConflictError('Another product already has this address', 'SLUG_TAKEN');
+    }
     await product.update(
       { ...rest, ...productShippingFields(before, { shippingMode, shippingExtraAmount }) },
       { transaction: t }
