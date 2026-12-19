@@ -91,6 +91,7 @@ describe('media library', () => {
     expect(all.body.media[0]).toEqual({
       id: expect.any(String),
       url: expect.any(String),
+      thumbnailUrl: expect.any(String),
       mimeType: 'image/png',
       size: expect.any(Number),
       createdAt: expect.any(String),
