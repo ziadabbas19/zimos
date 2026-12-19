@@ -454,6 +454,16 @@ device (`push/pushDigest.js`). Off: nothing of it, and the bell is as before.
   slug as well as its id (they refused the slug with 422, so a store on its own address
   drew no rewards bar in the cart).
 
+### Cart and quantity offers within the stock
+- `POST /store/:ws/cart/items` and `PATCH /store/:ws/cart/items/:id`: 409
+  `INSUFFICIENT_STOCK` when the cart would hold more of a variant than can be sold,
+  counted in pieces over every line (offers and combos too), as the order reserves
+  them. A variant that oversells, or a pre-order within its limit, is not held back;
+  lowering a quantity always works. The message never says how many are left.
+- `GET /store/:ws/products/:id`: `offers` and `bundle.tiers` leave out the quantities the
+  product's stock can't fill (`bundle` is `null` when none is left); a sold-out product
+  keeps them.
+
 ### Cart rewards bar look and icons (migration 750)
 - `cart_reward_settings.bar_appearance` JSONB NULL: `{ mode: inherit | custom,
   custom: { shape: thin | thick | segmented, corners: rounded | square, fillColor,
