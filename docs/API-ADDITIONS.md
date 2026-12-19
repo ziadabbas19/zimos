@@ -454,6 +454,10 @@ device (`push/pushDigest.js`). Off: nothing of it, and the bell is as before.
   slug as well as its id (they refused the slug with 422, so a store on its own address
   drew no rewards bar in the cart).
 
+### Element styles
+- `element.settings.style.*.buttonColor`: the words on a template band's buttons;
+  `color` no longer reaches them.
+
 ### Facebook and Instagram videos
 - `GET /workspaces/:ws/video-link?url=` (any member, 20 a minute per user): where a share
   link leads (`facebook.com/share/…`, `fb.watch`, `instagram.com/share/…`,
