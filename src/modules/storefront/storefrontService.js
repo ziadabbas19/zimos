@@ -23,7 +23,7 @@ const { notHiddenSql } = require('../catalog/productPage');
  */
 
 // Any of these asks for the search / filter / sort listing (./productSearch.js).
-const LISTING_PARAMS = ['search', 'collection', 'minPrice', 'maxPrice', 'options', 'sort', 'page', 'facets'];
+const LISTING_PARAMS = ['search', 'collection', 'minPrice', 'maxPrice', 'options', 'sort', 'page', 'facets', 'onOffer'];
 
 function wantsListing(query) {
   if (LISTING_PARAMS.some((key) => query[key] !== undefined && query[key] !== '' && query[key] !== false)) return true;

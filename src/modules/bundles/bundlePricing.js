@@ -107,6 +107,27 @@ async function bundlesForProducts(workspaceId, productIds, transaction) {
   return out;
 }
 
+/**
+ * On public products of one list: `bundleSaving`, the most its bundle takes
+ * off and for how many pieces, priced on the product's cheapest variant the
+ * way the order prices it; null when no bundle takes anything off.
+ */
+async function addBundleSavings(workspaceId, products) {
+  const bundles = await bundlesForProducts(workspaceId, products.map((product) => product.id));
+  for (const product of products) {
+    const bundle = bundles.get(product.id);
+    const prices = (product.variants || []).map((variant) => Number(variant.priceAmount)).filter((price) => price > 0);
+    let best = null;
+    for (const tier of bundle && prices.length > 0 ? bundle.tiers : []) {
+      const priced = priceUnits(bundle.tiers, Array(tier.quantity).fill(Math.min(...prices)));
+      if (priced.discount > 0 && (!best || priced.discount > best.fullAmount - best.totalAmount)) {
+        best = { quantity: tier.quantity, fullAmount: priced.full, totalAmount: priced.full - priced.discount };
+      }
+    }
+    product.bundleSaving = best;
+  }
+}
+
 /** Splits `discount` over `amounts` in proportion, whole minor units, summing exactly. */
 function allocate(discount, amounts) {
   const total = amounts.reduce((sum, amount) => sum + amount, 0);
@@ -244,6 +265,7 @@ module.exports = {
   priceUnits,
   allocate,
   bundlesForProducts,
+  addBundleSavings,
   applyBundleTiers,
   presentBundle,
 };
