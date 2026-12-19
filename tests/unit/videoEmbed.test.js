@@ -37,6 +37,10 @@ describe('video addresses', () => {
     expect(parseVideoSource(parsed.src)).toMatchObject({ ok: true, provider, src });
   });
 
+  it('asks for the full address of a share link whose code is not the video’s', () => {
+    expect(parseVideoSource('https://www.instagram.com/share/reel/BAabc123')).toEqual({ ok: false, problem: 'short-link' });
+  });
+
   it('takes a direct video file from any https address, and from the store itself', () => {
     expect(parseVideoSource('https://cdn.example.com/clips/film.mp4')).toMatchObject({ ok: true, kind: 'file', src: 'https://cdn.example.com/clips/film.mp4' });
     expect(parseVideoSource('http://cdn.example.com/film.mp4')).toMatchObject({ ok: true, kind: 'file', src: 'https://cdn.example.com/film.mp4' });

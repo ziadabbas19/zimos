@@ -220,6 +220,8 @@ v1.use('/workspaces/:workspaceId/shipping/options', require('./modules/shipping/
 v1.use('/workspaces/:workspaceId/shipping', shippingRoutes);
 v1.use('/workspaces/:workspaceId/tax-rates', taxRoutes);
 v1.use('/workspaces/:workspaceId/websites', pagesRoutes);
+// Where a pasted Facebook / Instagram / TikTok share link leads (modules/pages/videoLinks.js).
+v1.use('/workspaces/:workspaceId/video-link', require('./modules/pages/videoLinks').router);
 v1.use('/workspaces/:workspaceId/funnels', funnelsRoutes);
 v1.use('/workspaces/:workspaceId/domains', domainsRoutes);
 // The theme catalog for this store (themes/themesCatalog.js).
