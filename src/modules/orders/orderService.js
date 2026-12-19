@@ -580,6 +580,7 @@ async function createOrder(workspaceId, payload, req, options = {}) {
     // against the code or automatic discount by what each saves — the same
     // decision the shipping quote showed the shopper (cartRewardCheckout.price).
     let reward = null;
+    let shippingReward = null;
     let rewardDiscount = 0;
     let rewardFreeShipping = false;
     const rewardSettings = cartRewards ? await require('../cartRewards/cartRewardService').activeSettings(workspaceId, { transaction }) : null;
@@ -595,6 +596,7 @@ async function createOrder(workspaceId, payload, req, options = {}) {
         transaction,
       });
       reward = decision.reward;
+      shippingReward = decision.shippingReward;
       rewardDiscount = decision.rewardDiscount;
       rewardFreeShipping = decision.freeShipping;
       if (discountRecord && !decision.keepCoupon) {
@@ -650,7 +652,10 @@ async function createOrder(workspaceId, payload, req, options = {}) {
 
     // The reward the order was given, kept with its name and what it saved, so the order page,
     // the invoice, the reports and any later edit read the same thing (cartRewards/cartRewardRules.snapshotEntry).
-    if (reward) discountsSnapshot = [...discountsSnapshot, require('../cartRewards/cartRewardRules').snapshotEntry(reward)];
+    // Free shipping given beside a discount is an entry of its own.
+    for (const given of [reward, shippingReward].filter(Boolean)) {
+      discountsSnapshot = [...discountsSnapshot, require('../cartRewards/cartRewardRules').snapshotEntry(given)];
+    }
     // `discountAmount` stays the code's (or automatic discount's) own, for its redemption; the order's holds the reward's too.
     const orderDiscountAmount = discountAmount + rewardDiscount;
     const totalAmount = subtotal - orderDiscountAmount + shippingAmount + taxAmount;

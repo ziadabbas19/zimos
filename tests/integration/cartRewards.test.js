@@ -125,6 +125,7 @@ describe('the settings', () => {
     const res = await ctx.api('put', '/cart-rewards').send({
       enabled: true,
       allowCouponStacking: true,
+      allowFreeShippingStacking: false,
       tiers: [
         { thresholdAmount: 100000, type: 'percent', value: 5, label: { ar: 'هدية', en: '' } },
         { thresholdAmount: 50000, type: 'free_shipping', value: 99 },
@@ -137,6 +138,7 @@ describe('the settings', () => {
     expect(res.body.cartRewards).toEqual({
       enabled: true,
       allowCouponStacking: true,
+      allowFreeShippingStacking: false,
       currency: 'EGP',
       tiers: [
         { thresholdAmount: 50000, type: 'free_shipping', label: null, icon: null, shownIcon: 'truck', autoLabel: { en: 'Free shipping', ar: 'شحن مجاني' } },
@@ -221,6 +223,13 @@ describe('as a plan feature', () => {
 });
 
 describe('the public config', () => {
+  it('answers a store named by its slug, as its own address names it', async () => {
+    const ctx = await store();
+    const bySlug = await request(app).get(`/api/v1/store/${ctx.workspace.slug}/cart-rewards`);
+    expect(bySlug.status).toBe(200);
+    expect(bySlug.body.cartRewards.tiers).toHaveLength(3);
+  });
+
   it('the tiers with their names and only the trust lines switched on', async () => {
     const ctx = await store();
     await ctx.api('put', '/cart-rewards').send({
@@ -382,6 +391,68 @@ describe('the order (what the checkout charges)', () => {
     await db.Workspace.update({ defaultCurrency: 'USD' }, { where: { id: ctx.ws } });
     expect(rewardOf((await buyNow(ctx, 4)).body.order)).toBeNull();
     expect((await quote(ctx, 4)).body.quote.rewards).toBeUndefined();
+  });
+});
+
+describe('the discount and free shipping together (allowFreeShippingStacking)', () => {
+  const stacked = async (extra = {}) => {
+    const ctx = await store(extra);
+    const saved = await ctx.api('put', '/cart-rewards').send({ enabled: true, allowCouponStacking: Boolean(extra.allowCouponStacking), allowFreeShippingStacking: true, tiers: TIERS });
+    expect(saved.status).toBe(200);
+    expect(saved.body.cartRewards.allowFreeShippingStacking).toBe(true);
+    return ctx;
+  };
+
+  it('is off until the merchant switches it on, and a dashboard that does not know it leaves it as it is', async () => {
+    const ctx = await store();
+    expect((await ctx.api('get', '/cart-rewards')).body.cartRewards.allowFreeShippingStacking).toBe(false);
+    expect((await quote(ctx, 3)).body.quote.rewards.appliedShipping).toBeNull();
+    await ctx.api('put', '/cart-rewards').send({ enabled: true, allowFreeShippingStacking: true, tiers: TIERS }).expect(200);
+    const again = await ctx.api('put', '/cart-rewards').send({ enabled: true, tiers: TIERS });
+    expect(again.body.cartRewards.allowFreeShippingStacking).toBe(true);
+  });
+
+  it('a bigger cart keeps the free shipping it unlocked, in the quote and on the order', async () => {
+    const ctx = await stacked();
+    for (const [quantity, off] of [[3, 7500], [4, 20000]]) {
+      const { quote: q, res } = await cartCheckout(ctx, quantity);
+      expect(q.rewards).toMatchObject({ applied: { type: 'percent', amount: off }, appliedShipping: { type: 'free_shipping', amount: FEE, freeShipping: true }, discountAmount: off, savedAmount: off + FEE, notes: [] });
+      expect(q.amount).toBe(0);
+      expect(res.status).toBe(201);
+      const order = res.body.order;
+      expect(money(order.shippingAmount)).toBe(0);
+      expect(money(order.discountAmount)).toBe(off);
+      expect(money(order.totalAmount)).toBe(quantity * PRICE - off);
+      expect(money(order.totalAmount)).toBe(quotedTotal(q));
+      expect(order.discountsSnapshot.filter((d) => d.kind === 'cart_reward').map((d) => d.rewardType)).toEqual(['percent', 'free_shipping']);
+    }
+  });
+
+  it('keeps both after the items are edited', async () => {
+    const ctx = await stacked();
+    const order = (await buyNow(ctx, 4)).body.order;
+    await ctx.api('put', `/orders/${order.id}/items`).send({ items: [{ variantId: ctx.variant.id, quantity: 5 }] }).expect(200);
+    const after = await db.Order.findByPk(order.id);
+    expect(money(after.shippingAmount)).toBe(0);
+    expect(money(after.discountAmount)).toBe(20000);
+    expect(money(after.totalAmount)).toBe(5 * PRICE - 20000);
+  });
+
+  it('is weighed against a code as one: a code between the discount and the two together is left out', async () => {
+    const ctx = await stacked();
+    // 5% of 1,500 is 75, the fee 60: together 135, more than the code's 100.
+    await coupon(ctx, { code: 'HUNDRED', type: 'fixed', value: 10000 });
+    const order = (await buyNow(ctx, 3, { discountCode: 'HUNDRED' })).body.order;
+    expect(money(order.totalAmount)).toBe(3 * PRICE - 7500);
+    expect(await db.DiscountRedemption.count({ where: { orderId: order.id } })).toBe(0);
+  });
+
+  it('next to a free-shipping code that stacks, the code ships it free and the discount stays', async () => {
+    const ctx = await stacked({ allowCouponStacking: true });
+    await coupon(ctx, { code: 'SHIPFREE', type: 'free_shipping', value: 0 });
+    const order = (await buyNow(ctx, 3, { discountCode: 'SHIPFREE' })).body.order;
+    expect(money(order.totalAmount)).toBe(3 * PRICE - 7500);
+    expect(order.discountsSnapshot.filter((d) => d.kind === 'cart_reward')).toHaveLength(1);
   });
 });
 

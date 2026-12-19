@@ -441,6 +441,19 @@ device (`push/pushDigest.js`). Off: nothing of it, and the bell is as before.
   for every shopper. `GET /store/:ws/cart-rewards` → `trustItems` is the same list.
 - A cart rewards save (`CartRewardSettings`) now drops the store's cache too.
 
+### Cart rewards: the discount and free shipping together (migration 754)
+- `cart_reward_settings.allow_free_shipping_stacking` BOOLEAN NOT NULL DEFAULT false.
+  Off, a cart past both gets whichever saves more, as before. On, it gets both, and a
+  code is weighed against the two as one (next to a free-shipping code that stacks,
+  only the discount is kept).
+- `PUT /cart-rewards` takes `allowFreeShippingStacking` (left out = kept); `GET` answers it.
+- `POST /store/:ws/shipping-quote` → `rewards.appliedShipping`: the free shipping given
+  beside the discount in `rewards.applied`, the same shape, or `null`; `savedAmount`
+  counts both. The order keeps a `cart_reward` entry for each in `discountsSnapshot`.
+- `GET /store/:ws/cart-rewards` and `GET /store/:ws/products/:id/test` take the store's
+  slug as well as its id (they refused the slug with 422, so a store on its own address
+  drew no rewards bar in the cart).
+
 ### Cart rewards bar look and icons (migration 750)
 - `cart_reward_settings.bar_appearance` JSONB NULL: `{ mode: inherit | custom,
   custom: { shape: thin | thick | segmented, corners: rounded | square, fillColor,

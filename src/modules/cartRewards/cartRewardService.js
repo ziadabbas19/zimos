@@ -61,6 +61,7 @@ function serialize(row, currency, cartSpeed = 'fast') {
   return {
     enabled: Boolean(row && row.enabled),
     allowCouponStacking: Boolean(row && row.allowCouponStacking),
+    allowFreeShippingStacking: Boolean(row && row.allowFreeShippingStacking),
     currency,
     tiers: tiers.map((tier) => ({ ...cleanTier(tier), autoLabel: rules.autoLabel(tier, currency), shownIcon: appearance.iconOf(tier) })),
     trustItems: ((row && row.trustItems) || []).map((item) => ({
@@ -115,6 +116,8 @@ async function saveSettings(workspaceId, data, req) {
     const row = await db.CartRewardSettings.findByPk(workspaceId, { transaction, lock: transaction.LOCK.UPDATE });
     const before = row ? serialize(row, currency, cartSpeedOf(workspace)) : null;
     const values = { enabled: data.enabled, allowCouponStacking: data.allowCouponStacking, tiers };
+    // Left out (a dashboard from before it): what is saved stays.
+    if (data.allowFreeShippingStacking !== undefined) values.allowFreeShippingStacking = data.allowFreeShippingStacking;
     // Sent (an older dashboard): kept here as before. Left out: what is here stays.
     if (trustItems !== undefined) values.trustItems = trustItems;
     if (look !== undefined) values.barAppearance = look;
@@ -138,7 +141,7 @@ async function saveSettings(workspaceId, data, req) {
 /**
  * The settings the shopper's cart and checkout are priced with, or null when
  * cart rewards are not in force for this store (see the top of this file).
- * { allowCouponStacking, tiers (lowest first), trustItems, currency }.
+ * { allowCouponStacking, allowFreeShippingStacking, tiers (lowest first), trustItems, currency }.
  */
 async function activeSettings(workspaceId, { transaction } = {}) {
   if (!flagOn()) return null;
@@ -147,6 +150,7 @@ async function activeSettings(workspaceId, { transaction } = {}) {
   if (await growth.locked(workspaceId, 'cart_rewards', { transaction })) return null;
   return {
     allowCouponStacking: Boolean(row.allowCouponStacking),
+    allowFreeShippingStacking: Boolean(row.allowFreeShippingStacking),
     tiers: rules.sortTiers(row.tiers.map(cleanTier)),
     trustItems: row.trustItems || [],
     appearance: row.barAppearance || null,
