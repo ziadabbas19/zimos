@@ -150,11 +150,15 @@ function progress(tiers, subtotal, currency = 'EGP') {
  * governorate): a free-shipping tier is then worth 0 and no note is made, so a
  * reached discount shows until the fee is known.
  *
- * Returns { reward, notes } where reward is null or
+ * With `stackFreeShipping` (the store's allowFreeShippingStacking) a cart that
+ * reached both gets both: the discount is `reward` and the free shipping comes
+ * beside it as `shippingReward`, so nothing is weighed and no note is made.
+ *
+ * Returns { reward, shippingReward, notes } where each reward is null or
  *   { type, value, thresholdAmount, label, amount, freeShipping }
  * and `amount` is the money saved (the fee, for free shipping).
  */
-function bestTierReward(tiers, subtotal, shippingFee, currency = 'EGP') {
+function bestTierReward(tiers, subtotal, shippingFee, currency = 'EGP', { stackFreeShipping = false } = {}) {
   const hit = sortTiers(tiers).filter((tier) => reached(tier, subtotal));
   let discount = null;
   for (const tier of hit.filter(isDiscount)) {
@@ -174,12 +178,15 @@ function bestTierReward(tiers, subtotal, shippingFee, currency = 'EGP') {
     freeShipping: tier.type === 'free_shipping',
   });
 
+  if (stackFreeShipping && freeTier && discount && discount.amount > 0) {
+    return { reward: shape(discount.tier, discount.amount), shippingReward: shape(freeTier, fee), notes: [] };
+  }
   if (discount && discount.amount > 0 && (!freeTier || discount.amount > fee)) {
     const notes = freeTier && feeKnown && fee > 0 ? [NOTES.DISCOUNT_OVER_FREE_SHIPPING] : [];
-    return { reward: shape(discount.tier, discount.amount), notes };
+    return { reward: shape(discount.tier, discount.amount), shippingReward: null, notes };
   }
-  if (freeTier) return { reward: shape(freeTier, fee), notes: [] };
-  return { reward: null, notes: [] };
+  if (freeTier) return { reward: shape(freeTier, fee), shippingReward: null, notes: [] };
+  return { reward: null, shippingReward: null, notes: [] };
 }
 
 /**
@@ -189,24 +196,28 @@ function bestTierReward(tiers, subtotal, shippingFee, currency = 'EGP') {
  *           its share of the fee, or the whole fee for a free-shipping code)
  *   allowCouponStacking  both apply; a free-shipping reward next to a
  *           free-shipping code adds nothing, so the code alone is kept then
+ *   shippingReward  the free shipping given beside a discount reward, if any:
+ *           the two are weighed against the code as one, and stand or fall
+ *           together (next to a free-shipping code only the discount is kept)
  *
  * Off (the default) the bigger one wins and the other is left out; on a tie
  * the code stays, as it always has.
  *
- * Returns { reward, keepCoupon, notes }.
+ * Returns { reward, shippingReward, keepCoupon, notes }.
  */
-function chooseBenefit({ reward, coupon, allowCouponStacking }) {
-  if (!reward) return { reward: null, keepCoupon: Boolean(coupon), notes: [] };
-  if (!coupon) return { reward, keepCoupon: false, notes: [] };
+function chooseBenefit({ reward, shippingReward = null, coupon, allowCouponStacking }) {
+  if (!reward) return { reward: null, shippingReward: null, keepCoupon: Boolean(coupon), notes: [] };
+  if (!coupon) return { reward, shippingReward, keepCoupon: false, notes: [] };
   if (allowCouponStacking) {
-    if (reward.freeShipping && coupon.freeShipping) return { reward: null, keepCoupon: true, notes: [] };
-    return { reward, keepCoupon: true, notes: [] };
+    if (reward.freeShipping && coupon.freeShipping) return { reward: null, shippingReward: null, keepCoupon: true, notes: [] };
+    return { reward, shippingReward: coupon.freeShipping ? null : shippingReward, keepCoupon: true, notes: [] };
   }
-  if (reward.amount > Number(coupon.value || 0)) return { reward, keepCoupon: false, notes: [NOTES.REWARD_OVER_COUPON] };
-  return { reward: null, keepCoupon: true, notes: [NOTES.COUPON_OVER_REWARD] };
+  const worth = reward.amount + (shippingReward ? shippingReward.amount : 0);
+  if (worth > Number(coupon.value || 0)) return { reward, shippingReward, keepCoupon: false, notes: [NOTES.REWARD_OVER_COUPON] };
+  return { reward: null, shippingReward: null, keepCoupon: true, notes: [NOTES.COUPON_OVER_REWARD] };
 }
 
-/** The order's discounts_snapshot entry for the reward it was given. */
+/** The order's discounts_snapshot entry for a reward it was given (a discount and the free shipping beside it are an entry each). */
 function snapshotEntry(reward) {
   return {
     kind: 'cart_reward',

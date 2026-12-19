@@ -62,7 +62,7 @@ describe('what a discount tier takes off', () => {
 
 describe('the best tier', () => {
   it('nothing reached: no reward', () => {
-    expect(rules.bestTierReward(TIERS, 1000, 5000)).toEqual({ reward: null, notes: [] });
+    expect(rules.bestTierReward(TIERS, 1000, 5000)).toEqual({ reward: null, shippingReward: null, notes: [] });
   });
 
   it('the discount that takes the most off, not merely the highest threshold', () => {
@@ -112,7 +112,7 @@ describe('the reward against a code', () => {
   const reward = { type: 'percent', value: 10, amount: 20000, freeShipping: false };
 
   it('no code: the reward', () => {
-    expect(rules.chooseBenefit({ reward, coupon: null, allowCouponStacking: false })).toEqual({ reward, keepCoupon: false, notes: [] });
+    expect(rules.chooseBenefit({ reward, coupon: null, allowCouponStacking: false })).toEqual({ reward, shippingReward: null, keepCoupon: false, notes: [] });
   });
 
   it('no reward: the code stays', () => {
@@ -120,8 +120,8 @@ describe('the reward against a code', () => {
   });
 
   it('not combined: the bigger one wins, the other is left out', () => {
-    expect(rules.chooseBenefit({ reward, coupon: { value: 15000 }, allowCouponStacking: false })).toEqual({ reward, keepCoupon: false, notes: ['reward_over_coupon'] });
-    expect(rules.chooseBenefit({ reward, coupon: { value: 25000 }, allowCouponStacking: false })).toEqual({ reward: null, keepCoupon: true, notes: ['coupon_over_reward'] });
+    expect(rules.chooseBenefit({ reward, coupon: { value: 15000 }, allowCouponStacking: false })).toEqual({ reward, shippingReward: null, keepCoupon: false, notes: ['reward_over_coupon'] });
+    expect(rules.chooseBenefit({ reward, coupon: { value: 25000 }, allowCouponStacking: false })).toEqual({ reward: null, shippingReward: null, keepCoupon: true, notes: ['coupon_over_reward'] });
   });
 
   it('not combined, a tie: the code stays', () => {
@@ -129,7 +129,7 @@ describe('the reward against a code', () => {
   });
 
   it('combined: both apply', () => {
-    expect(rules.chooseBenefit({ reward, coupon: { value: 99999 }, allowCouponStacking: true })).toEqual({ reward, keepCoupon: true, notes: [] });
+    expect(rules.chooseBenefit({ reward, coupon: { value: 99999 }, allowCouponStacking: true })).toEqual({ reward, shippingReward: null, keepCoupon: true, notes: [] });
   });
 
   it('combined, free shipping twice: the code alone', () => {

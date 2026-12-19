@@ -17,6 +17,8 @@ const rules = require('./cartRewardRules');
  *    reached, a free-shipping tier reached (worth the delivery fee) and the
  *    code — or, with no code, the store's automatic discount. Best = the most
  *    money saved;
+ *  - with allowFreeShippingStacking a discount tier and a free-shipping tier
+ *    both reached are both given, and weighed against the code as one;
  *  - with allowCouponStacking the reward and the code both apply, the code's
  *    amount taken on the subtotal after the reward's discount;
  *  - thresholds look at the subtotal after product and offer prices, bundles
@@ -57,12 +59,13 @@ function linesAfterReward(lines, amount) {
  *
  * Returns {
  *   reward          null or { type, value, thresholdAmount, label, amount, freeShipping }
+ *   shippingReward  the same shape, for free shipping given beside a discount reward, else null
  *   rewardDiscount  what the reward takes off the items (0 for free shipping)
  *   keepCoupon      the code / automatic discount stays on the order
  *   couponAmount    what it takes off the items now (on the reward-reduced
  *                   lines when stacked)
  *   couponValue     all it saves (items, its share of the fee, a free-shipping code's fee)
- *   freeShipping    the reward makes the order ship free
+ *   freeShipping    the reward (or the one beside it) makes the order ship free
  *   notes           cartRewardRules.NOTES that apply
  *   progress        cartRewardRules.progress for the bar
  * }
@@ -73,7 +76,7 @@ async function price(settings, { lines, subtotal, coupon, fees, transaction }) {
   const fullFee = known ? Math.max(0, Number(fees.full) || 0) : null;
   const freeWorth = known ? Math.max(0, fullFee - Math.max(0, Number(fees.free) || 0)) : null;
 
-  const tier = rules.bestTierReward(settings.tiers, subtotal, freeWorth, settings.currency);
+  const tier = rules.bestTierReward(settings.tiers, subtotal, freeWorth, settings.currency, { stackFreeShipping: settings.allowFreeShippingStacking === true });
   const couponFreeShipping = Boolean(coupon && coupon.discount && coupon.discount.type === 'free_shipping');
   const couponValue = coupon
     ? Number(coupon.amount || 0) +
@@ -82,10 +85,11 @@ async function price(settings, { lines, subtotal, coupon, fees, transaction }) {
     : 0;
   const choice = rules.chooseBenefit({
     reward: tier.reward,
+    shippingReward: tier.shippingReward,
     coupon: coupon ? { value: couponValue, freeShipping: couponFreeShipping } : null,
     allowCouponStacking: settings.allowCouponStacking,
   });
-  const reward = choice.reward;
+  const { reward, shippingReward } = choice;
   const rewardDiscount = reward && !reward.freeShipping ? reward.amount : 0;
   let couponAmount = coupon && choice.keepCoupon ? Number(coupon.amount || 0) : 0;
   // Stacked: the code's amount on the subtotal after the reward's discount.
@@ -96,11 +100,12 @@ async function price(settings, { lines, subtotal, coupon, fees, transaction }) {
   const notes = [...(reward ? tier.notes : []), ...choice.notes];
   return {
     reward,
+    shippingReward,
     rewardDiscount,
     keepCoupon: choice.keepCoupon,
     couponAmount: Math.max(0, couponAmount),
     couponValue,
-    freeShipping: Boolean(reward && reward.freeShipping),
+    freeShipping: Boolean((reward && reward.freeShipping) || shippingReward),
     notes,
     progress: rules.progress(settings.tiers, subtotal, settings.currency),
   };
@@ -174,7 +179,7 @@ async function forQuote(workspaceId, ctx) {
 
   const decision = await price(settings, { lines: ctx.lines, subtotal: ctx.subtotal, coupon, fees });
   const couponPart = coupon && decision.keepCoupon ? decision.couponValue - Number(coupon.amount || 0) + decision.couponAmount : 0;
-  const rewardWorth = decision.reward ? decision.reward.amount : 0;
+  const rewardWorth = (decision.reward ? decision.reward.amount : 0) + (decision.shippingReward ? decision.shippingReward.amount : 0);
   const compareAtSavings = lineSavings(ctx.lines);
   return {
     decision,
@@ -192,6 +197,8 @@ async function forQuote(workspaceId, ctx) {
       tiers: decision.progress.tiers,
       next: decision.progress.next,
       applied: decision.reward,
+      // Free shipping given beside the discount above (allowFreeShippingStacking); null otherwise.
+      appliedShipping: decision.shippingReward,
       discountAmount: decision.rewardDiscount,
       coupon: coupon
         ? { code: coupon.code, automatic: coupon.automatic, applied: decision.keepCoupon, amount: decision.keepCoupon ? decision.couponAmount : Number(coupon.amount || 0) }
