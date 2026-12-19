@@ -575,6 +575,19 @@ const productBulkDeleteLimiter = createUserLimiter({
 });
 
 /*
+ * A pasted share link (GET /workspaces/:ws/video-link): each one asks another
+ * site where it leads. Per signed-in user.
+ */
+const VIDEO_LINKS_PER_MINUTE = 20;
+
+const videoLinkLimiter = createUserLimiter({
+  prefix: 'video-link',
+  windowMs: 60 * 1000,
+  max: VIDEO_LINKS_PER_MINUTE,
+  skip,
+});
+
+/*
  * Carrier status webhooks (POST /webhooks/carriers/:code/:token). Every
  * merchant's Bosta pushes arrive from Bosta's servers, so a per-IP limit would
  * put all merchants in one bucket; each merchant's webhook token gets its own.
@@ -788,5 +801,6 @@ module.exports = {
   paymentProofLimiter,
   PRODUCT_BULK_DELETES_PER_MINUTE,
   productBulkDeleteLimiter,
+  videoLinkLimiter,
   createUserLimiter,
 };

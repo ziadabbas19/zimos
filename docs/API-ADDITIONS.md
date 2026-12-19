@@ -454,6 +454,17 @@ device (`push/pushDigest.js`). Off: nothing of it, and the bell is as before.
   slug as well as its id (they refused the slug with 422, so a store on its own address
   drew no rewards bar in the cart).
 
+### Facebook and Instagram videos
+- `GET /workspaces/:ws/video-link?url=` (any member, 20 a minute per user): where a share
+  link leads (`facebook.com/share/…`, `fb.watch`, `instagram.com/share/…`,
+  `vm.tiktok.com`) → `{ video: { provider, url } }`, `url` being the player's address as
+  `videoEmbed.js` writes it. 422 `VIDEO_LINK_UNREADABLE` when it leads to no video. Only
+  those hosts are asked, every hop.
+- `xs_reels.items[].video` takes those players' addresses beside a video file;
+  `xs_video.image` is the cover before it plays.
+- `product.media[]`: an entry with `mimeType: 'video/embed'` is a pasted video, `url` its
+  player's address and `posterUrl` its cover (optional).
+
 ### Cart and quantity offers within the stock
 - `POST /store/:ws/cart/items` and `PATCH /store/:ws/cart/items/:id`: 409
   `INSUFFICIENT_STOCK` when the cart would hold more of a variant than can be sold,

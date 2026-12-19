@@ -126,6 +126,8 @@ function facebookFrame(page, id) {
 
 function instagram(url) {
   const parts = segmentsOf(url);
+  // The app's share link: its code is not the reel's (videoLinks.js follows it).
+  if (parts[0] === 'share') return fail('short-link');
   const marker = parts.findIndex((part) => ['reel', 'reels', 'p', 'tv'].includes(part));
   const code = marker >= 0 ? clean(parts[marker + 1], /^[A-Za-z0-9_-]{5,20}$/) : null;
   if (!code) return fail('unreadable');
