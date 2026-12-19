@@ -99,6 +99,8 @@ async function addCombo(workspaceId, cartId, { comboId, comboSelection, quantity
   const selection = components.filter(({ item }) => item.pickVariant).map(({ item, variant }) => ({ itemId: item.id, variantId: variant.id }));
   const lines = await db.CartItem.findAll({ where: { cartId, comboId: combo.id } });
   const existing = lines.find((line) => JSON.stringify(line.comboSelection || []) === JSON.stringify(selection));
+  // Every product of it in stock for this many, with what else the cart holds (inventory/sellable.js).
+  await require('../inventory/sellable').assertCartStock(workspaceId, cartId, { comboId: combo.id, comboSelection: selection, quantity: (existing ? existing.quantity : 0) + quantity }, existing ? existing.id : null);
   if (existing) {
     await existing.update({ quantity: existing.quantity + quantity, unitPriceSnapshot: price.total });
   } else {
@@ -198,6 +200,8 @@ async function addItem(workspaceId, cartId, { variantId, offerId, quantity, cust
   );
   // The product's maximum per order (catalog/purchaseLimits.js).
   await require('../catalog/purchaseLimits').assertCartMax(workspaceId, cartId, variantId, (existing ? existing.quantity : 0) + quantity, existing ? existing.id : null, offerId || null);
+  // No more than the store can sell (inventory/sellable.js).
+  await require('../inventory/sellable').assertCartStock(workspaceId, cartId, { variantId, offerId: offerId || null, quantity: (existing ? existing.quantity : 0) + quantity }, existing ? existing.id : null);
   if (existing) {
     await existing.update({ quantity: existing.quantity + quantity, unitPriceSnapshot: unitPrice });
   } else {
@@ -224,6 +228,11 @@ async function updateItemQuantity(workspaceId, cartId, itemId, quantity) {
   } else {
     // A combo's limits are its products', checked at checkout on each of them.
     if (!item.comboId) await require('../catalog/purchaseLimits').assertCartMax(workspaceId, cartId, item.variantId, quantity, item.id, item.offerId || null);
+    // Only a raise is checked: stock may have run down since the line was added, and lowering it must always work.
+    if (quantity > item.quantity) {
+      const { variantId, offerId, comboId, comboSelection } = item;
+      await require('../inventory/sellable').assertCartStock(workspaceId, cartId, { variantId, offerId, comboId, comboSelection, quantity }, item.id);
+    }
     await item.update({ quantity });
   }
   return getCart(workspaceId, cartId);

@@ -171,9 +171,14 @@ async function applyBundleTiers(workspaceId, lines, transaction) {
   return snapshots;
 }
 
-/** A bundle as the storefront draws it for one product: every tier priced for every active variant. */
-function presentBundle(bundle, variants) {
-  const tiers = [...bundle.tiers].sort((a, b) => a.position - b.position || a.quantity - b.quantity);
+/**
+ * A bundle as the storefront draws it for one product: every tier priced for every active variant.
+ * `canFill(tier)` leaves out the tiers the product's stock can't fill (inventory/sellable.js);
+ * null when none is left. Pricing still knows them all.
+ */
+function presentBundle(bundle, variants, canFill = () => true) {
+  const tiers = bundle.tiers.filter(canFill).sort((a, b) => a.position - b.position || a.quantity - b.quantity);
+  if (tiers.length === 0) return null;
   return {
     id: bundle.id,
     name: bundle.name,

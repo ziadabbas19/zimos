@@ -11,7 +11,7 @@ const { publicNavPages } = require('../pages/pageFlags');
 const { publicGeneralSettings } = require('./generalSettings');
 const { resolveCatalogSettings } = require('./catalogSettings');
 const { presentStoreBump } = require('../checkout/orderBump');
-const { toPublicProduct, toPublicVariant, publicAttributes, publicInclude } = require('./publicProduct');
+const { toPublicProduct, toPublicOffer, toPublicVariant, publicAttributes, publicInclude } = require('./publicProduct');
 const productSearch = require('./productSearch');
 const { notHiddenSql } = require('../catalog/productPage');
 
@@ -73,13 +73,16 @@ async function getProductBySlugOrId(workspaceId, idOrSlug) {
   // The product's quantity bundle, every tier priced for every variant (null when it has none).
   const bundlePricing = require('../bundles/bundlePricing');
   const bundle = (await bundlePricing.bundlesForProducts(workspaceId, [product.id])).get(product.id);
+  // "3 pieces" is not offered while only one is left.
+  const fillable = require('../inventory/sellable').fillableBy(product);
   return {
     ...publicProduct,
+    offers: (product.offers || []).filter(fillable.offer).map(toPublicOffer),
     // The website page the merchant built as this product's page (page settings → landing page), or null.
     landingPagePath: await require('../catalog/productLanding').landingPathFor(workspaceId, product.pageSettings),
     // For the "similar products" section: products sharing a collection.
     collectionIds: (await db.ProductCollection.findAll({ where: { productId: product.id }, attributes: ['collectionId'] })).map((r) => r.collectionId),
-    bundle: bundle ? bundlePricing.presentBundle(bundle, publicProduct.variants) : null,
+    bundle: bundle ? bundlePricing.presentBundle(bundle, publicProduct.variants, fillable.tier) : null,
     // Menu options: the product's active option groups and choices ([] when it has none, catalog/menuOptions.js).
     optionGroups: await require('../catalog/menuOptions').publicGroups(workspaceId, product.id),
     // A running A/B test: the page asks for this visitor's prices and pictures (catalog/productTests.js).
