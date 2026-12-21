@@ -127,13 +127,16 @@ const REPORTS = {
       FROM buckets LEFT JOIN v ON v.b = buckets.b ORDER BY buckets.b`,
   },
   searches: {
-    columns: { query: 'text', searches: 'count', orders: 'count', conversionRate: 'rate' },
+    columns: { query: 'text', searches: 'count', openedProduct: 'count', openRate: 'rate', orders: 'count', conversionRate: 'rate' },
     // A search is a page of the shop opened with its search box filled (?q=).
+    // `openedProduct`: a product was opened after it, in the same visit.
     sql: ({ EVENTS, ORDERS, BOUGHT }) => `
     WITH ev AS (${EVENTS}), ord AS (${ORDERS}), bought AS (${BOUGHT})
-    SELECT s.q AS query, count(*) AS searches, count(*) FILTER (WHERE s.sid IN (SELECT sid FROM bought)) AS orders
-      FROM (SELECT DISTINCT sid, substring('&' || url_query FROM '&q=([^&]+)') AS q
-              FROM ev WHERE event_name = 'page_view') s
+    SELECT s.q AS query, count(*) AS searches, count(*) FILTER (WHERE seen.at > s.at) AS "openedProduct",
+           count(*) FILTER (WHERE s.sid IN (SELECT sid FROM bought)) AS orders
+      FROM (SELECT sid, substring('&' || url_query FROM '&q=([^&]+)') AS q, min(created_at) AS at
+              FROM ev WHERE event_name = 'page_view' GROUP BY 1, 2) s
+      LEFT JOIN (SELECT sid, max(created_at) AS at FROM ev WHERE event_name = 'view_content' GROUP BY 1) seen ON seen.sid = s.sid
      WHERE s.q IS NOT NULL
      GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 2000`,
     // The same words reach the address written in more than one way.
@@ -142,15 +145,16 @@ const REPORTS = {
       for (const row of rows) {
         const query = searched(row.query);
         if (!query) continue;
-        const kept = byText.get(query) || { query, searches: 0, orders: 0 };
+        const kept = byText.get(query) || { query, searches: 0, openedProduct: 0, orders: 0 };
         kept.searches += row.searches;
+        kept.openedProduct += row.openedProduct;
         kept.orders += row.orders;
         byText.set(query, kept);
       }
       return [...byText.values()]
         .sort((a, b) => b.searches - a.searches)
         .slice(0, LIMIT)
-        .map((row) => ({ ...row, conversionRate: rate(row.orders, row.searches) }));
+        .map((row) => ({ ...row, openRate: rate(row.openedProduct, row.searches), conversionRate: rate(row.orders, row.searches) }));
     },
   },
 
@@ -220,6 +224,16 @@ const REPORTS = {
            ord.discount AS discounts, ord.shipping, ord.tax AS taxes, ord.refunded AS refunds
       FROM ord JOIN orders o ON o.id = ord.id
      WHERE ord.live ORDER BY ord.created_at DESC, ord.id LIMIT ${LIMIT}`,
+  },
+  sales_by_customer: {
+    needs: CUSTOMERS_VIEW,
+    columns: { customer: 'customer', sales: 'money', orders: 'count', averageOrderValue: 'money', refunds: 'money' },
+    sql: ({ ORDERS }) => `
+    WITH ord AS (${ORDERS})
+    SELECT c.id AS "customerId", coalesce(nullif(c.full_name, ''), c.phone_normalized) AS customer, sum(ord.total) AS sales,
+           count(*) AS orders, round(avg(ord.total)) AS "averageOrderValue", sum(ord.refunded) AS refunds
+      FROM ord JOIN customers c ON c.id = ord.customer_id AND c.workspace_id = :workspaceId
+     WHERE ord.live GROUP BY c.id ORDER BY 3 DESC, c.id LIMIT ${LIMIT}`,
   },
   discount_codes: {
     columns: { code: 'text', orders: 'count', discounts: 'money', sales: 'money', averageOrderValue: 'money' },
@@ -295,6 +309,17 @@ const REPORTS = {
     SELECT ${BUCKET}, coalesce(r.n, 0) AS refunds, coalesce(r.amount, 0) AS "refundAmount"
       FROM buckets LEFT JOIN r ON r.b = buckets.b ORDER BY buckets.b`,
   },
+  gift_cards_over_time: {
+    needs: FINANCIAL_REPORTS_VIEW,
+    columns: { bucket: 'bucket', issued: 'money', cards: 'count' },
+    sql: () => `
+    WITH g AS (
+           SELECT ${LOCAL('created_at')} AS b, count(*) AS n, sum(initial_amount) AS amount
+             FROM gift_cards WHERE workspace_id = :workspaceId AND created_at >= :start AND created_at < :end GROUP BY 1),
+         buckets AS (${BUCKETS})
+    SELECT ${BUCKET}, coalesce(g.n, 0) AS cards, coalesce(g.amount, 0) AS issued
+      FROM buckets LEFT JOIN g ON g.b = buckets.b ORDER BY buckets.b`,
+  },
   gift_card_balance: {
     needs: FINANCIAL_REPORTS_VIEW,
     now: true,
@@ -348,6 +373,34 @@ const REPORTS = {
       FROM sold JOIN stock ON stock.product_id = sold.product_id AND NOT stock.oversells
       JOIN products p ON p.id = sold.product_id AND p.workspace_id = :workspaceId AND p.status <> 'archived'
      ORDER BY 6, 4 DESC, 1 LIMIT ${LIMIT}`,
+  },
+  stock_over_time: {
+    needs: FINANCIAL_REPORTS_VIEW,
+    columns: { bucket: 'bucket', onHand: 'count', stockValue: 'money', withoutCost: 'count' },
+    // What stood on the shelf as each point ended: today's stock less every
+    // movement since. A variant's stock never changes without one. The value
+    // is at today's cost; pieces with no cost entered are counted apart.
+    sql: () => `
+    WITH shelf AS (
+           SELECT v.id, v.stock_on_hand AS units, v.cost_amount AS cost
+             FROM product_variants v JOIN products p ON p.id = v.product_id AND p.status <> 'archived'
+            WHERE v.workspace_id = :workspaceId),
+         today AS (
+           SELECT coalesce(sum(units), 0) AS units, coalesce(sum(units * cost), 0) AS value,
+                  coalesce(sum(units) FILTER (WHERE cost IS NULL), 0) AS bare FROM shelf),
+         moved AS (
+           -- No bucket: after the range, so taken off every point of it.
+           SELECT CASE WHEN m.created_at < :end THEN ${LOCAL('m.created_at')} END AS b, sum(m.quantity_delta) AS units,
+                  sum(m.quantity_delta * shelf.cost) AS value, sum(m.quantity_delta) FILTER (WHERE shelf.cost IS NULL) AS bare
+             FROM inventory_movements m JOIN shelf ON shelf.id = m.variant_id
+            WHERE m.workspace_id = :workspaceId AND m.created_at >= :start AND m.quantity_delta <> 0 GROUP BY 1),
+         buckets AS (${BUCKETS})
+    SELECT ${BUCKET}, today.units - coalesce(later.units, 0) AS "onHand", today.value - coalesce(later.value, 0) AS "stockValue",
+           today.bare - coalesce(later.bare, 0) AS "withoutCost"
+      FROM buckets CROSS JOIN today
+      LEFT JOIN LATERAL (SELECT sum(units) AS units, sum(value) AS value, sum(bare) AS bare FROM moved
+                          WHERE moved.b IS NULL OR moved.b > buckets.b) later ON TRUE
+     ORDER BY buckets.b`,
   },
   stock_changes: {
     columns: { product: 'product', kind: 'word', changes: 'count', added: 'count', removed: 'count' },
