@@ -19,6 +19,7 @@ const { PERMISSIONS } = require('../../../core/security/permissions');
  *   ms        milliseconds         score  a small number to three places
  *   bucket    a point in time in the store's own clock ("2026-12-01T00:00")
  *   order, customer, product     a name; `<key>Id` beside it is what it opens
+ *   path      words one after the other, with ">" between them
  *   word      a code the page names; text, count, date as they are
  *
  * Which orders count and what "live" and "delivered" mean is reportsService's.
@@ -103,7 +104,7 @@ const SPEED_FIGURES = `${P75('lcp_ms')} AS lcp, ${P75('inp_ms')} AS inp, ${P75('
 const SPEED_COLUMNS = { lcp: 'ms', inp: 'ms', cls: 'score', loads: 'count' };
 const speedBy = (key, type, column) => ({
   columns: { [key]: type, ...SPEED_COLUMNS },
-  sql: () => `SELECT ${column} AS ${key}, ${SPEED_FIGURES} FROM (${SPEED}) p GROUP BY 1 ORDER BY loads DESC, 1 LIMIT ${LIMIT}`,
+  sql: () => `SELECT ${column} AS "${key}", ${SPEED_FIGURES} FROM (${SPEED}) p GROUP BY 1 ORDER BY loads DESC, 1 LIMIT ${LIMIT}`,
 });
 
 // Visits split by something the session knows, with the orders they ended in.
@@ -116,11 +117,22 @@ const visitsBy = (key, type, column) => ({
              FROM ev LEFT JOIN analytics_sessions s ON s.id = ev.session_id AND s.workspace_id = :workspaceId
             ORDER BY ev.sid, ev.created_at, ev.id),
          spent AS (SELECT sid, count(*) AS orders, sum(total) AS sales FROM bought GROUP BY 1)
-    SELECT v.k AS ${key}, count(*) AS sessions, coalesce(sum(spent.orders), 0) AS orders, coalesce(sum(spent.sales), 0) AS sales,
+    SELECT v.k AS "${key}", count(*) AS sessions, coalesce(sum(spent.orders), 0) AS orders, coalesce(sum(spent.sales), 0) AS sales,
            count(spent.sid) * 100.0 / count(*) AS "conversionRate"
       FROM visits v LEFT JOIN spent ON spent.sid = v.sid
      GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT ${LIMIT}`,
 });
+
+// What was paid online, and what was paid back of it.
+const PAID = `
+      SELECT p.id, p.order_id, p.provider_code, p.amount, coalesce(p.paid_at, p.created_at) AS at
+        FROM payments p JOIN orders o ON o.id = p.order_id AND NOT o.is_test
+       WHERE p.workspace_id = :workspaceId AND p.mode IS DISTINCT FROM 'test' AND p.status IN ('captured', 'refunded', 'partially_refunded')`;
+const GIVEN_BACK = `
+      SELECT r.payment_id, r.amount, coalesce(r.processed_at, r.created_at) AS at
+        FROM refunds r JOIN payments p ON p.id = r.payment_id AND p.mode IS DISTINCT FROM 'test'
+        JOIN orders o ON o.id = r.order_id AND NOT o.is_test
+       WHERE r.workspace_id = :workspaceId AND r.status = 'processed'`;
 
 const REPORTS = {
   // ------------------------------------------------------------- behaviour
@@ -189,6 +201,17 @@ const REPORTS = {
     },
   },
 
+  searches_over_time: {
+    columns: { bucket: 'bucket', searches: 'count', orders: 'count', conversionRate: 'rate' },
+    // A visit that searched counts once, on the day of its first search.
+    sql: ({ EVENTS, ORDERS, BOUGHT }) => `
+    WITH ev AS (${EVENTS}), ord AS (${ORDERS}), bought AS (${BOUGHT}),
+         s AS (SELECT sid, min(created_at) AS at FROM ev WHERE event_name = 'page_view' AND '&' || url_query ~ '&q=[^&]' GROUP BY 1),
+         g AS (SELECT ${LOCAL('s.at')} AS b, count(*) AS n, count(*) FILTER (WHERE s.sid IN (SELECT sid FROM bought)) AS orders FROM s GROUP BY 1),
+         buckets AS (${BUCKETS})
+    SELECT ${BUCKET}, coalesce(g.n, 0) AS searches, coalesce(g.orders, 0) AS orders, g.orders * 100.0 / nullif(g.n, 0) AS "conversionRate"
+      FROM buckets LEFT JOIN g ON g.b = buckets.b ORDER BY buckets.b`,
+  },
   empty_searches: {
     columns: { query: 'text', searches: 'count', lastSearch: 'date' },
     // Once a visit, and only what still finds nothing the last time it was searched.
@@ -211,12 +234,57 @@ const REPORTS = {
       FROM buckets LEFT JOIN g ON g.b = buckets.b ORDER BY buckets.b`,
   },
   speed_by_page: speedBy('page', 'text', 'path'),
+  speed_by_page_type: speedBy(
+    'pageType',
+    'word',
+    // A store read by its address on our own domain has /store/<name> before the page.
+    `CASE coalesce(nullif(split_part(regexp_replace(path, '^/store/[^/]+', ''), '/', 2), ''), 'home')
+       WHEN 'home' THEN 'home'
+       WHEN 'products' THEN CASE WHEN regexp_replace(path, '^/store/[^/]+', '') ~ '^/products/.' THEN 'product' ELSE 'products' END
+       WHEN 'cart' THEN 'cart' WHEN 'checkout' THEN 'checkout' WHEN 'blog' THEN 'blog' WHEN 'account' THEN 'account' WHEN 'f' THEN 'funnel'
+       ELSE 'other' END`
+  ),
   speed_by_device: speedBy('device', 'word', 'device'),
 
   // ------------------------------------------------------------- marketing
   visits_by_campaign: visitsBy('campaign', 'text', "nullif(ev.campaign, '')"),
+  items_by_source: {
+    columns: { product: 'product', source: 'word', units: 'count', sales: 'money', orders: 'count' },
+    sql: ({ EVENTS, ORDERS, FIRSTS, BOUGHT }) => `
+    WITH ev AS (${EVENTS}), ord AS (${ORDERS}), firsts AS (${FIRSTS}), bought AS (${BOUGHT})
+    SELECT i.product_id AS "productId", max(i.product_name_snapshot) AS product, firsts.source, sum(i.quantity) AS units,
+           sum(i.line_total_amount) AS sales, count(DISTINCT i.order_id) AS orders
+      FROM (SELECT DISTINCT ON (order_id) order_id, sid FROM bought ORDER BY order_id, sid) b
+      JOIN firsts ON firsts.sid = b.sid JOIN order_items i ON i.order_id = b.order_id
+     GROUP BY 1, 3 ORDER BY 4 DESC, 2, 3 LIMIT ${LIMIT}`,
+  },
+  channel_paths: {
+    columns: { path: 'path', orders: 'count', sales: 'money' },
+    // Every place the buyer came from in the 90 days before the order, in turn; one that repeats is named once.
+    sql: ({ EVENTS, ORDERS }) => `
+    WITH ev AS (${EVENTS}), ord AS (${ORDERS}),
+         buys AS (
+           SELECT DISTINCT ON (ev.order_id) ev.order_id, ev.visitor_id, ev.created_at, ord.total
+             FROM ev JOIN ord ON ord.id = ev.order_id AND ord.live
+            WHERE ev.event_name = 'purchase' AND ev.visitor_id IS NOT NULL
+            ORDER BY ev.order_id, ev.created_at),
+         seen AS (
+           SELECT e.visitor_id, coalesce(e.session_id, e.visitor_id) AS sid, min(e.created_at) AS at,
+                  (array_agg(coalesce(nullif(e.source, ''), nullif(e.referrer_domain, ''), 'direct') ORDER BY e.created_at, e.id))[1] AS source
+             FROM analytics_events e
+            WHERE e.workspace_id = :workspaceId AND e.visitor_id IN (SELECT visitor_id FROM buys)
+              AND e.created_at > CAST(:start AS timestamptz) - interval '90 days' AND e.created_at < :end
+            GROUP BY 1, 2),
+         steps AS (
+           SELECT b.order_id, b.total, seen.at, seen.source, lag(seen.source) OVER (PARTITION BY b.order_id ORDER BY seen.at, seen.sid) AS before
+             FROM buys b JOIN seen ON seen.visitor_id = b.visitor_id AND seen.at <= b.created_at AND seen.at > b.created_at - interval '90 days'),
+         paths AS (
+           SELECT order_id, max(total) AS total, string_agg(source, '>' ORDER BY at) AS path
+             FROM steps WHERE before IS DISTINCT FROM source GROUP BY 1)
+    SELECT path, count(*) AS orders, sum(total) AS sales FROM paths GROUP BY 1 ORDER BY 2 DESC, 3 DESC, 1 LIMIT ${LIMIT}`,
+  },
   path_to_purchase: {
-    columns: { source: 'word', orders: 'count', medianVisits: 'decimal', medianDays: 'decimal' },
+    columns: { source: 'word', orders: 'count', medianVisits: 'decimal', medianDays: 'decimal', daysBetween: 'decimal' },
     // From the visitor's first visit in the 90 days before the order.
     sql: ({ EVENTS, ORDERS }) => `
     WITH ev AS (${EVENTS}), ord AS (${ORDERS}),
@@ -234,11 +302,12 @@ const REPORTS = {
               AND e.created_at > CAST(:start AS timestamptz) - interval '90 days' AND e.created_at < :end
             GROUP BY 1, 2),
          paths AS (
-           SELECT b.order_id, b.created_at, min(seen.at) AS first_at, count(*) AS visits, (array_agg(seen.source ORDER BY seen.at))[1] AS source
+           SELECT b.order_id, b.created_at, min(seen.at) AS first_at, max(seen.at) AS last_at, count(*) AS visits, (array_agg(seen.source ORDER BY seen.at))[1] AS source
              FROM buys b JOIN seen ON seen.visitor_id = b.visitor_id AND seen.at <= b.created_at AND seen.at > b.created_at - interval '90 days'
             GROUP BY 1, 2)
     SELECT source, count(*) AS orders, percentile_cont(0.5) WITHIN GROUP (ORDER BY visits) AS "medianVisits",
-           percentile_cont(0.5) WITHIN GROUP (ORDER BY ${HOURS('first_at', 'created_at')} / 24) AS "medianDays"
+           percentile_cont(0.5) WITHIN GROUP (ORDER BY ${HOURS('first_at', 'created_at')} / 24) AS "medianDays",
+           percentile_cont(0.5) WITHIN GROUP (ORDER BY ${HOURS('first_at', 'last_at')} / 24 / (visits - 1)) FILTER (WHERE visits > 1) AS "daysBetween"
       FROM paths GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT ${LIMIT}`,
   },
 
@@ -268,6 +337,17 @@ const REPORTS = {
       FROM ord WHERE live GROUP BY 1 ORDER BY 2 DESC, 4 DESC LIMIT ${LIMIT}`,
   },
   one_time_customers: customersWho('b.orders = 1'),
+  referrals: {
+    needs: CUSTOMERS_VIEW,
+    columns: { customer: 'customer', sales: 'money', orders: 'count', rewards: 'count' },
+    sql: ({ ORDERS }) => `
+    WITH ord AS (${ORDERS})
+    SELECT c.id AS "customerId", coalesce(nullif(c.full_name, ''), c.phone_normalized) AS customer, sum(ord.total) AS sales,
+           count(*) AS orders, count(*) FILTER (WHERE r.status = 'rewarded') AS rewards
+      FROM customer_referrals r JOIN ord ON ord.id = r.order_id AND ord.live
+      JOIN customers c ON c.id = r.referrer_customer_id
+     WHERE r.workspace_id = :workspaceId GROUP BY c.id ORDER BY 3 DESC, c.id LIMIT ${LIMIT}`,
+  },
   returning_customers: customersWho('b.orders > 1'),
 
   // --------------------------------------------------------------- finances
@@ -306,6 +386,42 @@ const REPORTS = {
     SELECT CAST(extract(dow FROM created_at AT TIME ZONE :tz) AS int)::text AS weekday, sum(total) AS sales, count(*) AS orders,
            round(avg(total)) AS "averageOrderValue"
       FROM ord WHERE live GROUP BY 1 ORDER BY 1`,
+  },
+  // A line sold as part of a set, by an offer, or added at the till, and one simply bought.
+  sales_by_kind: {
+    columns: { soldAs: 'word', sales: 'money', units: 'count', orders: 'count', share: 'rate' },
+    sql: ({ ORDERS }) => `
+    WITH ord AS (${ORDERS})
+    SELECT CASE WHEN i.combo_id IS NOT NULL OR i.combo_key IS NOT NULL THEN 'bundle' WHEN i.is_upsell THEN 'upsell'
+                WHEN i.is_order_bump THEN 'bump' WHEN i.offer_id IS NOT NULL THEN 'offer' ELSE 'alone' END AS "soldAs",
+           sum(i.line_total_amount) AS sales, sum(i.quantity) AS units, count(DISTINCT i.order_id) AS orders,
+           sum(i.line_total_amount) * 100.0 / nullif(sum(sum(i.line_total_amount)) OVER (), 0) AS share
+      FROM ord JOIN order_items i ON i.order_id = ord.id WHERE ord.live GROUP BY 1 ORDER BY 2 DESC, 1`,
+  },
+  sales_by_bundle: {
+    columns: { bundle: 'text', product: 'product', sales: 'money', units: 'count', orders: 'count' },
+    sql: ({ ORDERS }) => `
+    WITH ord AS (${ORDERS})
+    SELECT coalesce(i.combo_name_snapshot, i.offer_name_snapshot) AS bundle, i.product_id AS "productId", max(i.product_name_snapshot) AS product,
+           sum(i.line_total_amount) AS sales, sum(i.quantity) AS units, count(DISTINCT i.order_id) AS orders
+      FROM ord JOIN order_items i ON i.order_id = ord.id
+     WHERE ord.live AND coalesce(i.combo_name_snapshot, i.offer_name_snapshot) IS NOT NULL
+     GROUP BY 1, 2 ORDER BY 4 DESC, 1, 3 LIMIT ${LIMIT}`,
+  },
+  reversals_over_time: {
+    columns: { bucket: 'bucket', returnedSales: 'money', returnedOrders: 'count', cancelled: 'count', returnRate: 'rate' },
+    // On the day the order was placed, so a day's sales and what came back of them are the same orders.
+    sql: ({ ORDERS }) => `
+    WITH ord AS (${ORDERS}),
+         g AS (
+           SELECT ${LOCAL('created_at')} AS b, count(*) FILTER (WHERE stage IN ${RETURNED}) AS n,
+                  sum(total) FILTER (WHERE stage IN ${RETURNED}) AS lost, count(*) FILTER (WHERE NOT live) AS cancelled,
+                  count(*) FILTER (WHERE stage IN ${SHIPPED_STAGES}) AS shipped
+             FROM ord GROUP BY 1),
+         buckets AS (${BUCKETS})
+    SELECT ${BUCKET}, coalesce(g.lost, 0) AS "returnedSales", coalesce(g.n, 0) AS "returnedOrders", coalesce(g.cancelled, 0) AS cancelled,
+           g.n * 100.0 / nullif(g.shipped, 0) AS "returnRate"
+      FROM buckets LEFT JOIN g ON g.b = buckets.b ORDER BY buckets.b`,
   },
   discount_codes: {
     columns: { code: 'text', orders: 'count', discounts: 'money', sales: 'money', averageOrderValue: 'money' },
@@ -365,6 +481,30 @@ const REPORTS = {
                AND p.mode IS DISTINCT FROM 'test') tried
      GROUP BY 1, 2 ORDER BY 6 DESC, 3 DESC, 1 LIMIT ${LIMIT}`,
   },
+  payments_over_time: {
+    needs: FINANCIAL_REPORTS_VIEW,
+    columns: { bucket: 'bucket', net: 'money', amount: 'money', refundAmount: 'money', paid: 'count' },
+    // Paid online, less what was given back, each on its own day.
+    sql: () => `
+    WITH p AS (${PAID}), r AS (${GIVEN_BACK}),
+         came AS (SELECT ${LOCAL('at')} AS b, count(*) AS n, sum(amount) AS amount FROM p WHERE at >= :start AND at < :end GROUP BY 1),
+         went AS (SELECT ${LOCAL('at')} AS b, sum(amount) AS amount FROM r WHERE at >= :start AND at < :end GROUP BY 1),
+         buckets AS (${BUCKETS})
+    SELECT ${BUCKET}, coalesce(came.amount, 0) - coalesce(went.amount, 0) AS net, coalesce(came.amount, 0) AS amount,
+           coalesce(went.amount, 0) AS "refundAmount", coalesce(came.n, 0) AS paid
+      FROM buckets LEFT JOIN came ON came.b = buckets.b LEFT JOIN went ON went.b = buckets.b ORDER BY buckets.b`,
+  },
+  payments_by_order: {
+    needs: FINANCIAL_REPORTS_VIEW,
+    columns: { order: 'order', date: 'date', provider: 'provider', net: 'money', amount: 'money', refundAmount: 'money' },
+    sql: () => `
+    WITH p AS (${PAID}), r AS (${GIVEN_BACK})
+    SELECT o.id AS "orderId", o.order_number AS "order", max(p.at) AS date, p.provider_code AS provider, sum(p.amount) AS amount,
+           coalesce(sum(back.amount), 0) AS "refundAmount", sum(p.amount) - coalesce(sum(back.amount), 0) AS net
+      FROM p JOIN orders o ON o.id = p.order_id
+      LEFT JOIN (SELECT payment_id, sum(amount) AS amount FROM r GROUP BY 1) back ON back.payment_id = p.id
+     WHERE p.at >= :start AND p.at < :end GROUP BY o.id, p.provider_code ORDER BY 3 DESC, 1 LIMIT ${LIMIT}`,
+  },
   refunds_over_time: {
     needs: FINANCIAL_REPORTS_VIEW,
     columns: { bucket: 'bucket', refundAmount: 'money', refunds: 'count' },
@@ -387,6 +527,16 @@ const REPORTS = {
     SELECT CASE WHEN status <> 'active' THEN status WHEN expires_at <= now() THEN 'expired' WHEN balance_amount <= 0 THEN 'empty' ELSE status END AS status,
            count(*) AS cards, sum(initial_amount) AS issued, sum(balance_amount) AS balance
       FROM gift_cards WHERE workspace_id = :workspaceId GROUP BY 1 ORDER BY 4 DESC, 1`,
+  },
+  store_credit_changes: {
+    needs: CUSTOMERS_VIEW,
+    columns: { date: 'date', customer: 'customer', creditKind: 'word', change: 'money', balance: 'money' },
+    sql: () => `
+    SELECT c.id AS "customerId", coalesce(nullif(c.full_name, ''), c.phone_normalized) AS customer, t.created_at AS date,
+           t.kind AS "creditKind", t.amount AS change, t.balance_after AS balance
+      FROM store_credit_transactions t JOIN customers c ON c.id = t.customer_id
+     WHERE t.workspace_id = :workspaceId AND t.created_at >= :start AND t.created_at < :end
+     ORDER BY t.created_at DESC, t.id LIMIT ${LIMIT}`,
   },
   store_credit_balance: {
     needs: CUSTOMERS_VIEW,
@@ -447,7 +597,42 @@ const REPORTS = {
      GROUP BY 1, 2, 3 ORDER BY 4 DESC, 2, 3 LIMIT ${LIMIT}`,
   },
 
+  units_by_day: {
+    columns: { day: 'date', product: 'product', units: 'count', sales: 'money' },
+    // The middle of the store's day, so it is the same day wherever it is read.
+    sql: ({ ORDERS }) => `
+    WITH ord AS (${ORDERS})
+    SELECT (date_trunc('day', ord.created_at AT TIME ZONE :tz) + interval '12 hours') AT TIME ZONE :tz AS day, i.product_id AS "productId",
+           max(i.product_name_snapshot) AS product, sum(i.quantity) AS units, sum(i.line_total_amount) AS sales
+      FROM ord JOIN order_items i ON i.order_id = ord.id
+     WHERE ord.live GROUP BY 1, 2 ORDER BY 1 DESC, 4 DESC, 3 LIMIT ${LIMIT}`,
+  },
+
   // ----------------------------------------------------------------- orders
+  risk_over_time: {
+    columns: { bucket: 'bucket', highRiskRate: 'rate', highRisk: 'count', highRiskCancelled: 'count', acceptedRate: 'rate' },
+    sql: ({ ORDERS }) => `
+    WITH ord AS (${ORDERS}),
+         g AS (
+           SELECT ${LOCAL('ord.created_at')} AS b, count(*) AS n, count(*) FILTER (WHERE o.risk_level = 'high') AS high,
+                  count(*) FILTER (WHERE o.risk_level = 'high' AND NOT ord.live) AS dropped, count(*) FILTER (WHERE ord.live) AS kept
+             FROM ord JOIN orders o ON o.id = ord.id GROUP BY 1),
+         buckets AS (${BUCKETS})
+    SELECT ${BUCKET}, coalesce(g.high, 0) AS "highRisk", g.high * 100.0 / g.n AS "highRiskRate", coalesce(g.dropped, 0) AS "highRiskCancelled",
+           g.kept * 100.0 / g.n AS "acceptedRate"
+      FROM buckets LEFT JOIN g ON g.b = buckets.b ORDER BY buckets.b`,
+  },
+  waybills_over_time: {
+    columns: { bucket: 'bucket', shipments: 'count', withWaybill: 'count', waybillRate: 'rate' },
+    sql: () => `
+    WITH g AS (
+           SELECT ${LOCAL('s.created_at')} AS b, count(*) AS n, count(nullif(s.waybill_number, '')) AS tracked
+             FROM shipments s JOIN orders o ON o.id = s.order_id AND NOT o.is_test
+            WHERE s.workspace_id = :workspaceId AND s.status <> 'cancelled' AND s.created_at >= :start AND s.created_at < :end GROUP BY 1),
+         buckets AS (${BUCKETS})
+    SELECT ${BUCKET}, coalesce(g.n, 0) AS shipments, coalesce(g.tracked, 0) AS "withWaybill", g.tracked * 100.0 / g.n AS "waybillRate"
+      FROM buckets LEFT JOIN g ON g.b = buckets.b ORDER BY buckets.b`,
+  },
   bought_together: {
     columns: { product: 'product', other: 'text', orders: 'count', share: 'rate' },
     // Each pair once, under the product with fewer orders. `share`: how many
