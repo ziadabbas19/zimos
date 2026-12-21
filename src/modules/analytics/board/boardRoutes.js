@@ -10,10 +10,11 @@ const { PERMISSIONS } = require('../../../core/security/permissions');
 const { AuthorizationError } = require('../../../core/errors/AppError');
 const { recordAudit } = require('../../audit/auditService');
 const { compareQuery } = require('../compareQuery');
-const { BOARD_CARD_IDS, layoutFor } = require('./boardCards');
+const { CARD_SIZES, MAX_BOARD, MAX_SECTIONS, isSection, isBoardEntry, lookOf, layoutFor } = require('./boardCards');
 const { DIMENSIONS } = require('./dimensions');
 const board = require('./boardReport');
 const targets = require('./targets');
+const annotations = require('./annotations');
 const { LIST_REPORTS, neededPermission, getListReport } = require('./listReports');
 
 // Mounted by reportsRoutes at …/analytics/reports, behind analytics.view, while
@@ -73,6 +74,10 @@ const sendLayout = (req, res) => {
   res.json({ layout: layoutFor(req.tenant.membership) });
 };
 router.get('/board-layout', gated, validate({ params }), sendLayout);
+const boardEntry = Joi.string()
+  .max(60)
+  .custom((id, helpers) => (isBoardEntry(id) ? id : helpers.error('any.invalid')));
+const sectionId = Joi.string().custom((id, helpers) => (isSection(id) ? id : helpers.error('any.invalid')));
 router.put(
   '/board-layout',
   gated,
@@ -80,14 +85,21 @@ router.put(
     params,
     body: Joi.object({
       cards: Joi.array()
-        .items(Joi.string().valid(...BOARD_CARD_IDS))
-        .max(BOARD_CARD_IDS.length)
+        .items(boardEntry)
+        .max(MAX_BOARD)
         .unique()
         .required(),
+      sizes: Joi.object().pattern(boardEntry, Joi.string().valid(...CARD_SIZES)).max(MAX_BOARD),
+      sections: Joi.object().pattern(sectionId, Joi.string().trim().min(1).max(60)).max(MAX_SECTIONS),
     }),
   }),
   asyncHandler(async (req, res) => {
-    await req.tenant.membership.update({ analyticsBoard: req.body.cards });
+    const { membership } = req.tenant;
+    const { cards, sizes, sections } = req.body;
+    // A page from before the widths and the sections sends neither: what is stored of them stays.
+    const before = membership.analyticsBoardLook || {};
+    const look = lookOf(cards, { sizes: sizes || before.sizes, sections: sections || before.sections });
+    await membership.update({ analyticsBoard: cards, analyticsBoardLook: { ...before, ...look } });
     sendLayout(req, res);
   })
 );
@@ -97,8 +109,97 @@ router.delete(
   gated,
   validate({ params }),
   asyncHandler(async (req, res) => {
-    if (req.tenant.membership.analyticsBoard !== null) await req.tenant.membership.update({ analyticsBoard: null });
+    const { membership } = req.tenant;
+    const { sizes: _sizes, sections: _sections, ...rest } = membership.analyticsBoardLook || {};
+    await membership.update({ analyticsBoard: null, analyticsBoardLook: Object.keys(rest).length > 0 ? rest : null });
     sendLayout(req, res);
+  })
+);
+
+// How the board is read, apart from its cards: the currency its amounts are shown in
+// (`rate`: how much of the store's currency one unit of it is worth; no rate is
+// recorded on an order, so it is the member's own) and whether the insights are up.
+router.put(
+  '/board-look',
+  gated,
+  validate({
+    params,
+    body: Joi.object({
+      money: Joi.object({
+        currency: Joi.string()
+          .pattern(/^[A-Z]{3}$/)
+          .required(),
+        rate: Joi.number().positive().min(0.000001).max(1000000).required(),
+      }).allow(null),
+      insights: Joi.boolean(),
+    }).min(1),
+  }),
+  asyncHandler(async (req, res) => {
+    const { membership } = req.tenant;
+    await membership.update({ analyticsBoardLook: { ...(membership.analyticsBoardLook || {}), ...req.body } });
+    sendLayout(req, res);
+  })
+);
+
+// Notes on the store's timeline, and what the store did on a day. Whoever reads
+// the analytics may write one, and change another's: they are the store's.
+const day = Joi.string()
+  .pattern(/^\d{4}-\d{2}-\d{2}$/)
+  .custom((value, helpers) => (new Date(`${value}T00:00:00Z`).toJSON()?.startsWith(value) ? value : helpers.error('any.invalid')));
+const annotation = Joi.object({
+  title: Joi.string().trim().min(1).max(75).required(),
+  description: Joi.string().trim().max(150).empty('').allow(null).default(null),
+  category: Joi.string()
+    .valid(...annotations.CATEGORIES)
+    .default('other'),
+  startsOn: day.required(),
+  endsOn: day.empty('').allow(null).default(null),
+});
+const oneAnnotation = params.keys({ annotationId: Joi.string().uuid().required() });
+const auditAnnotation = (req, action, id, change) =>
+  recordAudit({
+    workspaceId: req.tenant.workspaceId,
+    actorUserId: req.user.id,
+    action: `analytics_annotation.${action}`,
+    entityType: 'AnalyticsAnnotation',
+    entityId: id,
+    ...change,
+    req,
+  });
+router.get(
+  '/annotations',
+  gated,
+  validate({ params, query: Joi.object({ from: range.from, to: range.to }) }),
+  asyncHandler(async (req, res) => res.json(await annotations.listAnnotations(req.tenant.workspaceId, req.query)))
+);
+router.post(
+  '/annotations',
+  gated,
+  validate({ params, body: annotation }),
+  asyncHandler(async (req, res) => {
+    const created = await annotations.createAnnotation(req.tenant.workspaceId, req.user.id, req.body);
+    await auditAnnotation(req, 'create', created.id, { after: created });
+    res.status(201).json({ annotation: created });
+  })
+);
+router.put(
+  '/annotations/:annotationId',
+  gated,
+  validate({ params: oneAnnotation, body: annotation }),
+  asyncHandler(async (req, res) => {
+    const { before, after } = await annotations.updateAnnotation(req.tenant.workspaceId, req.params.annotationId, req.body);
+    await auditAnnotation(req, 'update', after.id, { before, after });
+    res.json({ annotation: after });
+  })
+);
+router.delete(
+  '/annotations/:annotationId',
+  gated,
+  validate({ params: oneAnnotation }),
+  asyncHandler(async (req, res) => {
+    const before = await annotations.deleteAnnotation(req.tenant.workspaceId, req.params.annotationId);
+    await auditAnnotation(req, 'delete', before.id, { before });
+    res.status(204).end();
   })
 );
 
