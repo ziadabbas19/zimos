@@ -387,12 +387,28 @@ describe('/analytics/reports board', () => {
         db.sequelize.query(
           `INSERT INTO analytics_events (id, workspace_id, visitor_id, session_id, event_name, event_type, created_at)
            SELECT gen_random_uuid(), workspace_id, visitor_id, session_id, 'view_content', 1, created_at + CAST(:after AS interval)
-             FROM (SELECT * FROM analytics_events WHERE workspace_id = :ws ORDER BY session_id ${order} LIMIT 1) one`,
+             FROM (SELECT * FROM analytics_events WHERE workspace_id = :ws AND event_name = 'page_view' AND url_query <> 'faq=1' ORDER BY session_id ${order} LIMIT 1) one`,
           { replacements: { ws: ctx.workspace.id, after: order === 'ASC' ? '1 minute' : '-1 minute' } }
         );
       await opened('ASC');
       await opened('DESC');
       expect((await list('searches')).rows[0]).toMatchObject({ searches: 2, openedProduct: 1, openRate: 50 });
+    });
+
+    it('says which products come back and why, leaving out a refused return', async () => {
+      const order = await place(ctx, { quantity: 5 });
+      const item = await db.OrderItem.findOne({ where: { orderId: order.id } });
+      const back = (reason, quantity, status = 'requested') =>
+        db.ReturnRequest.create({ workspaceId: ctx.workspace.id, orderId: order.id, reason, status, items: [{ orderItemId: item.id, quantity }] });
+      await back('damaged', 1);
+      await back('damaged: torn at the sleeve', 2, 'received');
+      await back('arrived_late', 1);
+      await back('other', 1, 'rejected');
+      const product = { productId: ctx.product.id, product: ctx.product.name };
+      expect((await list('returned_products')).rows).toEqual([
+        { ...product, returnReason: 'damaged', units: 3, requests: 2, share: 75 },
+        { ...product, returnReason: 'arrived_late', units: 1, requests: 1, share: 25 },
+      ]);
     });
 
     it('splits sales by customer, the largest first', async () => {

@@ -513,6 +513,22 @@ const REPORTS = {
            count(*) * 100.0 / sum(count(*)) OVER () AS share, sum(ord.total) AS "lostSales"
       FROM ord JOIN orders o ON o.id = ord.id WHERE NOT ord.live GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT ${LIMIT}`,
   },
+  returned_products: {
+    columns: { product: 'product', returnReason: 'word', units: 'count', requests: 'count', share: 'rate' },
+    // The reason is kept as "code" or "code: the words typed" (returns/returnService.js). A refused return is none.
+    sql: () => `
+    WITH asked AS (
+      SELECT r.id, split_part(r.reason, ':', 1) AS code, i.product_id, i.product_name_snapshot AS name,
+             CAST(line->>'quantity' AS int) AS units
+        FROM return_requests r
+       CROSS JOIN LATERAL jsonb_array_elements(r.items) line
+        JOIN order_items i ON i.id = CAST(line->>'orderItemId' AS uuid) AND i.order_id = r.order_id
+       WHERE r.workspace_id = :workspaceId AND r.status <> 'rejected' AND r.created_at >= :start AND r.created_at < :end)
+    SELECT product_id AS "productId", max(name) AS product, code AS "returnReason", sum(units) AS units, count(DISTINCT id) AS requests,
+           sum(units) * 100.0 / sum(sum(units)) OVER (PARTITION BY product_id) AS share
+      FROM asked GROUP BY product_id, code
+     ORDER BY sum(sum(units)) OVER (PARTITION BY product_id) DESC, product_id, 4 DESC, code LIMIT ${LIMIT}`,
+  },
 };
 
 const LIST_REPORTS = Object.keys(REPORTS);
