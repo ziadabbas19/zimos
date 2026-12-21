@@ -157,6 +157,16 @@ describe('/analytics/reports board', () => {
     expect(kpis.taxes.value).toBeGreaterThanOrEqual(0);
   });
 
+  it('says day by day how many of the buyers had bought before', async () => {
+    await place(ctx, { at: ago(40) });
+    await place(ctx, { at: ago(2) });
+    await place(ctx, { at: ago(2), phone: '01112345678' });
+    const { series, kpis } = (await get('/sales', { ...week(), unit: 'day' })).body.report;
+    const rates = series.map((row) => row.returningCustomerRate).filter((value) => value !== null);
+    expect(rates).toEqual([50]);
+    expect(kpis.returningCustomerRate.value).toBe(50);
+  });
+
   it('explores any dimension in full and refuses an unknown one', async () => {
     await place(ctx);
     const res = await get('/explore', { ...week(), by: 'payment' });
