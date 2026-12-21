@@ -55,7 +55,7 @@ router.get(
 );
 
 // The Analytics page's board: its cards, the explorer, each member's own
-// arrangement and the store's monthly targets (board/).
+// arrangement and the store's monthly targets (board/, STORE_FEATURES analytics_board).
 router.use(require('./board/boardRoutes'));
 
 // The orders report and the products report (orderProductReports.js), while
