@@ -377,8 +377,8 @@ device (`push/pushDigest.js`). Off: nothing of it, and the bell is as before.
   earlier, a Friday against a Friday) and `compare=custom&compareFrom&compareTo`
   (`compareTo` exclusive) beside `previous`, `year` and `none`.
 - `GET /sales` also answers the KPIs `taxes`, `ordersFulfilled` and `otherCharges`
-  (what total sales holds that no other line explains), and `grossSales` and
-  `ordersFulfilled` in each point of the series.
+  (what total sales holds that no other line explains), and `grossSales`,
+  `ordersFulfilled` and `returningCustomerRate` in each point of the series.
 - `GET /board?from&to&compare…` — the cards `/sales` does not answer: visits by
   device, place, landing page, referrer and social network; orders by channel,
   product and governorate; the monthly cohorts; sell-through of counted stock.

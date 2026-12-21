@@ -311,15 +311,27 @@ async function salesSeries(sql, unit) {
              FROM ord GROUP BY 1),
          e AS (
            SELECT date_trunc(:unit, created_at AT TIME ZONE :tz) AS b, count(DISTINCT sid) AS sessions
-             FROM ev GROUP BY 1)
+             FROM ev GROUP BY 1),
+         -- As the KPI counts them, a bucket at a time: returning = ordered before this one began.
+         c AS (
+           SELECT t.b, count(*) AS buyers, count(*) FILTER (WHERE f.first_b < t.b) AS returning_buyers
+             FROM (SELECT DISTINCT date_trunc(:unit, created_at AT TIME ZONE :tz) AS b, customer_id
+                     FROM ord WHERE customer_id IS NOT NULL) t
+             JOIN LATERAL (
+               SELECT date_trunc(:unit, min(x.created_at) AT TIME ZONE :tz) AS first_b FROM orders x
+                WHERE x.workspace_id = :workspaceId AND x.customer_id = t.customer_id
+             ) f ON TRUE
+            GROUP BY 1)
     SELECT to_char(buckets.b, 'YYYY-MM-DD"T"HH24:MI') AS bucket,
            coalesce(o.orders, 0) AS orders, coalesce(o.live_orders, 0) AS live_orders,
            coalesce(o.sales, 0) AS sales, coalesce(o.delivered_sales, 0) AS delivered_sales,
            coalesce(o.gross, 0) AS gross, coalesce(o.shipped, 0) AS shipped,
-           coalesce(e.sessions, 0) AS sessions
+           coalesce(e.sessions, 0) AS sessions,
+           coalesce(c.buyers, 0) AS buyers, coalesce(c.returning_buyers, 0) AS returning_buyers
       FROM buckets
       LEFT JOIN o ON o.b = buckets.b
       LEFT JOIN e ON e.b = buckets.b
+      LEFT JOIN c ON c.b = buckets.b
      ORDER BY buckets.b`,
     { unit, step: `1 ${unit}` }
   );
@@ -338,6 +350,7 @@ async function salesSeries(sql, unit) {
       sessions,
       averageOrderValue: liveOrders > 0 ? Math.round(sales / liveOrders) : 0,
       conversionRate: rate(orders, sessions),
+      returningCustomerRate: rate(toNumber(r.returning_buyers), toNumber(r.buyers)),
     };
   });
 }
