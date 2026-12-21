@@ -294,13 +294,16 @@ describe('/analytics/reports board', () => {
       { replacements: { sid, ws: ctx.workspace.id } }
     );
     await db.sequelize.query("UPDATE analytics_events SET event_name = 'begin_checkout' WHERE session_id = :sid", { replacements: { sid } });
+    // The same visitor a day and a second ago; two days ago is no comparison.
+    await visit(ctx, { sid, at: new Date(Date.now() - 86_401_000) });
+    await visit(ctx, { sid, at: ago(2.5) });
 
     const res = await request(app).get(`/api/v1/workspaces/${ctx.workspace.id}/analytics/live`).set(bearer(ctx.auth.accessToken));
     expect(res.status).toBe(200);
     const { places, steps, customers, products } = res.body.live;
     expect(places).toEqual([
-      { country: 'EG', governorate: 'giza', visitors: 1, now: 1, orders: 0 },
-      { country: 'EG', governorate: 'cairo', visitors: 0, now: 0, orders: 2 },
+      { country: 'EG', governorate: 'giza', visitors: 1, now: 1, orders: 0, before: 1 },
+      { country: 'EG', governorate: 'cairo', visitors: 0, now: 0, orders: 2, before: 0 },
     ]);
     expect(steps).toEqual({ carts: 0, checkouts: 1, purchases: 0 });
     expect(customers).toEqual({ new: 1, returning: 1 });

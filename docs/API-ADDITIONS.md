@@ -412,7 +412,8 @@ device (`push/pushDigest.js`). Off: nothing of it, and the bell is as before.
   metric left out keeps its target, null takes it away.
 - `GET /workspaces/:id/analytics/live` (and each pushed snapshot) also answers in
   `live`: `places` (today's visits and orders by country and, inside Egypt, by
-  governorate code; `now` is the last five minutes), `steps` (visits of the last
+  governorate code; `now` is the last five minutes, `before`
+  yesterday's visits up to this hour), `steps` (visits of the last
   ten minutes, each at the furthest step it reached), `customers` (`{ new,
   returning }` who ordered today) and `products` (today's five best sellers).
 
