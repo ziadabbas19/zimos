@@ -7,12 +7,14 @@ const validate = require('../../../core/middleware/validate');
 const { requirePermission } = require('../../../core/middleware/rbac');
 const { requireStoreFeature } = require('../../../core/middleware/storeFeatures');
 const { PERMISSIONS } = require('../../../core/security/permissions');
+const { AuthorizationError } = require('../../../core/errors/AppError');
 const { recordAudit } = require('../../audit/auditService');
 const { compareQuery } = require('../compareQuery');
 const { BOARD_CARD_IDS, layoutFor } = require('./boardCards');
 const { DIMENSIONS } = require('./dimensions');
 const board = require('./boardReport');
 const targets = require('./targets');
+const { LIST_REPORTS, neededPermission, getListReport } = require('./listReports');
 
 // Mounted by reportsRoutes at …/analytics/reports, behind analytics.view, while
 // STORE_FEATURES names analytics_board; otherwise 404 FEATURE_UNAVAILABLE.
@@ -42,6 +44,26 @@ router.get(
     }),
   }),
   asyncHandler(async (req, res) => res.json({ report: await board.getExploreReport(req.tenant.workspaceId, req.query) }))
+);
+
+// The reports that are a list of their own (listReports.js). Analytics is open to
+// roles that may not see customers, orders or costs: those reports ask for more.
+router.get(
+  '/list/:name',
+  gated,
+  validate({
+    params: params.keys({
+      name: Joi.string()
+        .valid(...LIST_REPORTS)
+        .required(),
+    }),
+    query: Joi.object({ from: range.from, to: range.to }),
+  }),
+  asyncHandler(async (req, res) => {
+    const needs = neededPermission(req.params.name);
+    if (needs && !req.tenant.hasPermission(needs)) throw new AuthorizationError();
+    res.json({ report: await getListReport(req.tenant.workspaceId, req.params.name, req.query) });
+  })
 );
 
 // The member's own arrangement, as their Home row (dashboardRoutes): no route
@@ -77,6 +99,34 @@ router.delete(
   asyncHandler(async (req, res) => {
     if (req.tenant.membership.analyticsBoard !== null) await req.tenant.membership.update({ analyticsBoard: null });
     sendLayout(req, res);
+  })
+);
+
+// The reports this member keeps at the top of the list. The page owns the list
+// (a report there may be the explorer's or another page), so an id is held to a
+// shape here, and one the page no longer knows is simply not shown.
+const sendPins = (req, res) => {
+  const { analyticsPins } = req.tenant.membership;
+  res.set('Cache-Control', 'private, no-store');
+  res.json({ pins: Array.isArray(analyticsPins) ? analyticsPins : [] });
+};
+router.get('/pins', gated, validate({ params }), sendPins);
+router.put(
+  '/pins',
+  gated,
+  validate({
+    params,
+    body: Joi.object({
+      pins: Joi.array()
+        .items(Joi.string().pattern(/^[\w:/.-]{1,80}$/))
+        .max(30)
+        .unique()
+        .required(),
+    }),
+  }),
+  asyncHandler(async (req, res) => {
+    await req.tenant.membership.update({ analyticsPins: req.body.pins.length > 0 ? req.body.pins : null });
+    sendPins(req, res);
   })
 );
 

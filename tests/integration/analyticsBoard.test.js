@@ -227,4 +227,91 @@ describe('/analytics/reports board', () => {
       expect((await get(path, {}, editor.accessToken)).status).toBe(403);
     }
   });
+
+  describe('/list and /pins', () => {
+    const { LIST_REPORTS } = require('../../src/modules/analytics/board/listReports');
+    const list = async (name, query = week()) => {
+      const res = await get(`/list/${name}`, query);
+      expect(res.status).toBe(200);
+      return res.body.report;
+    };
+
+    it('answers every report, a row holding every column it promises', async () => {
+      const order = await place(ctx);
+      await visit(ctx, { orderId: order.id });
+      for (const name of LIST_REPORTS) {
+        const report = await list(name);
+        expect(report).toMatchObject({ name, currency: 'EGP' });
+        for (const { key } of report.columns) if (report.rows.length > 0) expect(report.rows[0]).toHaveProperty(key);
+      }
+    });
+
+    it('tells a first order from the next, and who bought once from who came back', async () => {
+      await place(ctx, { at: ago(40) });
+      await place(ctx, { at: ago(1) });
+      await place(ctx, { at: ago(1), phone: '01112345678' });
+      const { rows: days, totals } = await list('new_customers_over_time');
+      expect(totals).toMatchObject({ newCustomers: 1, returningCustomers: 1 });
+      expect(days.reduce((n, d) => n + d.newCustomers, 0)).toBe(1);
+      expect(days.reduce((n, d) => n + d.returningCustomers, 0)).toBe(1);
+      expect((await list('one_time_customers')).rows).toHaveLength(1);
+      expect((await list('returning_customers')).rows).toEqual([expect.objectContaining({ orders: 2 })]);
+    });
+
+    it('never reads a missing cost as zero', async () => {
+      const order = await place(ctx, { quantity: 2 });
+      const [row] = (await list('profit_by_product')).rows;
+      expect(row).toMatchObject({ units: 2, profit: null, margin: null });
+      expect(row.salesWithoutCost).toBeGreaterThan(0);
+      await db.sequelize.query('UPDATE order_items SET unit_cost_amount = 100 WHERE order_id = :id', { replacements: { id: order.id } });
+      const [costed] = (await list('profit_by_product')).rows;
+      expect(costed).toMatchObject({ cost: 200, salesWithoutCost: 0, profit: costed.sales - 200 });
+    });
+
+    it('counts a pair of products once', async () => {
+      const other = await createProductWithVariant(ctx.auth.accessToken, ctx.workspace.id);
+      const a = await place(ctx);
+      await place(ctx, { phone: '01112345678' });
+      await db.sequelize.query(
+        `INSERT INTO order_items (id, order_id, product_id, variant_id, product_name_snapshot, quantity, unit_price_amount, line_total_amount, created_at, updated_at)
+         VALUES (gen_random_uuid(), :id, :product, :variant, 'Other', 1, 500, 500, now(), now())`,
+        { replacements: { id: a.id, product: other.product.id, variant: other.variant.id } }
+      );
+      const { rows } = await list('bought_together');
+      // The product with fewer orders leads: all of its orders held the other one.
+      expect(rows).toEqual([expect.objectContaining({ productId: other.product.id, orders: 1, share: 100 })]);
+    });
+
+    it('gathers the searches typed in the shop, however the address wrote them', async () => {
+      for (const query of ['q=%D9%81%D8%B3%D8%AA%D8%A7%D9%86', 'sort=new&q=%d9%81%d8%b3%d8%aa%d8%a7%d9%86', 'faq=1']) {
+        const sid = crypto.randomUUID();
+        await visit(ctx, { sid });
+        await db.sequelize.query('UPDATE analytics_events SET url_query = :query WHERE session_id = :sid', { replacements: { query, sid } });
+      }
+      expect((await list('searches')).rows).toEqual([{ query: 'فستان', searches: 2, orders: 0, conversionRate: 0 }]);
+    });
+
+    it('keeps customers, orders and costs to the roles that may see them, and another store out', async () => {
+      const { accessToken } = await addMemberWithRole(ctx.auth.accessToken, ctx.workspace.id, 'accountant');
+      const statuses = async () => {
+        const out = {};
+        for (const name of ['returning_customers', 'sales_by_order', 'profit_by_product', 'abc_products']) out[name] = (await get(`/list/${name}`, {}, accessToken)).status;
+        return out;
+      };
+      expect(await statuses()).toEqual({ returning_customers: 403, sales_by_order: 200, profit_by_product: 200, abc_products: 200 });
+      await db.Role.update({ permissions: ['analytics.view'] }, { where: { workspaceId: ctx.workspace.id, key: 'accountant' } });
+      expect(await statuses()).toEqual({ returning_customers: 403, sales_by_order: 403, profit_by_product: 403, abc_products: 200 });
+      const stranger = await setupWorkspaceWithProduct({ workspaceName: 'Other Co' });
+      expect((await get('/list/abc_products', {}, stranger.auth.accessToken)).status).not.toBe(200);
+      expect((await get('/list/nothing')).status).toBe(422);
+    });
+
+    it('keeps the pinned reports of each member', async () => {
+      expect((await get('/pins')).body).toEqual({ pins: [] });
+      expect((await put('/pins', { pins: ['abc_products', 'totalSales:time'] })).body).toEqual({ pins: ['abc_products', 'totalSales:time'] });
+      expect((await get('/pins')).body.pins).toHaveLength(2);
+      expect((await put('/pins', { pins: ['a b'] })).status).toBe(422);
+      expect((await put('/pins', { pins: [] })).body).toEqual({ pins: [] });
+    });
+  });
 });
