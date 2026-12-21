@@ -6,6 +6,7 @@ jest.mock('../../src/db/models', () => ({}));
 jest.mock('../../src/core/queue', () => ({}));
 jest.mock('../../src/modules/inventory/inventoryService', () => ({}));
 jest.mock('../../src/modules/catalog/catalogService', () => ({}));
+jest.mock('../../src/modules/media/mediaService', () => ({}));
 
 const env = require('../../src/config/env');
 const { shopifyJsonUrl } = require('../../src/modules/catalog/importExport/productTransfer');
