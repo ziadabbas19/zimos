@@ -18,6 +18,7 @@ const TOP_PRODUCTS = 5;
 // A timestamp, never a date: a date put AT TIME ZONE goes the other way round
 // and started the store's day hours late.
 const DAY_START = '(CAST(:today AS timestamp) AT TIME ZONE :tz)';
+const YESTERDAY_START = "((CAST(:today AS timestamp) - interval '1 day') AT TIME ZONE :tz)";
 const VISIT = 'coalesce(e.session_id, e.visitor_id)';
 
 async function liveDetails(select, replacements, funnelId) {
@@ -28,7 +29,7 @@ async function liveDetails(select, replacements, funnelId) {
      WHERE o.workspace_id = :workspaceId AND o.created_at >= ${DAY_START} AND ${countsAsSaleSql('o')}
        AND o.cancelled_at IS NULL AND o.confirmation_state <> 'rejected' ${funnelId ? 'AND o.funnel_id = :funnelId' : ''}`;
 
-  const [visits, orders, [steps], [customers], products] = await Promise.all([
+  const [visits, yesterday, orders, [steps], [customers], products] = await Promise.all([
     select(
       `SELECT s.country, coalesce(s.governorate, s.governorate_approx) AS governorate, count(DISTINCT ${VISIT}) AS visitors,
               count(DISTINCT ${VISIT}) FILTER (WHERE e.created_at > now() - interval '5 minutes') AS now
@@ -36,6 +37,16 @@ async function liveDetails(select, replacements, funnelId) {
          JOIN analytics_sessions s ON s.id = e.session_id AND s.workspace_id = e.workspace_id
         WHERE e.workspace_id = :workspaceId AND e.created_at >= ${DAY_START} AND s.country IS NOT NULL ${eventFunnel}
         GROUP BY 1, 2 ORDER BY 3 DESC LIMIT ${PLACES}`,
+      replacements
+    ),
+    // Yesterday up to this hour: against the whole day every morning would look bad.
+    select(
+      `SELECT s.country, coalesce(s.governorate, s.governorate_approx) AS governorate, count(DISTINCT ${VISIT}) AS visitors
+         FROM analytics_events e
+         JOIN analytics_sessions s ON s.id = e.session_id AND s.workspace_id = e.workspace_id
+        WHERE e.workspace_id = :workspaceId AND e.created_at >= ${YESTERDAY_START} AND e.created_at < now() - interval '1 day'
+          AND s.country IS NOT NULL ${eventFunnel}
+        GROUP BY 1, 2`,
       replacements
     ),
     select(
@@ -79,7 +90,7 @@ async function liveDetails(select, replacements, funnelId) {
   const add = (country, governorate, counts) => {
     if (!country) return;
     const key = `${country}:${governorate || ''}`;
-    const place = places.get(key) || { country, governorate: governorate || null, visitors: 0, now: 0, orders: 0 };
+    const place = places.get(key) || { country, governorate: governorate || null, visitors: 0, now: 0, orders: 0, before: 0 };
     for (const [name, value] of Object.entries(counts)) place[name] += Number(value);
     places.set(key, place);
   };
@@ -88,6 +99,12 @@ async function liveDetails(select, replacements, funnelId) {
   for (const o of orders) {
     const governorate = governorateCode(o.province);
     add(governorate ? 'EG' : o.country, governorate, { orders: o.orders });
+  }
+
+  // Only beside a place that has something today: one that went quiet is not on today's map.
+  for (const v of yesterday) {
+    const place = places.get(`${v.country}:${v.governorate || ''}`);
+    if (place) place.before = Number(v.visitors);
   }
 
   return {
