@@ -400,6 +400,12 @@ device (`push/pushDigest.js`). Off: nothing of it, and the bell is as before.
 - `GET /targets` — the month so far against each monthly target (total sales,
   delivered sales, orders, sessions). `PUT` needs workspace.manage and is audited; a
   metric left out keeps its target, null takes it away.
+- **Migration 760:** `page_speed_samples` and `store_searches`. Two names in the
+  storefront's events batch are kept there and are never events: `page_speed`
+  (`data: { lcp, inp, cls }`, milliseconds and a shift score) and
+  `search_results` (`data: { query, results }`). The storefront sends them with
+  `NEXT_PUBLIC_STORE_MEASURES_ENABLED=true`; deploy the API first, an older one
+  would store them as events.
 - `GET /workspaces/:id/analytics/live` (and each pushed snapshot) also answers in
   `live`: `places` (today's visits and orders by country and, inside Egypt, by
   governorate code; `now` is the last five minutes), `steps` (visits of the last

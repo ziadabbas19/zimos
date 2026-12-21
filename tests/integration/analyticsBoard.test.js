@@ -264,6 +264,36 @@ describe('/analytics/reports board', () => {
     expect(res.body.live.today.visitors).toBe(1);
   });
 
+  it('reads page speed at the 75th percentile, and lists the searches that still find nothing', async () => {
+    const ws = ctx.workspace.id;
+    for (const lcp of [1000, 2000, 3000, 4000, 5000]) {
+      await db.sequelize.query("INSERT INTO page_speed_samples (workspace_id, session_id, path, device, lcp_ms, created_at) VALUES (:ws, 's', '/', 'mobile', :lcp, :at)", { replacements: { ws, lcp, at: ago(1) } });
+    }
+    const search = (sid, query, results, at) => db.sequelize.query('INSERT INTO store_searches (workspace_id, session_id, query, results, created_at) VALUES (:ws, :sid, :query, :results, :at)', { replacements: { ws, sid, query, results, at } });
+    await search('a', 'coat', 0, ago(3));
+    await search('a', 'coat', 0, ago(3));
+    await search('b', 'coat', 0, ago(2));
+    await search('a', 'shirt', 0, ago(3));
+    await search('b', 'shirt', 4, ago(1)); // Added to the shop since.
+    const rows = async (name) => (await get(`/list/${name}`, week())).body.report;
+    expect((await rows('speed_over_time')).totals).toMatchObject({ lcp: 4000, inp: null, cls: null, loads: 5 });
+    expect((await rows('speed_by_page')).rows).toEqual([{ page: '/', lcp: 4000, inp: null, cls: null, loads: 5 }]);
+    expect((await rows('empty_searches')).rows).toMatchObject([{ query: 'coat', searches: 2 }]);
+  });
+
+  it('counts a visit once by its campaign, whatever it bought', async () => {
+    const order = await place(ctx);
+    const sid = crypto.randomUUID();
+    await visit(ctx, { sid, orderId: order.id });
+    await visit(ctx, {});
+    await db.sequelize.query("UPDATE analytics_events SET campaign = 'eid' WHERE session_id = :sid", { replacements: { sid } });
+    const { rows } = (await get('/list/visits_by_campaign', week())).body.report;
+    expect(rows).toEqual(expect.arrayContaining([
+      { campaign: 'eid', sessions: 1, orders: 1, sales: Number(order.totalAmount), conversionRate: 100 },
+      { campaign: null, sessions: 1, orders: 0, sales: 0, conversionRate: 0 },
+    ]));
+  });
+
   describe('/list and /pins', () => {
     const { LIST_REPORTS } = require('../../src/modules/analytics/board/listReports');
     const list = async (name, query = week()) => {

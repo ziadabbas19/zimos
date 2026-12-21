@@ -48,6 +48,53 @@ const batch = (over = {}) => ({
   ...over,
 });
 
+describe('page speed and search results in the batch', () => {
+  const rows = (table, ws) => db.sequelize.query(`SELECT * FROM ${table} WHERE workspace_id = :ws ORDER BY created_at`, { replacements: { ws }, type: db.Sequelize.QueryTypes.SELECT });
+
+  it('are kept apart: they make no session, no event and no visit', async () => {
+    const ctx = await setup();
+    const res = await ctx.post(
+      batch({
+        events: [
+          { name: 'page_speed', path: '/products/thing?x=1', data: { lcp: 2100.4, inp: 180, cls: 0.05 } },
+          { name: 'search_results', data: { query: '  Linen SHIRT ', results: 0 } },
+        ],
+      }),
+      MOBILE_UA
+    );
+    expect(res.status).toBe(202);
+    expect(res.body).toEqual({ accepted: 2 });
+    const [speed] = await rows('page_speed_samples', ctx.workspace.id);
+    expect(speed).toMatchObject({ path: '/products/thing', device: 'mobile', lcp_ms: 2100, inp_ms: 180, cls: '0.050' });
+    expect(await rows('store_searches', ctx.workspace.id)).toMatchObject([{ query: 'linen shirt', results: 0 }]);
+    expect(await db.AnalyticsEvent.count({ where: { workspaceId: ctx.workspace.id } })).toBe(0);
+    expect(await db.AnalyticsSession.count({ where: { workspaceId: ctx.workspace.id } })).toBe(0);
+  });
+
+  it('go beside the events they came with, and a broken reading is dropped', async () => {
+    const ctx = await setup();
+    await ctx.post(
+      batch({
+        events: [
+          { name: 'page_view', path: '/' },
+          { name: 'page_speed', path: '/', data: { lcp: 9e9, inp: 'x' } },
+          { name: 'search_results', data: { query: '', results: 3 } },
+          { name: 'search_results', data: { query: 'a', results: -1 } },
+        ],
+      })
+    );
+    expect(await rows('page_speed_samples', ctx.workspace.id)).toEqual([]);
+    expect(await rows('store_searches', ctx.workspace.id)).toEqual([]);
+    expect((await db.AnalyticsEvent.findAll({ where: { workspaceId: ctx.workspace.id } })).map((e) => e.eventName)).toEqual(['page_view']);
+  });
+
+  it('are not kept from a browser driven by automation', async () => {
+    const ctx = await setup();
+    await ctx.post(batch({ automation: true, events: [{ name: 'page_speed', path: '/', data: { lcp: 900 } }] }));
+    expect(await rows('page_speed_samples', ctx.workspace.id)).toEqual([]);
+  });
+});
+
 describe('POST /store/:workspaceId/events', () => {
   it('accepts a batch and stores device + attribution on every row', async () => {
     const ctx = await setup();
