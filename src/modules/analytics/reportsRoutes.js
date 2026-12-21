@@ -5,6 +5,7 @@ const Joi = require('joi');
 const validate = require('../../core/middleware/validate');
 const asyncHandler = require('express-async-handler');
 const reports = require('./reportsService');
+const { compareQuery } = require('./compareQuery');
 
 // Mounted by analyticsRoutes at /api/v1/workspaces/:workspaceId/analytics/reports,
 // behind its authenticate → resolveTenant → requirePermission(ANALYTICS_VIEW).
@@ -20,7 +21,7 @@ const schemas = {
     params,
     query: Joi.object({
       ...range,
-      compare: Joi.string().valid('previous', 'year', 'none').optional(),
+      ...compareQuery,
       unit: Joi.string().valid(...reports.UNITS).optional(),
     }),
   },
@@ -53,6 +54,10 @@ router.get(
   })
 );
 
+// The Analytics page's board: its cards, the explorer, each member's own
+// arrangement and the store's monthly targets (board/).
+router.use(require('./board/boardRoutes'));
+
 // The orders report and the products report (orderProductReports.js), while
 // STORE_FEATURES names order_product_reports; otherwise 404 FEATURE_UNAVAILABLE.
 // The order table names customers only to a teammate who may see orders.
@@ -64,7 +69,7 @@ const gated = requireStoreFeature('order_product_reports');
 const STAGE_KEYS = require('../orders/orderStage').STAGES;
 const ordersQuery = Joi.object({
   ...range,
-  compare: Joi.string().valid('previous', 'year', 'none').optional(),
+  ...compareQuery,
   unit: Joi.string().valid(...reports.UNITS).optional(),
 });
 const tableQuery = Joi.object({

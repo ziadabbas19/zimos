@@ -369,6 +369,29 @@ device (`push/pushDigest.js`). Off: nothing of it, and the bell is as before.
   returned units and stock. `GET /products-overview/:productId/trend`, `GET
   /products-overview/export` (CSV).
 
+### The Analytics board — `/analytics/reports/{board,explore,board-layout,targets}` (migration 757)
+- Mounted with the other reports (analytics.view), no flag. Migration 757 adds
+  `memberships.analytics_board` and `workspaces.analytics_targets`; both nullable,
+  null = the default board / no targets.
+- **Comparing, on every report that compares:** `compare=year_weekday` (52 weeks
+  earlier, a Friday against a Friday) and `compare=custom&compareFrom&compareTo`
+  (`compareTo` exclusive) beside `previous`, `year` and `none`.
+- `GET /sales` also answers the KPIs `taxes`, `ordersFulfilled` and `otherCharges`
+  (what total sales holds that no other line explains), and `grossSales` and
+  `ordersFulfilled` in each point of the series.
+- `GET /board?from&to&compare…` — the cards `/sales` does not answer: visits by
+  device, place, landing page, referrer and social network; orders by channel,
+  product and governorate; the monthly cohorts; sell-through of counted stock.
+- `GET /explore?by=&limit=` (≤ 200) — one split with all its numbers and the
+  comparison's. Of a visit: device, location, landing, referrer, source, social (its
+  orders and sales are the visits' own). Of an order: channel, governorate, payment,
+  carrier, stage, product.
+- `GET|PUT|DELETE /board-layout` — the caller's own cards in order (`{ cards: [ids] }`,
+  422 for an unknown id or a repeat); DELETE goes back to the default.
+- `GET /targets` — the month so far against each monthly target (total sales,
+  delivered sales, orders, sessions). `PUT` needs workspace.manage and is audited; a
+  metric left out keeps its target, null takes it away.
+
 ### Email campaigns — `/email-campaigns` (EMAIL_CAMPAIGNS_ENABLED, off by default)
 - **Migration 748:** `email_campaigns`, `email_campaign_recipients` (UNIQUE
   `(campaign_id, email)`), `plans.max_campaign_emails_per_month` (null = unlimited;

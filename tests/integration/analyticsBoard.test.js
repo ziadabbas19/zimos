@@ -1,0 +1,210 @@
+'use strict';
+
+// The Analytics page's board (analytics/board): the cards the sales report does
+// not answer, their comparison period, the explorer, each member's own
+// arrangement and the store's monthly targets.
+
+const crypto = require('crypto');
+const { app, request, setupWorkspaceWithProduct, createProductWithVariant, addMemberWithRole } = require('../helpers/factories');
+const db = require('../../src/db/models');
+const { BOARD_CARD_IDS, DEFAULT_BOARD } = require('../../src/modules/analytics/board/boardCards');
+
+const DAY = 86400000;
+const bearer = (t) => ({ Authorization: `Bearer ${t}` });
+const ago = (days) => new Date(Date.now() - days * DAY);
+
+async function place(ctx, { variant = ctx.variant, quantity = 1, at = ago(1), phone = '01012345678' } = {}) {
+  const res = await request(app)
+    .post(`/api/v1/store/${ctx.workspace.id}/checkout`)
+    .set('Idempotency-Key', `board-${crypto.randomUUID()}`)
+    .send({
+      item: { variantId: variant.id, quantity },
+      contact: { fullName: 'Board Buyer', phone },
+      shippingAddress: { country: 'EG', province: 'القاهرة (Cairo)', city: 'City', addressLine: '1 Board Street' },
+      paymentMethod: 'cod',
+    });
+  if (res.status !== 201) throw new Error(`checkout: ${res.status} ${JSON.stringify(res.body)}`);
+  await db.sequelize.query('UPDATE orders SET created_at = :at WHERE id = :id', { replacements: { at, id: res.body.order.id } });
+  return res.body.order;
+}
+
+/** One visit: its first page, and the order it ended in. */
+async function visit(ctx, { sid = crypto.randomUUID(), at = ago(1), source = null, referrer = null, landing = '/', device = 'mobile', orderId = null }) {
+  const row = (name, order) => ({
+    id: crypto.randomUUID(),
+    ws: ctx.workspace.id,
+    sid,
+    name,
+    source,
+    referrer,
+    landing,
+    order,
+    meta: JSON.stringify({ device }),
+    at,
+  });
+  for (const replacements of [row('page_view', null), ...(orderId ? [row('purchase', orderId)] : [])]) {
+    await db.sequelize.query(
+      `INSERT INTO analytics_events (id, workspace_id, visitor_id, session_id, event_name, event_type, source, referrer_domain, landing_page, order_id, metadata, created_at)
+       VALUES (:id, :ws, :sid, :sid, :name, 1, :source, :referrer, :landing, :order, CAST(:meta AS jsonb), :at)`,
+      { replacements }
+    );
+  }
+}
+
+describe('/analytics/reports board', () => {
+  let ctx;
+  let base;
+  const get = (path, query = {}, token = ctx.auth.accessToken) => request(app).get(`${base}${path}`).set(bearer(token)).query(query);
+  const put = (path, body, token = ctx.auth.accessToken) => request(app).put(`${base}${path}`).set(bearer(token)).send(body);
+  const week = () => ({ from: ago(7).toISOString(), to: new Date().toISOString() });
+
+  beforeEach(async () => {
+    ctx = await setupWorkspaceWithProduct({ workspaceName: 'Board Co' });
+    base = `/api/v1/workspaces/${ctx.workspace.id}/analytics/reports`;
+  });
+
+  it('answers each card with the comparison period beside it', async () => {
+    const now = await place(ctx, { quantity: 2 });
+    const then = await place(ctx, { at: ago(9), phone: '01112345678' });
+    await visit(ctx, { source: 'ig', landing: '/products/a?x=1', orderId: now.id });
+    await visit(ctx, { referrer: 'l.instagram.com', landing: '/products/a' });
+    await visit(ctx, { device: 'desktop' });
+    await visit(ctx, { at: ago(9), source: 'instagram_ads', orderId: then.id });
+
+    const res = await get('/board', week());
+    expect(res.status).toBe(200);
+    const { visits, orders, compare, refreshedAt } = res.body.report;
+    expect(compare).toBe('previous');
+    expect(new Date(refreshedAt).getTime()).toBeGreaterThan(Date.now() - 60000);
+
+    // Every spelling of Instagram is one network; a visit from nowhere is on none.
+    const total = Number(now.totalAmount);
+    expect(visits.social).toEqual([
+      {
+        key: 'instagram',
+        sessions: 2,
+        orders: 1,
+        sales: total,
+        conversionRate: 50,
+        averageOrderValue: total,
+        previous: { sessions: 1, orders: 1, sales: Number(then.totalAmount), conversionRate: 100, averageOrderValue: Number(then.totalAmount) },
+      },
+    ]);
+    // The address without its query is one landing page.
+    expect(visits.landing[0]).toMatchObject({ key: '/products/a', sessions: 2, orders: 1, previous: { sessions: 0, conversionRate: null } });
+    expect(visits.device.map((r) => [r.key, r.sessions])).toEqual([['mobile', 2], ['desktop', 1]]);
+    expect(visits.referrer.find((r) => r.key === 'direct').sessions).toBe(2);
+
+    expect(orders.channel).toHaveLength(1);
+    expect(orders.channel[0]).toMatchObject({ key: 'store', orders: 1, units: 2, sales: total, previous: { orders: 1, units: 1 } });
+    expect(orders.product[0]).toMatchObject({ key: ctx.product.id, units: 2, orders: 1, previous: { units: 1 } });
+    expect(orders.governorate[0].orders).toBe(1);
+  });
+
+  it('has no comparison when none is asked for, and reads the dates of a custom one', async () => {
+    const order = await place(ctx, { at: ago(40) });
+    await place(ctx, { phone: '01112345678' });
+    const none = await get('/board', { ...week(), compare: 'none' });
+    expect(none.body.report.previousRange).toBeNull();
+    expect(none.body.report.orders.channel[0].previous).toBeNull();
+
+    const custom = { ...week(), compare: 'custom' };
+    expect((await get('/board', custom)).status).toBe(422);
+    const res = await get('/board', { ...custom, compareFrom: ago(45).toISOString(), compareTo: ago(35).toISOString() });
+    expect(res.status).toBe(200);
+    expect(res.body.report.orders.channel[0].previous.sales).toBe(Number(order.totalAmount));
+  });
+
+  it('compares a day still running with the same hours of the day before', async () => {
+    const to = new Date();
+    const from = new Date(to.getTime() - 3 * 3600000);
+    const res = await get('/sales', { from: from.toISOString(), to: to.toISOString() });
+    expect(res.body.report.previousRange).toEqual({ from: new Date(from.getTime() - DAY).toISOString(), to: new Date(to.getTime() - DAY).toISOString() });
+    const weekday = await get('/sales', { from: from.toISOString(), to: to.toISOString(), compare: 'year_weekday' });
+    expect(new Date(weekday.body.report.previousRange.to).getUTCDay()).toBe(to.getUTCDay());
+  });
+
+  it('counts cohorts with their zeros, and the share of the counted stock that sold', async () => {
+    await place(ctx, { at: ago(62) });
+    await place(ctx, { at: ago(1) });
+    const other = await createProductWithVariant(ctx.auth.accessToken, ctx.workspace.id, { stock: 3 });
+    await place(ctx, { variant: other.variant, quantity: 1, phone: '01112345678' });
+
+    const { cohorts, sellThrough } = (await get('/board', week())).body.report;
+    const old = cohorts.cohorts[0];
+    expect(old.size).toBe(1);
+    expect(old.retention.length).toBeGreaterThanOrEqual(1);
+    expect(old.retention.every((r) => r === 0 || r === 100)).toBe(true);
+    expect(old.retention.filter((r) => r === 100)).toHaveLength(1);
+    expect(cohorts.all.size).toBe(2);
+    expect(cohorts.all.retention).toEqual(old.retention);
+
+    // One sold, two left: a third of the shelf.
+    expect(sellThrough.find((r) => r.productId === other.product.id)).toMatchObject({ units: 1, available: 2, rate: 33.3 });
+  });
+
+  it('adds what was fulfilled and the taxes to the sales report', async () => {
+    const order = await place(ctx);
+    await place(ctx, { phone: '01112345678' });
+    await db.sequelize.query(
+      `INSERT INTO shipments (id, workspace_id, order_id, carrier_code, status, tracking_code, created_at, updated_at)
+       VALUES (gen_random_uuid(), :ws, :id, 'bosta', 'delivered', 'T1', NOW(), NOW())`,
+      { replacements: { ws: ctx.workspace.id, id: order.id } }
+    );
+    const { kpis } = (await get('/sales', week())).body.report;
+    expect(kpis.orders.value).toBe(2);
+    expect(kpis.ordersFulfilled).toEqual({ value: 1, previous: 0 });
+    expect(kpis.taxes.value).toBeGreaterThanOrEqual(0);
+  });
+
+  it('explores any dimension in full and refuses an unknown one', async () => {
+    await place(ctx);
+    const res = await get('/explore', { ...week(), by: 'payment' });
+    expect(res.status).toBe(200);
+    expect(res.body.report).toMatchObject({ by: 'payment', rows: [{ key: 'cod', orders: 1 }] });
+    for (const by of ['device', 'source', 'carrier', 'stage', 'governorate', 'product']) {
+      expect((await get('/explore', { ...week(), by })).status).toBe(200);
+    }
+    expect((await get('/explore', { ...week(), by: 'customer_id' })).status).toBe(422);
+  });
+
+  it("keeps each member's own board", async () => {
+    const first = await get('/board-layout');
+    expect(first.body.layout).toMatchObject({ customized: false, cards: [...DEFAULT_BOARD], available: [...BOARD_CARD_IDS] });
+    expect(first.body.layout.cards.slice(0, 4)).toEqual(['kpi_gross_sales', 'kpi_returning_rate', 'kpi_orders_fulfilled', 'kpi_orders']);
+
+    const mine = ['sales_over_time', 'kpi_orders'];
+    expect((await put('/board-layout', { cards: mine })).body.layout).toMatchObject({ customized: true, cards: mine });
+    const member = await addMemberWithRole(ctx.auth.accessToken, ctx.workspace.id, 'accountant');
+    expect((await get('/board-layout', {}, member.accessToken)).body.layout.customized).toBe(false);
+
+    expect((await put('/board-layout', { cards: ['nope'] })).status).toBe(422);
+    expect((await put('/board-layout', { cards: ['kpi_orders', 'kpi_orders'] })).status).toBe(422);
+    const reset = await request(app).delete(`${base}/board-layout`).set(bearer(ctx.auth.accessToken));
+    expect(reset.body.layout.customized).toBe(false);
+  });
+
+  it('sets monthly targets, keeps those left out, and says where the month stands', async () => {
+    const order = await place(ctx, { at: new Date() });
+    expect((await get('/targets')).body.targets.targets).toEqual([]);
+    await put('/targets', { totalSales: 5000000, orders: 40 });
+    const res = await put('/targets', { orders: 50 });
+    expect(res.status).toBe(200);
+    expect(res.body.targets.targets).toEqual([
+      { metric: 'totalSales', target: 5000000, current: Number(order.totalAmount) },
+      { metric: 'orders', target: 50, current: 1 },
+    ]);
+    expect((await put('/targets', { orders: null })).body.targets.targets).toHaveLength(1);
+    expect((await put('/targets', {})).status).toBe(422);
+    // Never on the workspace every member reads.
+    const ws = await request(app).get(`/api/v1/workspaces/${ctx.workspace.id}`).set(bearer(ctx.auth.accessToken));
+    expect(JSON.stringify(ws.body)).not.toContain('analyticsTargets');
+  });
+
+  it('is closed to a role without analytics', async () => {
+    const editor = await addMemberWithRole(ctx.auth.accessToken, ctx.workspace.id, 'editor');
+    for (const path of ['/board', '/board-layout', '/targets', '/explore?by=device']) {
+      expect((await get(path, {}, editor.accessToken)).status).toBe(403);
+    }
+  });
+});
