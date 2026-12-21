@@ -30,6 +30,9 @@ module.exports = (sequelize, DataTypes) => {
       // The phone's bottom bar as this member arranged it (migration 746,
       // dashboard/homeShortcuts.js MOBILE_NAV); null until they do. Theirs alone, as above.
       mobileNav: { type: DataTypes.JSONB, allowNull: true, field: 'mobile_nav' },
+      // The cards on this member's Analytics page (migration 757,
+      // analytics/board/boardCards.js); null until they arrange it. Theirs alone, as above.
+      analyticsBoard: { type: DataTypes.JSONB, allowNull: true, field: 'analytics_board' },
     },
     {
       tableName: 'memberships',
@@ -45,6 +48,7 @@ module.exports = (sequelize, DataTypes) => {
     delete values.inviteTokenHash;
     delete values.homeShortcuts;
     delete values.mobileNav;
+    delete values.analyticsBoard;
     return values;
   };
 

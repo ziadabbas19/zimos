@@ -139,7 +139,7 @@ async function getOrdersReport(workspaceId, query = {}) {
   const ctx = await context(workspaceId, query);
   const compare = query.compare || 'previous';
   const unit = ['hour', 'day', 'week', 'month'].includes(query.unit) ? query.unit : autoUnit(ctx.window);
-  const before = previousWindow(ctx.window, compare);
+  const before = previousWindow(ctx.window, compare, query);
   const prev = before ? { ...ctx, window: before } : null;
   const [now, trend, parts, then, prevTrend] = await Promise.all([
     totals(ctx),
@@ -463,4 +463,4 @@ async function exportProducts(workspaceId, query = {}) {
   };
 }
 
-module.exports = { ORDERS_SQL, getOrdersReport, listOrders, exportOrders, getProductsReport, getProductTrend, exportProducts, LOW_STOCK_FALLBACK, EXPORT_LIMIT };
+module.exports = { ORDERS_SQL, STOCK_SQL, getOrdersReport, listOrders, exportOrders, getProductsReport, getProductTrend, exportProducts, LOW_STOCK_FALLBACK, EXPORT_LIMIT };
