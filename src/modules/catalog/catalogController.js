@@ -25,6 +25,10 @@ const updateProduct = asyncHandler(async (req, res) => {
   res.json({ product });
 });
 
+const renameOption = asyncHandler(async (req, res) => {
+  res.json({ product: await require('./optionRename').renameOption(req.tenant.workspaceId, req.params.productId, req.body, req) });
+});
+
 const deleteProduct = asyncHandler(async (req, res) => {
   res.json(await service.deleteProduct(req.tenant.workspaceId, req.params.productId, req));
 });
@@ -154,6 +158,7 @@ module.exports = {
   listProducts,
   getProduct,
   updateProduct,
+  renameOption,
   deleteProduct,
   restoreProduct,
   deleteProductPermanently,
