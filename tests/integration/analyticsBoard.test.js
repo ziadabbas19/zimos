@@ -204,6 +204,60 @@ describe('/analytics/reports board', () => {
     expect(reset.body.layout.customized).toBe(false);
   });
 
+  it('keeps the widths, the sections and the saved reports of a board', async () => {
+    const cards = ['kpi_orders', 'section:a1', 'report:deliveryRate:carrier', 'list:abc_products', 'sales_over_time'];
+    const look = { sizes: { sales_over_time: 'full', kpi_sessions: 'wide' }, sections: { 'section:a1': ' الشحن ' } };
+    const saved = await put('/board-layout', { cards, ...look });
+    expect(saved.status).toBe(200);
+    // The width of a card that is not on the board is not kept.
+    expect(saved.body.layout).toMatchObject({ cards, sizes: { sales_over_time: 'full' }, sections: { 'section:a1': 'الشحن' }, money: null, insights: true });
+    expect(saved.body.layout.sizes).not.toHaveProperty('kpi_sessions');
+
+    // A page that knows neither leaves them.
+    expect((await put('/board-layout', { cards })).body.layout).toMatchObject({ sizes: { sales_over_time: 'full' }, sections: { 'section:a1': 'الشحن' } });
+    expect((await put('/board-look', { money: { currency: 'USD', rate: 48.5 } })).body.layout.money).toEqual({ currency: 'USD', rate: 48.5 });
+    expect((await put('/board-look', { insights: false })).body.layout).toMatchObject({ money: { currency: 'USD' }, insights: false, cards });
+
+    for (const id of ['report:orders:customer_id', 'list:nothing', 'section:A B', 'report:orders']) {
+      expect((await put('/board-layout', { cards: [id] })).status).toBe(422);
+    }
+    expect((await put('/board-layout', { cards, sizes: { sales_over_time: 'huge' } })).status).toBe(422);
+    expect((await put('/board-look', { money: { currency: 'USD', rate: 0 } })).status).toBe(422);
+
+    const reset = await request(app).delete(`${base}/board-layout`).set(bearer(ctx.auth.accessToken));
+    expect(reset.body.layout).toMatchObject({ customized: false, sizes: {}, sections: {}, insights: false });
+  });
+
+  it("puts the store's notes and its own doings on the timeline, and keeps another store out", async () => {
+    const send = (method, path, body, token = ctx.auth.accessToken) => request(app)[method](`${base}${path}`).set(bearer(token)).send(body);
+    const day = (days) => ago(days).toISOString().slice(0, 10);
+    const note = { title: 'بدأنا إعلان', category: 'marketing', startsOn: day(3) };
+    const created = await send('post', '/annotations', note);
+    expect(created.status).toBe(201);
+    const { id } = created.body.annotation;
+    // Began before the range and still running in it; the other ended before it.
+    await send('post', '/annotations', { title: 'Long sale', startsOn: day(20), endsOn: day(4) });
+    await send('post', '/annotations', { title: 'Old', startsOn: day(20), endsOn: day(15) });
+
+    const res = await get('/annotations', week());
+    expect(res.status).toBe(200);
+    expect(res.body.annotations.map((a) => a.title)).toEqual(['Long sale', 'بدأنا إعلان']);
+    // The product this store began with, as a count and no more.
+    expect(res.body.events).toContainEqual({ day: expect.stringMatching(/^\d{4}-\d\d-\d\d$/), kind: 'product_added', count: 1 });
+
+    expect((await send('put', `/annotations/${id}`, { ...note, title: 'New name' })).body.annotation.title).toBe('New name');
+    expect((await send('post', '/annotations', { ...note, endsOn: day(5) })).status).toBe(422);
+    expect((await send('post', '/annotations', { ...note, startsOn: '2026-02-31' })).status).toBe(422);
+    expect((await send('post', '/annotations', { ...note, title: 'x'.repeat(76) })).status).toBe(422);
+
+    const other = await setupWorkspaceWithProduct({ workspaceName: 'Other Notes' });
+    const theirs = `/api/v1/workspaces/${other.workspace.id}/analytics/reports/annotations`;
+    expect((await request(app).delete(`${theirs}/${id}`).set(bearer(other.auth.accessToken))).status).toBe(404);
+    expect((await request(app).get(theirs).set(bearer(other.auth.accessToken))).body.annotations).toEqual([]);
+    expect((await send('delete', `/annotations/${id}`)).status).toBe(204);
+    expect((await get('/annotations', week())).body.annotations).toHaveLength(1);
+  });
+
   it('sets monthly targets, keeps those left out, and says where the month stands', async () => {
     const order = await place(ctx, { at: new Date() });
     expect((await get('/targets')).body.targets.targets).toEqual([]);
@@ -223,7 +277,7 @@ describe('/analytics/reports board', () => {
 
   it('is closed to a role without analytics', async () => {
     const editor = await addMemberWithRole(ctx.auth.accessToken, ctx.workspace.id, 'editor');
-    for (const path of ['/board', '/board-layout', '/targets', '/explore?by=device']) {
+    for (const path of ['/board', '/board-layout', '/targets', '/explore?by=device', '/annotations']) {
       expect((await get(path, {}, editor.accessToken)).status).toBe(403);
     }
   });

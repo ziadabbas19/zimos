@@ -35,6 +35,8 @@ module.exports = (sequelize, DataTypes) => {
       analyticsBoard: { type: DataTypes.JSONB, allowNull: true, field: 'analytics_board' },
       // The reports this member pinned (migration 758, analytics/board/boardRoutes.js).
       analyticsPins: { type: DataTypes.JSONB, allowNull: true, field: 'analytics_pins' },
+      // How that board is drawn: widths, sections, currency (migration 759, analytics/board/boardCards.js).
+      analyticsBoardLook: { type: DataTypes.JSONB, allowNull: true, field: 'analytics_board_look' },
     },
     {
       tableName: 'memberships',
@@ -52,6 +54,7 @@ module.exports = (sequelize, DataTypes) => {
     delete values.mobileNav;
     delete values.analyticsBoard;
     delete values.analyticsPins;
+    delete values.analyticsBoardLook;
     return values;
   };
 

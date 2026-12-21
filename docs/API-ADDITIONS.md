@@ -369,7 +369,7 @@ device (`push/pushDigest.js`). Off: nothing of it, and the bell is as before.
   returned units and stock. `GET /products-overview/:productId/trend`, `GET
   /products-overview/export` (CSV).
 
-### The Analytics board — `/analytics/reports/{board,explore,list,pins,board-layout,targets}` (migrations 757, 758)
+### The Analytics board — `/analytics/reports/{board,explore,list,pins,board-layout,board-look,annotations,targets}` (migrations 757–759)
 - Mounted with the other reports (analytics.view), no flag. Migration 757 adds
   `memberships.analytics_board` and `workspaces.analytics_targets`; both nullable,
   null = the default board / no targets.
@@ -395,8 +395,18 @@ device (`push/pushDigest.js`). Off: nothing of it, and the bell is as before.
   orders.view, costs and payments financial_reports.view (403 without it).
 - `GET|PUT /pins` — the reports the caller pinned (`{ pins: [ids] }`, ≤ 30, migration 758
   `memberships.analytics_pins`). The ids are the dashboard's own.
-- `GET|PUT|DELETE /board-layout` — the caller's own cards in order (`{ cards: [ids] }`,
-  422 for an unknown id or a repeat); DELETE goes back to the default.
+- `GET|PUT|DELETE /board-layout` — the caller's own cards in order (`{ cards, sizes?, sections? }`,
+  ≤ 100, 422 for an unknown id or a repeat); DELETE goes back to the default. Beside the
+  catalogue's ids a card may be `report:<number>:<split>`, `list:<name>` or `section:<id>`,
+  a heading over the cards after it. `sizes` is `{ id: small|wide|full }`, `sections` `{ id: name }`
+  (≤ 12); left out, what is stored stays. Migration 759 `memberships.analytics_board_look`.
+- `PUT /board-look` — `{ money?: { currency, rate } | null, insights?: boolean }`: the currency the
+  caller reads the board in (`rate`: the store's currency per unit of it, their own) and
+  whether the insights are up. The reports still answer in the store's currency.
+- `GET /annotations?from&to` — `{ categories, annotations, events }`: the notes that touch the
+  dates, and what the audit log says the store did, by day and kind, as counts. `POST`,
+  `PUT /:id` and `DELETE /:id` need analytics.view only and are audited (table
+  `analytics_annotations`, ≤ 500 a store; days are the store's own).
 - `GET /targets` — the month so far against each monthly target (total sales,
   delivered sales, orders, sessions). `PUT` needs workspace.manage and is audited; a
   metric left out keeps its target, null takes it away.
