@@ -13,6 +13,7 @@ const { AuthenticationError } = require('../../core/errors/AppError');
 const { PERMISSIONS } = require('../../core/security/permissions');
 const { countsAsSaleSql } = require('../orders/orderStage');
 const web = require('./webAnalyticsService');
+const { liveDetails, DAY_START } = require('./liveDetails');
 const { dayKey } = require('./analyticsService');
 
 /**
@@ -83,17 +84,17 @@ async function liveBlock(workspaceId, funnelId) {
   const replacements = { workspaceId, tz, today: dayKey(new Date(), tz), funnelId: funnelId || null };
   const orderFunnel = funnelId ? 'AND o.funnel_id = :funnelId' : '';
   const eventFunnel = funnelId ? 'AND e.funnel_id = :funnelId' : '';
-  const [[visits], [orders], checkingOut, purchases] = await Promise.all([
+  const [[visits], [orders], checkingOut, purchases, details] = await Promise.all([
     select(
       `SELECT count(DISTINCT coalesce(e.session_id, e.visitor_id)) AS visitors
          FROM analytics_events e
-        WHERE e.workspace_id = :workspaceId AND e.created_at >= (:today::date AT TIME ZONE :tz) ${eventFunnel}`,
+        WHERE e.workspace_id = :workspaceId AND e.created_at >= ${DAY_START} ${eventFunnel}`,
       replacements
     ),
     select(
       `SELECT count(*) AS orders, coalesce(sum(o.total_amount) FILTER (WHERE o.cancelled_at IS NULL AND o.confirmation_state <> 'rejected'), 0) AS sales
          FROM orders o
-        WHERE o.workspace_id = :workspaceId AND o.created_at >= (:today::date AT TIME ZONE :tz) AND ${countsAsSaleSql('o')} ${orderFunnel}`,
+        WHERE o.workspace_id = :workspaceId AND o.created_at >= ${DAY_START} AND ${countsAsSaleSql('o')} ${orderFunnel}`,
       replacements
     ),
     select(
@@ -113,6 +114,7 @@ async function liveBlock(workspaceId, funnelId) {
         ORDER BY o.created_at DESC LIMIT 10`,
       replacements
     ),
+    liveDetails(select, replacements, funnelId),
   ]);
   return {
     currency: (workspace && workspace.defaultCurrency) || 'EGP',
@@ -136,6 +138,7 @@ async function liveBlock(workspaceId, funnelId) {
       inFunnel: Boolean(o.funnel_id),
       createdAt: o.created_at,
     })),
+    ...details,
   };
 }
 
