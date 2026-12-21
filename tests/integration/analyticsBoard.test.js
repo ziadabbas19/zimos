@@ -278,7 +278,35 @@ describe('/analytics/reports board', () => {
     const rows = async (name) => (await get(`/list/${name}`, week())).body.report;
     expect((await rows('speed_over_time')).totals).toMatchObject({ lcp: 4000, inp: null, cls: null, loads: 5 });
     expect((await rows('speed_by_page')).rows).toEqual([{ page: '/', lcp: 4000, inp: null, cls: null, loads: 5 }]);
+    expect((await rows('speed_by_page_type')).rows).toMatchObject([{ pageType: 'home', lcp: 4000 }]);
     expect((await rows('empty_searches')).rows).toMatchObject([{ query: 'coat', searches: 2 }]);
+  });
+
+  it('follows a buyer from source to source, once for each in a row', async () => {
+    const order = await place(ctx);
+    const visitor = crypto.randomUUID();
+    const sids = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+    await visit(ctx, { sid: sids[0], source: 'ig', at: ago(4) });
+    await visit(ctx, { sid: sids[1], source: 'ig', at: ago(3) });
+    await visit(ctx, { sid: sids[2], orderId: order.id, at: ago(1) });
+    await db.sequelize.query('UPDATE analytics_events SET visitor_id = :visitor WHERE session_id IN (:sids)', { replacements: { visitor, sids } });
+    const rows = async (name) => (await get(`/list/${name}`, week())).body.report.rows;
+    const total = Number(order.totalAmount);
+    expect(await rows('channel_paths')).toEqual([{ path: 'ig>direct', orders: 1, sales: total }]);
+    expect(await rows('path_to_purchase')).toMatchObject([{ source: 'ig', medianVisits: 3, medianDays: 3, daysBetween: 1.5 }]);
+    expect(await rows('items_by_source')).toMatchObject([{ source: 'direct', units: 1, orders: 1 }]);
+    expect(await rows('sales_by_kind')).toMatchObject([{ soldAs: 'alone', units: 1, share: 100 }]);
+  });
+
+  it('takes what was paid back off what was paid, by day and by order', async () => {
+    const ws = ctx.workspace.id;
+    const order = await place(ctx);
+    const id = crypto.randomUUID();
+    await db.Payment.create({ id, workspaceId: ws, orderId: order.id, providerCode: 'paymob', status: 'captured', amount: 9000, currency: 'EGP', paidAt: ago(1) });
+    await db.Refund.create({ workspaceId: ws, orderId: order.id, paymentId: id, amount: 2500, status: 'processed', processedAt: ago(1) });
+    const { totals } = (await get('/list/payments_over_time', week())).body.report;
+    expect(totals).toMatchObject({ net: 6500, amount: 9000, refundAmount: 2500, paid: 1 });
+    expect((await get('/list/payments_by_order', week())).body.report.rows).toMatchObject([{ orderId: order.id, net: 6500, amount: 9000, refundAmount: 2500 }]);
   });
 
   it('counts a visit once by its campaign, whatever it bought', async () => {
