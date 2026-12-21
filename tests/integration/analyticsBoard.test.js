@@ -282,6 +282,42 @@ describe('/analytics/reports board', () => {
     }
   });
 
+  it('places the live view on the map, with how far visits got and who buys today', async () => {
+    await place(ctx, { quantity: 2, at: ago(3) });
+    await place(ctx, { quantity: 2, at: new Date() });
+    await place(ctx, { at: new Date(), phone: '01112345678' });
+    const sid = crypto.randomUUID();
+    await visit(ctx, { sid, at: new Date() });
+    await visit(ctx, { at: new Date() });
+    await db.sequelize.query(
+      `INSERT INTO analytics_sessions (id, workspace_id, visitor_id, current_visit_id, country, governorate_approx) VALUES (:sid, :ws, :sid, :sid, 'EG', 'giza')`,
+      { replacements: { sid, ws: ctx.workspace.id } }
+    );
+    await db.sequelize.query("UPDATE analytics_events SET event_name = 'begin_checkout' WHERE session_id = :sid", { replacements: { sid } });
+
+    const res = await request(app).get(`/api/v1/workspaces/${ctx.workspace.id}/analytics/live`).set(bearer(ctx.auth.accessToken));
+    expect(res.status).toBe(200);
+    const { places, steps, customers, products } = res.body.live;
+    expect(places).toEqual([
+      { country: 'EG', governorate: 'giza', visitors: 1, now: 1, orders: 0 },
+      { country: 'EG', governorate: 'cairo', visitors: 0, now: 0, orders: 2 },
+    ]);
+    expect(steps).toEqual({ carts: 0, checkouts: 1, purchases: 0 });
+    expect(customers).toEqual({ new: 1, returning: 1 });
+    expect(products).toEqual([{ id: ctx.product.id, name: ctx.product.name, units: 3, sales: expect.any(Number) }]);
+  });
+
+  it("starts the live view's today at the store's own midnight", async () => {
+    const [[{ midnight }]] = await db.sequelize.query(
+      "SELECT CAST((now() AT TIME ZONE w.timezone)::date AS timestamp) AT TIME ZONE w.timezone AS midnight FROM workspaces w WHERE w.id = :ws",
+      { replacements: { ws: ctx.workspace.id } }
+    );
+    await visit(ctx, { at: new Date(midnight.getTime() + 1000) });
+    await visit(ctx, { at: new Date(midnight.getTime() - 1000) });
+    const res = await request(app).get(`/api/v1/workspaces/${ctx.workspace.id}/analytics/live`).set(bearer(ctx.auth.accessToken));
+    expect(res.body.live.today.visitors).toBe(1);
+  });
+
   describe('/list and /pins', () => {
     const { LIST_REPORTS } = require('../../src/modules/analytics/board/listReports');
     const list = async (name, query = week()) => {
