@@ -33,6 +33,8 @@ const NOTES = Object.freeze({
   REWARD_OVER_COUPON: 'reward_over_coupon',
   // The code (or automatic discount) saves at least as much as the reward, which is left out.
   COUPON_OVER_REWARD: 'coupon_over_reward',
+  // A discount tier was reached, but everything in the cart is on a bundle or a combo the store does not add it to.
+  OFFER_OVER_REWARD: 'offer_over_reward',
 });
 
 const isDiscount = (tier) => tier.type === 'percent' || tier.type === 'fixed';
@@ -154,15 +156,18 @@ function progress(tiers, subtotal, currency = 'EGP') {
  * reached both gets both: the discount is `reward` and the free shipping comes
  * beside it as `shippingReward`, so nothing is weighed and no note is made.
  *
+ * `discountable` is the part of the subtotal a discount may be taken off (the
+ * store's allowBundleStacking); the tiers are reached by the whole subtotal.
+ *
  * Returns { reward, shippingReward, notes } where each reward is null or
  *   { type, value, thresholdAmount, label, amount, freeShipping }
  * and `amount` is the money saved (the fee, for free shipping).
  */
-function bestTierReward(tiers, subtotal, shippingFee, currency = 'EGP', { stackFreeShipping = false } = {}) {
+function bestTierReward(tiers, subtotal, shippingFee, currency = 'EGP', { stackFreeShipping = false, discountable = subtotal } = {}) {
   const hit = sortTiers(tiers).filter((tier) => reached(tier, subtotal));
   let discount = null;
   for (const tier of hit.filter(isDiscount)) {
-    const amount = discountOf(tier, subtotal);
+    const amount = discountOf(tier, discountable);
     // The higher threshold wins a tie: the later tier is the one the shopper worked towards.
     if (!discount || amount >= discount.amount) discount = { tier, amount };
   }
@@ -178,6 +183,7 @@ function bestTierReward(tiers, subtotal, shippingFee, currency = 'EGP', { stackF
     freeShipping: tier.type === 'free_shipping',
   });
 
+  const offerOnly = discount && discount.amount === 0 && Number(discountable) < Number(subtotal) ? [NOTES.OFFER_OVER_REWARD] : [];
   if (stackFreeShipping && freeTier && discount && discount.amount > 0) {
     return { reward: shape(discount.tier, discount.amount), shippingReward: shape(freeTier, fee), notes: [] };
   }
@@ -185,8 +191,8 @@ function bestTierReward(tiers, subtotal, shippingFee, currency = 'EGP', { stackF
     const notes = freeTier && feeKnown && fee > 0 ? [NOTES.DISCOUNT_OVER_FREE_SHIPPING] : [];
     return { reward: shape(discount.tier, discount.amount), shippingReward: null, notes };
   }
-  if (freeTier) return { reward: shape(freeTier, fee), shippingReward: null, notes: [] };
-  return { reward: null, shippingReward: null, notes: [] };
+  if (freeTier) return { reward: shape(freeTier, fee), shippingReward: null, notes: offerOnly };
+  return { reward: null, shippingReward: null, notes: offerOnly };
 }
 
 /**

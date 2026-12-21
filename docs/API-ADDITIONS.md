@@ -454,6 +454,20 @@ device (`push/pushDigest.js`). Off: nothing of it, and the bell is as before.
   slug as well as its id (they refused the slug with 422, so a store on its own address
   drew no rewards bar in the cart).
 
+### Cart rewards: the discount beside a bundle (migration 756)
+- `cart_reward_settings.allow_bundle_stacking` BOOLEAN NOT NULL DEFAULT true (as before).
+  Off, a discount reward is taken only off the lines no bundle or combo made cheaper.
+  The thresholds still count the whole subtotal, and free shipping is given either way.
+- `PUT /cart-rewards` takes `allowBundleStacking` (left out = kept); `GET` answers it.
+- `rewards.notes` may hold `offer_over_reward`: a discount was reached, but everything
+  in the cart is on such an offer.
+
+### Renaming an option
+- `POST /products/:id/options/rename { option, name?, values?: { old: new } }` →
+  `{ product }`: changed on the product and on every variant together. 409 `OPTION_TAKEN`
+  when two would end up the same. Past orders keep the words they were placed with; a
+  storefront filter on the old name is chosen again in the catalog settings.
+
 ### Products on an offer
 - `GET /store/:id/products?onOffer=true`: only products on an active bundle or in an
   active combo. Each then carries `bundleSaving: { quantity, fullAmount, totalAmount } | null`,

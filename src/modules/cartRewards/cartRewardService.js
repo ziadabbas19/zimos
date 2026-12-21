@@ -62,6 +62,7 @@ function serialize(row, currency, cartSpeed = 'fast') {
     enabled: Boolean(row && row.enabled),
     allowCouponStacking: Boolean(row && row.allowCouponStacking),
     allowFreeShippingStacking: Boolean(row && row.allowFreeShippingStacking),
+    allowBundleStacking: !row || row.allowBundleStacking !== false,
     currency,
     tiers: tiers.map((tier) => ({ ...cleanTier(tier), autoLabel: rules.autoLabel(tier, currency), shownIcon: appearance.iconOf(tier) })),
     trustItems: ((row && row.trustItems) || []).map((item) => ({
@@ -118,6 +119,7 @@ async function saveSettings(workspaceId, data, req) {
     const values = { enabled: data.enabled, allowCouponStacking: data.allowCouponStacking, tiers };
     // Left out (a dashboard from before it): what is saved stays.
     if (data.allowFreeShippingStacking !== undefined) values.allowFreeShippingStacking = data.allowFreeShippingStacking;
+    if (data.allowBundleStacking !== undefined) values.allowBundleStacking = data.allowBundleStacking;
     // Sent (an older dashboard): kept here as before. Left out: what is here stays.
     if (trustItems !== undefined) values.trustItems = trustItems;
     if (look !== undefined) values.barAppearance = look;
@@ -141,7 +143,7 @@ async function saveSettings(workspaceId, data, req) {
 /**
  * The settings the shopper's cart and checkout are priced with, or null when
  * cart rewards are not in force for this store (see the top of this file).
- * { allowCouponStacking, allowFreeShippingStacking, tiers (lowest first), trustItems, currency }.
+ * { allowCouponStacking, allowFreeShippingStacking, allowBundleStacking, tiers (lowest first), trustItems, currency }.
  */
 async function activeSettings(workspaceId, { transaction } = {}) {
   if (!flagOn()) return null;
@@ -151,6 +153,7 @@ async function activeSettings(workspaceId, { transaction } = {}) {
   return {
     allowCouponStacking: Boolean(row.allowCouponStacking),
     allowFreeShippingStacking: Boolean(row.allowFreeShippingStacking),
+    allowBundleStacking: row.allowBundleStacking !== false,
     tiers: rules.sortTiers(row.tiers.map(cleanTier)),
     trustItems: row.trustItems || [],
     appearance: row.barAppearance || null,

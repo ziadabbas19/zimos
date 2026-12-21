@@ -19,6 +19,8 @@ const rules = require('./cartRewardRules');
  *    money saved;
  *  - with allowFreeShippingStacking a discount tier and a free-shipping tier
  *    both reached are both given, and weighed against the code as one;
+ *  - without allowBundleStacking a discount tier is taken only off the lines no
+ *    bundle or combo made cheaper (free shipping is given either way);
  *  - with allowCouponStacking the reward and the code both apply, the code's
  *    amount taken on the subtotal after the reward's discount;
  *  - thresholds look at the subtotal after product and offer prices, bundles
@@ -44,6 +46,11 @@ function linesAfterReward(lines, amount) {
     out[i].lineTotalAmount = Math.max(0, Number(out[i].lineTotalAmount) - shares[k]);
   });
   return out;
+}
+
+/** What of the subtotal no bundle or combo took anything off. */
+function offOfferSubtotal(lines) {
+  return lines.reduce((sum, line) => (Math.trunc(Number(line.lineDiscountAmount)) > 0 ? sum : sum + (Number(line.lineTotalAmount) || 0)), 0);
 }
 
 /**
@@ -76,7 +83,10 @@ async function price(settings, { lines, subtotal, coupon, fees, transaction }) {
   const fullFee = known ? Math.max(0, Number(fees.full) || 0) : null;
   const freeWorth = known ? Math.max(0, fullFee - Math.max(0, Number(fees.free) || 0)) : null;
 
-  const tier = rules.bestTierReward(settings.tiers, subtotal, freeWorth, settings.currency, { stackFreeShipping: settings.allowFreeShippingStacking === true });
+  const tier = rules.bestTierReward(settings.tiers, subtotal, freeWorth, settings.currency, {
+    stackFreeShipping: settings.allowFreeShippingStacking === true,
+    discountable: settings.allowBundleStacking === false ? Math.min(subtotal, offOfferSubtotal(lines)) : subtotal,
+  });
   const couponFreeShipping = Boolean(coupon && coupon.discount && coupon.discount.type === 'free_shipping');
   const couponValue = coupon
     ? Number(coupon.amount || 0) +
@@ -97,7 +107,7 @@ async function price(settings, { lines, subtotal, coupon, fees, transaction }) {
     const discountService = require('../discounts/discountService');
     couponAmount = Math.min(subtotal - rewardDiscount, await discountService.amountForLines(coupon.discount, linesAfterReward(lines, rewardDiscount), transaction));
   }
-  const notes = [...(reward ? tier.notes : []), ...choice.notes];
+  const notes = [...(reward ? tier.notes : tier.notes.filter((note) => note === rules.NOTES.OFFER_OVER_REWARD && !coupon)), ...choice.notes];
   return {
     reward,
     shippingReward,
