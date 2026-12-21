@@ -140,7 +140,8 @@ function windowSql(workspaceId, { start, end }, tz) {
        AND ${countsAsSaleSql('o')}`;
   const EVENTS = `
     SELECT coalesce(e.session_id, e.visitor_id) AS sid, e.id, e.event_name, e.metadata, e.created_at,
-           e.order_id, e.source, e.medium, e.referrer_domain, e.url_path, e.landing_page, e.session_id
+           e.order_id, e.source, e.medium, e.referrer_domain, e.url_path, e.landing_page, e.session_id,
+           e.visitor_id, e.url_query
       FROM analytics_events e
      WHERE e.workspace_id = :workspaceId AND e.created_at >= :start AND e.created_at < :end`;
   // One row per session: where it came from, where it landed, on what device.

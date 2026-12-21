@@ -34,6 +34,9 @@ describe('/analytics/reports with the board switched off', () => {
       ['put', '/board-layout', { cards: [] }],
       ['delete', '/board-layout'],
       ['get', '/targets'],
+      ['get', '/list/abc_products'],
+      ['get', '/pins'],
+      ['put', '/pins', { pins: [] }],
       ['put', '/targets', { orders: 10 }],
     ]) {
       const res = await call(method, path, body);

@@ -369,7 +369,7 @@ device (`push/pushDigest.js`). Off: nothing of it, and the bell is as before.
   returned units and stock. `GET /products-overview/:productId/trend`, `GET
   /products-overview/export` (CSV).
 
-### The Analytics board — `/analytics/reports/{board,explore,board-layout,targets}` (migration 757)
+### The Analytics board — `/analytics/reports/{board,explore,list,pins,board-layout,targets}` (migrations 757, 758)
 - Mounted with the other reports (analytics.view), no flag. Migration 757 adds
   `memberships.analytics_board` and `workspaces.analytics_targets`; both nullable,
   null = the default board / no targets.
@@ -379,7 +379,7 @@ device (`push/pushDigest.js`). Off: nothing of it, and the bell is as before.
 - `GET /sales` also answers the KPIs `taxes`, `ordersFulfilled` and `otherCharges`
   (what total sales holds that no other line explains), and `grossSales`,
   `ordersFulfilled` and `returningCustomerRate` in each point of the series.
-- `/board`, `/explore`, `/board-layout` and `/targets` answer 404
+- `/board`, `/explore`, `/list`, `/pins`, `/board-layout` and `/targets` answer 404
   `FEATURE_UNAVAILABLE` unless `STORE_FEATURES` names `analytics_board`.
 - `GET /board?from&to&compare…` — the cards `/sales` does not answer: visits by
   device, place, landing page, referrer and social network; orders by channel,
@@ -388,6 +388,13 @@ device (`push/pushDigest.js`). Off: nothing of it, and the bell is as before.
   comparison's. Of a visit: device, location, landing, referrer, source, social (its
   orders and sales are the visits' own). Of an order: channel, governorate, payment,
   carrier, stage, product.
+- `GET /list/:name?from&to` — a report that is a list of its own (board/listReports.js):
+  `{ report: { name, now, range, unit, currency, columns: [{ key, type }], rows, totals, limit } }`,
+  at most 500 rows; `totals` is the whole period of a report over time, null otherwise. The column types say how to read a value; `now: true` is a balance
+  of today, whatever the dates. Those that name customers need customers.view, orders
+  orders.view, costs and payments financial_reports.view (403 without it).
+- `GET|PUT /pins` — the reports the caller pinned (`{ pins: [ids] }`, ≤ 30, migration 758
+  `memberships.analytics_pins`). The ids are the dashboard's own.
 - `GET|PUT|DELETE /board-layout` — the caller's own cards in order (`{ cards: [ids] }`,
   422 for an unknown id or a repeat); DELETE goes back to the default.
 - `GET /targets` — the month so far against each monthly target (total sales,

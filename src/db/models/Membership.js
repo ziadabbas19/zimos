@@ -33,6 +33,8 @@ module.exports = (sequelize, DataTypes) => {
       // The cards on this member's Analytics page (migration 757,
       // analytics/board/boardCards.js); null until they arrange it. Theirs alone, as above.
       analyticsBoard: { type: DataTypes.JSONB, allowNull: true, field: 'analytics_board' },
+      // The reports this member pinned (migration 758, analytics/board/boardRoutes.js).
+      analyticsPins: { type: DataTypes.JSONB, allowNull: true, field: 'analytics_pins' },
     },
     {
       tableName: 'memberships',
@@ -49,6 +51,7 @@ module.exports = (sequelize, DataTypes) => {
     delete values.homeShortcuts;
     delete values.mobileNav;
     delete values.analyticsBoard;
+    delete values.analyticsPins;
     return values;
   };
 
