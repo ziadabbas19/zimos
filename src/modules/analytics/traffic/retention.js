@@ -72,6 +72,16 @@ async function run({ days = env.analyticsRawRetentionDays } = {}) {
             LIMIT ${SLICE}) RETURNING 1`,
         cut
       );
+      // What the storefront measured goes with the events of its day (storefrontMeasures.js).
+      for (const table of ['page_speed_samples', 'store_searches']) {
+        await deleteSliced(
+          `DELETE FROM ${table} WHERE id IN (
+             SELECT id FROM ${table}
+              WHERE workspace_id = :workspaceId AND created_at < (CAST(:cutDay AS date))::timestamp AT TIME ZONE :tz
+              LIMIT ${SLICE}) RETURNING 1`,
+          cut
+        );
+      }
       result.stores += 1;
     } catch (err) {
       logger.warn('analytics retention failed', { workspaceId: store.id, message: err.message });

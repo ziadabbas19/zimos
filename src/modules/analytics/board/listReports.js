@@ -16,6 +16,7 @@ const { PERMISSIONS } = require('../../../core/security/permissions');
  *
  *   money     minor units        rate   a percentage, null with nothing to be a share of
  *   hours, days, decimal         numbers with a fraction, null when unknown
+ *   ms        milliseconds         score  a small number to three places
  *   bucket    a point in time in the store's own clock ("2026-12-01T00:00")
  *   order, customer, product     a name; `<key>Id` beside it is what it opens
  *   word      a code the page names; text, count, date as they are
@@ -59,6 +60,12 @@ const withProfit = (r) => {
   return { ...r, profit, margin: rate(profit, r.sales) };
 };
 
+/** A variant's options as they are read: "M / Blue". */
+const optionsText = (options) =>
+  Object.values(JSON.parse(options || '{}') || {})
+    .filter((v) => typeof v === 'string')
+    .join(' / ');
+
 // Every order that stands, of the range's buyers: when they first bought, and what they bought in all.
 const BUYERS = `
       SELECT p.customer_id, min(p.created_at) AS first_at, max(p.created_at) AS last_at, count(*) AS orders, sum(p.total_amount) AS sales
@@ -86,6 +93,34 @@ function searched(text) {
     return '';
   }
 }
+
+// A page's speed is read at the 75th percentile, as Google reads it: three loads in four were at least this good.
+const SPEED = `
+      SELECT p.* FROM page_speed_samples p
+       WHERE p.workspace_id = :workspaceId AND p.created_at >= :start AND p.created_at < :end`;
+const P75 = (column) => `percentile_cont(0.75) WITHIN GROUP (ORDER BY ${column})`;
+const SPEED_FIGURES = `${P75('lcp_ms')} AS lcp, ${P75('inp_ms')} AS inp, ${P75('cls')} AS cls, count(*) AS loads`;
+const SPEED_COLUMNS = { lcp: 'ms', inp: 'ms', cls: 'score', loads: 'count' };
+const speedBy = (key, type, column) => ({
+  columns: { [key]: type, ...SPEED_COLUMNS },
+  sql: () => `SELECT ${column} AS ${key}, ${SPEED_FIGURES} FROM (${SPEED}) p GROUP BY 1 ORDER BY loads DESC, 1 LIMIT ${LIMIT}`,
+});
+
+// Visits split by something the session knows, with the orders they ended in.
+const visitsBy = (key, type, column) => ({
+  columns: { [key]: type, sessions: 'count', orders: 'count', sales: 'money', conversionRate: 'rate' },
+  sql: ({ EVENTS, ORDERS, BOUGHT }) => `
+    WITH ev AS (${EVENTS}), ord AS (${ORDERS}), bought AS (${BOUGHT}),
+         visits AS (
+           SELECT DISTINCT ON (ev.sid) ev.sid, ${column} AS k
+             FROM ev LEFT JOIN analytics_sessions s ON s.id = ev.session_id AND s.workspace_id = :workspaceId
+            ORDER BY ev.sid, ev.created_at, ev.id),
+         spent AS (SELECT sid, count(*) AS orders, sum(total) AS sales FROM bought GROUP BY 1)
+    SELECT v.k AS ${key}, count(*) AS sessions, coalesce(sum(spent.orders), 0) AS orders, coalesce(sum(spent.sales), 0) AS sales,
+           count(spent.sid) * 100.0 / count(*) AS "conversionRate"
+      FROM visits v LEFT JOIN spent ON spent.sid = v.sid
+     GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT ${LIMIT}`,
+});
 
 const REPORTS = {
   // ------------------------------------------------------------- behaviour
@@ -154,7 +189,32 @@ const REPORTS = {
     },
   },
 
+  empty_searches: {
+    columns: { query: 'text', searches: 'count', lastSearch: 'date' },
+    // Once a visit, and only what still finds nothing the last time it was searched.
+    sql: () => `
+    SELECT q.query, count(DISTINCT q.session_id) AS searches, max(q.created_at) AS "lastSearch"
+      FROM store_searches q
+     WHERE q.workspace_id = :workspaceId AND q.created_at >= :start AND q.created_at < :end
+     GROUP BY 1
+    HAVING (array_agg(q.results ORDER BY q.created_at DESC))[1] = 0
+     ORDER BY 2 DESC, 1 LIMIT ${LIMIT}`,
+  },
+  visits_by_browser: visitsBy('browser', 'word', "nullif(s.browser, '')"),
+
+  // ----------------------------------------------------------- performance
+  speed_over_time: {
+    columns: { bucket: 'bucket', ...SPEED_COLUMNS },
+    sql: () => `
+    WITH g AS (SELECT ${LOCAL('p.created_at')} AS b, ${SPEED_FIGURES} FROM (${SPEED}) p GROUP BY 1), buckets AS (${BUCKETS})
+    SELECT ${BUCKET}, g.lcp, g.inp, g.cls, coalesce(g.loads, 0) AS loads
+      FROM buckets LEFT JOIN g ON g.b = buckets.b ORDER BY buckets.b`,
+  },
+  speed_by_page: speedBy('page', 'text', 'path'),
+  speed_by_device: speedBy('device', 'word', 'device'),
+
   // ------------------------------------------------------------- marketing
+  visits_by_campaign: visitsBy('campaign', 'text', "nullif(ev.campaign, '')"),
   path_to_purchase: {
     columns: { source: 'word', orders: 'count', medianVisits: 'decimal', medianDays: 'decimal' },
     // From the visitor's first visit in the 90 days before the order.
@@ -221,6 +281,32 @@ const REPORTS = {
       FROM ord JOIN orders o ON o.id = ord.id
      WHERE ord.live ORDER BY ord.created_at DESC, ord.id LIMIT ${LIMIT}`,
   },
+  sales_by_variant: {
+    columns: { product: 'product', variant: 'text', sales: 'money', units: 'count', orders: 'count' },
+    sql: ({ ORDERS }) => `
+    WITH ord AS (${ORDERS}), lines AS (${COSTED})
+    SELECT product_id AS "productId", max(name) AS product, max(options::text) AS options,
+           sum(sales) AS sales, sum(units) AS units, count(DISTINCT order_id) AS orders
+      FROM lines GROUP BY product_id, variant_id ORDER BY 4 DESC, 2 LIMIT ${LIMIT}`,
+    finish: (rows) => rows.map(({ options, ...row }) => ({ ...row, variant: optionsText(options) })),
+  },
+  sales_by_city: {
+    columns: { city: 'text', place: 'place', sales: 'money', orders: 'count', averageOrderValue: 'money' },
+    sql: ({ ORDERS }) => `
+    WITH ord AS (${ORDERS})
+    SELECT nullif(trim(o.shipping_address_snapshot->>'city'), '') AS city,
+           coalesce(nullif(o.shipping_address_snapshot->>'province', ''), nullif(o.shipping_address_snapshot->>'governorate', '')) AS place,
+           sum(ord.total) AS sales, count(*) AS orders, round(avg(ord.total)) AS "averageOrderValue"
+      FROM ord JOIN orders o ON o.id = ord.id WHERE ord.live GROUP BY 1, 2 ORDER BY 3 DESC LIMIT ${LIMIT}`,
+  },
+  sales_by_weekday: {
+    columns: { weekday: 'word', sales: 'money', orders: 'count', averageOrderValue: 'money' },
+    sql: ({ ORDERS }) => `
+    WITH ord AS (${ORDERS})
+    SELECT CAST(extract(dow FROM created_at AT TIME ZONE :tz) AS int)::text AS weekday, sum(total) AS sales, count(*) AS orders,
+           round(avg(total)) AS "averageOrderValue"
+      FROM ord WHERE live GROUP BY 1 ORDER BY 1`,
+  },
   discount_codes: {
     columns: { code: 'text', orders: 'count', discounts: 'money', sales: 'money', averageOrderValue: 'money' },
     sql: ({ ORDERS }) => `
@@ -253,9 +339,7 @@ const REPORTS = {
     finish: (rows) =>
       rows.map((r) => ({
         ...withProfit(r),
-        variant: Object.values(JSON.parse(r.variant || '{}') || {})
-          .filter((v) => typeof v === 'string')
-          .join(' / '),
+        variant: optionsText(r.variant),
       })),
   },
   profit_by_order: {
@@ -463,7 +547,7 @@ const REPORTS = {
 };
 
 const LIST_REPORTS = Object.keys(REPORTS);
-const WHOLE = new Set(['count', 'money', 'hour']);
+const WHOLE = new Set(['count', 'money', 'hour', 'ms']);
 const FRACTION = new Set(['rate', 'decimal', 'hours', 'days']);
 
 /** Postgres answers bigints and numerics as text; the page gets numbers, a fraction with one decimal. */
@@ -471,7 +555,8 @@ function clean(row, columns) {
   const out = { ...row };
   for (const [key, type] of Object.entries(columns)) {
     if (out[key] === undefined || out[key] === null) continue;
-    if (WHOLE.has(type)) out[key] = toNumber(out[key]);
+    if (WHOLE.has(type)) out[key] = type === 'ms' ? Math.round(Number(out[key])) : toNumber(out[key]);
+    else if (type === 'score') out[key] = Math.round(Number(out[key]) * 1000) / 1000;
     else if (FRACTION.has(type)) out[key] = Math.round(Number(out[key]) * 10) / 10;
   }
   return out;
