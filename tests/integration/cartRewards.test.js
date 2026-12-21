@@ -139,6 +139,7 @@ describe('the settings', () => {
       enabled: true,
       allowCouponStacking: true,
       allowFreeShippingStacking: false,
+      allowBundleStacking: true,
       currency: 'EGP',
       tiers: [
         { thresholdAmount: 50000, type: 'free_shipping', label: null, icon: null, shownIcon: 'truck', autoLabel: { en: 'Free shipping', ar: 'شحن مجاني' } },
@@ -550,6 +551,49 @@ describe('after the order is placed', () => {
     expect(order.shippingSnapshot.freeShippingGranted).toBe(true);
     await ctx.api('put', `/orders/${order.id}/items`).send({ items: [{ variantId: ctx.variant.id, quantity: 2 }] }).expect(200);
     expect(money((await db.Order.findByPk(order.id)).shippingAmount)).toBe(0);
+  });
+});
+
+describe('beside a bundle', () => {
+  async function withBundle() {
+    const ctx = await store();
+    const made = await ctx.api('post', '/bundles').send({ name: 'Pair', isActive: true, tiers: [{ quantity: 2, discountType: 'percentage', discountValue: 1000, title: 'Two' }] });
+    expect(made.status).toBe(201);
+    await ctx.api('put', `/bundles/${made.body.bundle.id}/products`).send({ productIds: [ctx.product.id] }).expect(200);
+    return ctx;
+  }
+  const save = (ctx, extra) => ctx.api('put', '/cart-rewards').send({ enabled: true, tiers: TIERS, ...extra }).expect(200);
+
+  it('adds up by default; switched off, the discount leaves the bundle alone and says so', async () => {
+    const ctx = await withBundle();
+    // Three pieces at 10% off (EGP 1,350), then 5% of that.
+    const stacked = await cartCheckout(ctx, 3);
+    expect(stacked.quote.rewards).toMatchObject({ applied: { type: 'percent', value: 5 }, notes: expect.any(Array) });
+
+    await save(ctx, { tiers: TIERS.slice(1), allowBundleStacking: false });
+    const { quote: q, res } = await cartCheckout(ctx, 3);
+    expect(q.rewards).toMatchObject({ applied: null, discountAmount: 0, notes: ['offer_over_reward'] });
+    expect(res.status).toBe(201);
+    expect(rewardOf(res.body.order)).toBeNull();
+    expect(money(res.body.order.totalAmount)).toBe(quotedTotal(q));
+    // Left out of a later save, it stays off.
+    await save(ctx, { tiers: TIERS });
+    expect((await ctx.api('get', '/cart-rewards')).body.cartRewards.allowBundleStacking).toBe(false);
+  });
+
+  it('switched off: free shipping still counts the bundle, and the discount is taken off the rest of the cart', async () => {
+    const ctx = await withBundle();
+    await save(ctx, { allowBundleStacking: false });
+    expect((await cartCheckout(ctx, 3)).quote.rewards).toMatchObject({ applied: { type: 'free_shipping' } });
+
+    const other = await createProductWithVariant(ctx.auth.accessToken, ctx.ws, { price: 80000, stock: 10 });
+    const res = await request(app)
+      .post(`/api/v1/store/${ctx.ws}/checkout`)
+      .set('Idempotency-Key', key())
+      .send({ item: { variantId: ctx.variant.id, quantity: 3 }, extraItems: [{ variantId: other.variant.id, quantity: 1 }], contact, shippingAddress: address, paymentMethod: 'cod' });
+    expect(res.status).toBe(201);
+    // Past EGP 2,000 with the bundle: 10%, of the other product alone.
+    expect(rewardOf(res.body.order)).toMatchObject({ value: 10, amount: 8000 });
   });
 });
 

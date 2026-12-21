@@ -47,6 +47,8 @@ const schemas = {
       allowCouponStacking: Joi.boolean().default(false),
       // The discount and free shipping both given once both are reached. Left out (an older dashboard), what is saved stays.
       allowFreeShippingStacking: Joi.boolean().optional(),
+      // The discount taken off lines a bundle or a combo made cheaper too. Left out, what is saved stays.
+      allowBundleStacking: Joi.boolean().optional(),
       tiers: Joi.array().items(tier).max(MAX_TIERS).default([]),
       // The lines under the checkout button moved to the store's cart behavior
       // (storefront/cartSheet.js). Left out (today's dashboard), the ones kept
