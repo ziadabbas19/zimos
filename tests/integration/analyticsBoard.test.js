@@ -342,7 +342,45 @@ describe('/analytics/reports board', () => {
         await visit(ctx, { sid });
         await db.sequelize.query('UPDATE analytics_events SET url_query = :query WHERE session_id = :sid', { replacements: { query, sid } });
       }
-      expect((await list('searches')).rows).toEqual([{ query: 'فستان', searches: 2, orders: 0, conversionRate: 0 }]);
+      expect((await list('searches')).rows).toEqual([{ query: 'فستان', searches: 2, openedProduct: 0, openRate: 0, orders: 0, conversionRate: 0 }]);
+      // Opened after the search in one of the two visits; what was opened before it says nothing of it.
+      const opened = (order) =>
+        db.sequelize.query(
+          `INSERT INTO analytics_events (id, workspace_id, visitor_id, session_id, event_name, event_type, created_at)
+           SELECT gen_random_uuid(), workspace_id, visitor_id, session_id, 'view_content', 1, created_at + CAST(:after AS interval)
+             FROM (SELECT * FROM analytics_events WHERE workspace_id = :ws ORDER BY session_id ${order} LIMIT 1) one`,
+          { replacements: { ws: ctx.workspace.id, after: order === 'ASC' ? '1 minute' : '-1 minute' } }
+        );
+      await opened('ASC');
+      await opened('DESC');
+      expect((await list('searches')).rows[0]).toMatchObject({ searches: 2, openedProduct: 1, openRate: 50 });
+    });
+
+    it('splits sales by customer, the largest first', async () => {
+      await place(ctx, { quantity: 2 });
+      await place(ctx, { phone: '01112345678' });
+      const { rows } = await list('sales_by_customer');
+      expect(rows.map((row) => row.orders)).toEqual([1, 1]);
+      expect(rows[0].sales).toBeGreaterThan(rows[1].sales);
+    });
+
+    it('reads the shelf back to how it stood, from the movements since', async () => {
+      const { variant } = ctx;
+      const now = await db.ProductVariant.findByPk(variant.id);
+      await db.sequelize.query('UPDATE product_variants SET cost_amount = 100 WHERE id = :id', { replacements: { id: variant.id } });
+      await db.sequelize.query('UPDATE inventory_movements SET created_at = :at WHERE variant_id = :id', { replacements: { at: ago(30), id: variant.id } });
+      const moved = (delta, at) =>
+        db.InventoryMovement.create({ workspaceId: ctx.workspace.id, variantId: variant.id, type: 'adjustment', quantityDelta: delta }).then((row) =>
+          db.sequelize.query('UPDATE inventory_movements SET created_at = :at WHERE id = :id', { replacements: { at, id: row.id } })
+        );
+      await moved(4, ago(3));
+      await moved(10, ago(0));
+      const { rows, totals } = await list('stock_over_time', { from: ago(7).toISOString(), to: ago(1).toISOString() });
+      const total = now.stockOnHand;
+      // The ten came after these dates; the four in the middle of them.
+      expect(rows[0]).toMatchObject({ onHand: total - 14, stockValue: (total - 14) * 100, withoutCost: 0 });
+      expect(rows[rows.length - 1].onHand).toBe(total - 10);
+      expect(totals.onHand).toBe(total - 10);
     });
 
     it('keeps customers, orders and costs to the roles that may see them, and another store out', async () => {
