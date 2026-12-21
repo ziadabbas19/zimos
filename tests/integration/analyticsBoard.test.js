@@ -5,9 +5,19 @@
 // arrangement and the store's monthly targets.
 
 const crypto = require('crypto');
+const env = require('../../src/config/env');
 const { app, request, setupWorkspaceWithProduct, createProductWithVariant, addMemberWithRole } = require('../helpers/factories');
 const db = require('../../src/db/models');
 const { BOARD_CARD_IDS, DEFAULT_BOARD } = require('../../src/modules/analytics/board/boardCards');
+
+const FEATURE = 'analytics_board';
+const ORIGINAL_FEATURES = [...env.storeFeatures];
+beforeAll(() => {
+  env.storeFeatures.splice(0, env.storeFeatures.length, ...ORIGINAL_FEATURES, FEATURE);
+});
+afterAll(() => {
+  env.storeFeatures.splice(0, env.storeFeatures.length, ...ORIGINAL_FEATURES);
+});
 
 const DAY = 86400000;
 const bearer = (t) => ({ Authorization: `Bearer ${t}` });
