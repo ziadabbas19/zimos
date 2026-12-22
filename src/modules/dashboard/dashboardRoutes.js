@@ -13,6 +13,7 @@ const bootstrapService = require('./bootstrapService');
 const { planFeaturesFor } = require('../billing/planFeatureGate');
 const { AppError } = require('../../core/errors/AppError');
 const homeShortcuts = require('./homeShortcuts');
+const homePanels = require('./homePanels');
 
 /**
  * Dashboard-wide helpers (SPEC §18.6): global search, the setup guide, the
@@ -225,6 +226,54 @@ router.delete(
       });
     }
     res.json(await homeShortcutsBody(req.tenant));
+  })
+);
+
+// The Home page's tables (homePanels.js): the member's own, as the row above.
+router.get(
+  '/home-panels',
+  ...member,
+  validate({ params }),
+  asyncHandler(async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    res.json({ homePanels: homePanels.homePanelsFor(req.tenant) });
+  })
+);
+
+router.put(
+  '/home-panels',
+  authenticate,
+  validate({
+    params,
+    body: Joi.object({
+      shortcuts: Joi.array()
+        .items(Joi.string().valid(...homePanels.HOME_PANEL_IDS))
+        .max(homePanels.MAX_HOME_PANELS)
+        .unique()
+        .required(),
+    }),
+  }),
+  resolveTenant,
+  asyncHandler(async (req, res) => {
+    const allowed = homePanels.allowedPanels(req.tenant);
+    const refused = req.body.shortcuts.filter((id) => !allowed.includes(id));
+    if (refused.length > 0) {
+      throw new AppError('HOME_PANEL_NOT_ALLOWED', 'One of these tables is not available to you in this store', 403, { ids: refused });
+    }
+    await req.tenant.membership.update({ homePanels: req.body.shortcuts });
+    res.json({ homePanels: homePanels.homePanelsFor(req.tenant) });
+  })
+);
+
+// Back to the default tables.
+router.delete(
+  '/home-panels',
+  ...member,
+  validate({ params }),
+  asyncHandler(async (req, res) => {
+    const { membership } = req.tenant;
+    if (membership.homePanels !== null) await membership.update({ homePanels: null });
+    res.json({ homePanels: homePanels.homePanelsFor(req.tenant) });
   })
 );
 
