@@ -133,6 +133,11 @@ const GIVEN_BACK = `
         FROM refunds r JOIN payments p ON p.id = r.payment_id AND p.mode IS DISTINCT FROM 'test'
         JOIN orders o ON o.id = r.order_id AND NOT o.is_test
        WHERE r.workspace_id = :workspaceId AND r.status = 'processed'`;
+// The chargebacks recorded on real orders; closed_at is set only while one is won, lost or accepted.
+const DISPUTES = `
+      SELECT d.reason, d.status, d.amount, d.opened_at, d.closed_at
+        FROM payment_disputes d JOIN orders o ON o.id = d.order_id AND NOT o.is_test
+       WHERE d.workspace_id = :workspaceId`;
 
 const REPORTS = {
   // ------------------------------------------------------------- behaviour
@@ -532,6 +537,34 @@ const REPORTS = {
          buckets AS (${BUCKETS})
     SELECT ${BUCKET}, coalesce(r.n, 0) AS refunds, coalesce(r.amount, 0) AS "refundAmount"
       FROM buckets LEFT JOIN r ON r.b = buckets.b ORDER BY buckets.b`,
+  },
+  // Chargebacks (modules/paymentDisputes). Opened on the day the bank opened it, won
+  // or lost on the day it closed; accepted is lost, the money stays taken.
+  disputes_over_time: {
+    needs: FINANCIAL_REPORTS_VIEW,
+    columns: { bucket: 'bucket', opened: 'count', disputedAmount: 'money', wonDisputes: 'count', lostDisputes: 'count', lostAmount: 'money' },
+    sql: () => `
+    WITH d AS (${DISPUTES}),
+         came AS (SELECT ${LOCAL('opened_at')} AS b, count(*) AS n, sum(amount) AS amount FROM d WHERE opened_at >= :start AND opened_at < :end GROUP BY 1),
+         went AS (
+           SELECT ${LOCAL('closed_at')} AS b, count(*) FILTER (WHERE status = 'won') AS won, count(*) FILTER (WHERE status <> 'won') AS lost,
+                  coalesce(sum(amount) FILTER (WHERE status <> 'won'), 0) AS amount
+             FROM d WHERE closed_at >= :start AND closed_at < :end GROUP BY 1),
+         buckets AS (${BUCKETS})
+    SELECT ${BUCKET}, coalesce(came.n, 0) AS opened, coalesce(came.amount, 0) AS "disputedAmount",
+           coalesce(went.won, 0) AS "wonDisputes", coalesce(went.lost, 0) AS "lostDisputes", coalesce(went.amount, 0) AS "lostAmount"
+      FROM buckets LEFT JOIN came ON came.b = buckets.b LEFT JOIN went ON went.b = buckets.b ORDER BY buckets.b`,
+  },
+  disputes_by_reason: {
+    needs: FINANCIAL_REPORTS_VIEW,
+    columns: { disputeReason: 'word', disputes: 'count', disputedAmount: 'money', wonDisputes: 'count', lostDisputes: 'count', lostAmount: 'money' },
+    // The disputes opened in these dates, as each stands today.
+    sql: () => `
+    SELECT reason AS "disputeReason", count(*) AS disputes, sum(amount) AS "disputedAmount",
+           count(*) FILTER (WHERE status = 'won') AS "wonDisputes", count(*) FILTER (WHERE status IN ('lost', 'accepted')) AS "lostDisputes",
+           coalesce(sum(amount) FILTER (WHERE status IN ('lost', 'accepted')), 0) AS "lostAmount"
+      FROM (${DISPUTES}) d WHERE opened_at >= :start AND opened_at < :end
+     GROUP BY 1 ORDER BY 3 DESC, 1`,
   },
   gift_cards_over_time: {
     needs: FINANCIAL_REPORTS_VIEW,
