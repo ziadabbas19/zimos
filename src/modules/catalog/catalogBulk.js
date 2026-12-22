@@ -269,6 +269,8 @@ async function bulkUpdateVariants(workspaceId, productId, rows, req) {
 
         if (row.stockOnHand !== undefined && row.stockOnHand !== variant.stockOnHand) {
           const delta = row.stockOnHand - variant.stockOnHand;
+          // Not below what other stock locations hold (modules/stockLocations).
+          await require('../stockLocations/locationStock').assertDefaultCovers(variant, row.stockOnHand, t);
           patch.stockOnHand = row.stockOnHand;
           patch.version = variant.version + 1;
           await db.InventoryMovement.create(
