@@ -172,7 +172,8 @@ async function createWebsite(workspaceId, data, req) {
 }
 
 async function listWebsites(workspaceId) {
-  return db.Website.findAll({ where: { workspaceId }, order: [['createdAt', 'ASC']] });
+  // The look's draft is for the editor, which opens one site.
+  return db.Website.findAll({ where: { workspaceId }, attributes: { exclude: ['lookDraft'] }, order: [['createdAt', 'ASC']] });
 }
 
 async function getWebsite(workspaceId, websiteId) {
@@ -201,6 +202,12 @@ async function getWebsite(workspaceId, websiteId) {
 
 async function updateWebsite(workspaceId, websiteId, data, req) {
   const website = await loadWebsite(workspaceId, websiteId);
+  // The look's draft saves by itself while the merchant edits and shows nowhere:
+  // the audit log has the publish that puts it live, not every pause in between.
+  if (data.lookDraft !== undefined) await website.update({ lookDraft: data.lookDraft });
+  const { lookDraft: _draft, ...rest } = data;
+  if (Object.keys(rest).length === 0) return website;
+
   const before = website.toJSON();
   const patch = {};
   if (data.name !== undefined) patch.name = data.name;

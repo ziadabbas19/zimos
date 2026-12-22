@@ -12,6 +12,8 @@ module.exports = (sequelize, DataTypes) => {
       status: { type: DataTypes.ENUM('draft', 'published', 'suspended'), allowNull: false, defaultValue: 'draft' },
       globalStyles: { type: DataTypes.JSONB, allowNull: false, defaultValue: {}, field: 'global_styles' },
       seo: { type: DataTypes.JSONB, allowNull: false, defaultValue: {} },
+      // The store look still being edited (migration 766); never public.
+      lookDraft: { type: DataTypes.JSONB, allowNull: true, field: 'look_draft' },
       publishedRevisionId: { type: DataTypes.UUID, allowNull: true, field: 'published_revision_id' },
     },
     { tableName: 'websites', indexes: [{ fields: ['workspace_id'] }, { unique: true, fields: ['subdomain'] }] }

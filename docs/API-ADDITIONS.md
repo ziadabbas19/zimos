@@ -763,6 +763,16 @@ pick the status, the numbers do not follow them. `total` is active plus draft;
 `outOfStock` is active products with no variant that can still be sold. Two
 queries; `catalog.view`. No migration.
 
+### The store look as a draft — `PATCH /websites/:websiteId` `{ lookDraft }` (migration 766)
+
+`{ look, base }` or `null`: the store look the merchant is still editing and
+what was live when they started, each `{ logoUrl, themeSettings }` as the
+editor would save it. `GET /websites/:websiteId` returns it as
+`website.lookDraft`; the list leaves it out and the storefront never reads it.
+Up to 40,000 characters, opaque here: publishing sends the look through
+`PATCH /workspaces/:id`, which checks it as before, then empties the draft. A
+save of the draft alone writes no audit row. `website.edit`.
+
 ## Changes to existing files
 
 Kept as small as possible — nothing was restyled or refactored.
