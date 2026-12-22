@@ -28,8 +28,8 @@ const search = {
   // SPEC §4.3 filters (orderFilters.js). Archived orders are left out unless asked for.
   archived: Joi.string().valid('exclude', 'only', 'include').optional(),
   tag: Joi.string().trim().min(1).max(40).optional(),
-  source: Joi.string().valid('store', 'funnel', 'manual', 'api', 'import', 'upsell').optional(),
-  paymentMethod: Joi.string().valid(...require('../payments/methodNames').ORDER_METHODS).optional(),
+  source: Joi.string().valid('store', 'funnel', 'manual', 'api', 'import', 'upsell', 'pos').optional(),
+  paymentMethod: Joi.string().valid(...require('../payments/methodNames').ALL_METHODS).optional(),
   governorate: Joi.string().trim().min(1).max(100).optional(),
   carrier: Joi.string().trim().min(1).max(100).optional(),
   seen: Joi.boolean().optional(),

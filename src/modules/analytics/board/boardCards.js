@@ -62,6 +62,8 @@ const BOARD_CARD_IDS = Object.freeze([
   'lost_orders',
   // Chargebacks (modules/paymentDisputes): the dashboard draws it only while payment_disputes is on.
   'payment_disputes',
+  // Till sales (modules/pos): the dashboard draws it only while pos is on.
+  'pos_sales',
 ]);
 
 /** Kept off the default board: the first row stays the four numbers a store reads first, then the four of cash on delivery. */

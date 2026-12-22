@@ -705,6 +705,56 @@ while off. Reads need inventory.view, changes inventory.manage; every change is 
   units, value at the variants' cost, units without a cost) and `transfers_over_time`
   (transfers sent, units sent, received and lost, by when they were sent and received).
 
+### The till — `/pos` (STORE_FEATURES `pos`, migration 764)
+A sale rung up in the dashboard at one of the store's stock locations, paid in cash or on
+the shop's own card machine (recorded only: no gateway, no payment row), handed over on the
+spot. 404 `FEATURE_UNAVAILABLE` while off. Every route needs orders.manage, as "Create
+order" does; a typed price or a typed discount also discounts.manage (403 otherwise).
+- **A sale is an order** built by `orderService.createOrder` (prices, automatic discounts
+  and codes, tax, invoice, the customer by phone): `source` `pos`, no shipping, then in the
+  same transaction paid (`amountPaid` = total, financial state `paid`) and fulfilled
+  (stage `delivered`). Its confirmation state stays `pending`, as an order paid online's
+  does: it never enters the confirmation queue. `paymentMethod` is `cash` (new value, till
+  only) or `card`. The order's invoice is the usual `GET /orders/:id/invoice.pdf`.
+- **Stock:** the order reserves on the total as any order, then each line is committed at
+  the location (`inventoryService.commitAtLocation`): off the location's `location_stock`
+  and off the variant's total together; at the default location only out of the units no
+  other order holds. Lock order location (FOR SHARE) → variants in id order → the
+  location's rows. A till sells what is there: 409 `INSUFFICIENT_STOCK_AT_LOCATION`
+  (details `[{ variantId, requested, free }]`), no overselling or pre-orders.
+- **Columns (orders):** `pos_location_id`, `pos_user_id` (the member who rang it up),
+  `pos_cash_received_amount` (cash handed over; change = it − total), partial indexes by
+  store. No till session or shift: nothing needs one to be right yet.
+- **Walk-in:** a sale without a phone goes on the store's one walk-in customer
+  (`phone_normalized` `pos-walk-in`, "عميل المحل" / "Walk-in customer"), never messaged.
+- `GET /pos/locations` → `{ locations: [{ id, name, address, isDefault }] }` (open ones,
+  default first; works with `stock_locations` off: then only the default).
+- `GET /pos/products?locationId&q&limit` → `{ location, products: [{ productId, name,
+  imageUrl, variants: [{ variantId, sku, barcode, optionValues, priceAmount,
+  compareAtAmount, currency, imageUrl, available }] }] }`: active products by name, SKU or
+  barcode; `available` is what the till may sell there now.
+- `POST /pos/sales/preview` (same body, payment optional) → `{ preview: { currency,
+  subtotalAmount, discountAmount, taxAmount, totalAmount, items } }`: priced and counted
+  in a transaction that is rolled back.
+- `POST /pos/sales` (`Idempotency-Key` required; live store) `{ locationId, items:
+  [{ variantId, quantity, unitPriceAmount? }] (1–200, one per variant), customer?: { phone,
+  fullName? }, discountCode?, discountAmount?, paymentMethod: cash | card,
+  cashReceivedAmount (cash), note? }` → 201 `{ sale: { orderId, orderNumber, createdAt,
+  currency, subtotalAmount, discountAmount, taxAmount, totalAmount, paymentMethod,
+  cashReceivedAmount, changeAmount, location, cashier, customer: { name, phone }, items } }`.
+  422 `CASH_SHORT` (details `{ totalAmount, cashReceivedAmount }`), 409
+  `LOCATION_ARCHIVED`, `INSUFFICIENT_STOCK`. A typed discount comes after every other, at
+  most what the lines still cost (`discountsSnapshot` entry `{ kind: 'manual', amount }`).
+- `GET /pos/sales/:orderId` → `{ sale }`, the receipt again.
+- **Refunds and returns:** the order's own (`POST /orders/:id/refunds`): with no gateway
+  payment the refund is recorded and the shop hands the money back. Returned units go back
+  to the store total, so to the default location, not to the till's.
+- **Analytics:** list reports `pos_sales_by_location` and `pos_sales_by_staff` (sales,
+  orders, units, average sale; orders that still stand) and the board's `pos` figures
+  (`{ sales, orders, units, averageSale, previous }`, null while off) for the `pos_sales`
+  card. The channel splits already carry `pos` as the order's source; the orders list
+  filters take `source=pos` and `paymentMethod=cash`.
+
 ## Changes to existing files
 
 Kept as small as possible — nothing was restyled or refactored.
@@ -721,6 +771,7 @@ Kept as small as possible — nothing was restyled or refactored.
 | `src/modules/catalog/catalogValidation.js`, `db/models/ProductVariant.js` | `lowStockThreshold` on variants |
 | `src/modules/orders/orderService.js`, `orderItemsEdit.js`, `tax/taxService.js` | coupon rules: the shopper for for-whom rules, `onSale` on priced lines, frozen rules and the delivery-fee part in the snapshot |
 | `src/modules/automations/automationContext.js` | `{{review_link}}` carries the order's signed token (`?review=`) |
+| `src/modules/orders/orderService.js` | `createOrder` options `customer` (a customer already found, the till's walk-in) and `staffPricing` (typed unit prices, a typed discount); `inventoryService.commitAtLocation` |
 
 ## Dropped in favour of upstream's own implementation
 
