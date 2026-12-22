@@ -11,6 +11,7 @@ const notificationService = require('../notifications/merchantNotificationServic
 const confirmationService = require('../cod/confirmationService');
 const inboxService = require('../whatsapp/inboxService');
 const homeShortcuts = require('./homeShortcuts');
+const { homePanelsFor } = require('./homePanels');
 
 /**
  * GET /workspaces/:workspaceId/bootstrap — what the dashboard's frame reads on
@@ -28,6 +29,7 @@ const homeShortcuts = require('./homeShortcuts');
  *   shortcuts           GET /workspaces/:id/shortcuts    .shortcuts
  *   homeShortcuts       GET /workspaces/:id/home-shortcuts .homeShortcuts
  *   mobileNav           GET /workspaces/:id/mobile-nav   .mobileNav
+ *   homePanels          GET /workspaces/:id/home-panels  .homePanels
  *   confirmationCounts GET /workspaces/:id/confirmation-tasks/counts .counts
  *   inboxUnread         GET /workspaces/:id/inbox/conversations?status=open&unread=true&limit=1
  *
@@ -92,6 +94,7 @@ async function bootstrap(req) {
     // Worked out from what is read above: no query of its own.
     homeShortcuts: homeShortcuts.forMember(tenant, planFeatures),
     mobileNav: homeShortcuts.mobileNavFor(tenant, planFeatures),
+    homePanels: homePanelsFor(tenant),
     confirmationCounts,
     inboxUnread,
   };
