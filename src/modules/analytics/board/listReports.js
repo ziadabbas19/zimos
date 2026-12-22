@@ -669,6 +669,61 @@ const REPORTS = {
                           WHERE moved.b IS NULL OR moved.b > buckets.b) later ON TRUE
      ORDER BY buckets.b`,
   },
+  // Stock locations (modules/stockLocations). The main location holds what no other
+  // location and no transfer in transit holds, so the rows add up to the store's stock.
+  stock_by_location: {
+    needs: FINANCIAL_REPORTS_VIEW,
+    now: true,
+    columns: { location: 'text', locationKind: 'word', units: 'count', stockValue: 'money', withoutCost: 'count' },
+    sql: () => `
+    WITH shelf AS (
+           SELECT v.id, v.stock_on_hand AS units, v.cost_amount AS cost
+             FROM product_variants v JOIN products p ON p.id = v.product_id AND p.status <> 'archived'
+            WHERE v.workspace_id = :workspaceId),
+         placed AS (
+           SELECT s.location_id, s.variant_id, s.quantity AS units FROM location_stock s
+            WHERE s.workspace_id = :workspaceId AND s.quantity > 0),
+         moving AS (
+           SELECT i.variant_id, sum(i.quantity_sent) AS units FROM stock_transfer_items i
+             JOIN stock_transfers t ON t.id = i.transfer_id AND t.status = 'in_transit'
+            WHERE t.workspace_id = :workspaceId GROUP BY 1),
+         rest AS (
+           SELECT shelf.id AS variant_id, shelf.units - coalesce((SELECT sum(units) FROM placed WHERE placed.variant_id = shelf.id), 0)
+                  - coalesce(moving.units, 0) AS units
+             FROM shelf LEFT JOIN moving ON moving.variant_id = shelf.id),
+         held AS (
+           SELECT 'default' AS kind, NULL::uuid AS location_id, variant_id, units FROM rest
+           UNION ALL SELECT 'location', location_id, variant_id, units FROM placed
+           UNION ALL SELECT 'in_transit', NULL, variant_id, units FROM moving)
+    SELECT CASE held.kind WHEN 'default' THEN (SELECT name FROM stock_locations WHERE workspace_id = :workspaceId AND is_default)
+                          ELSE l.name END AS location,
+           held.kind AS "locationKind", sum(held.units) AS units,
+           coalesce(sum(held.units * shelf.cost), 0) AS "stockValue",
+           coalesce(sum(held.units) FILTER (WHERE shelf.cost IS NULL), 0) AS "withoutCost"
+      FROM held JOIN shelf ON shelf.id = held.variant_id
+      LEFT JOIN stock_locations l ON l.id = held.location_id
+     GROUP BY held.kind, held.location_id, l.name
+     ORDER BY CASE held.kind WHEN 'default' THEN 0 WHEN 'location' THEN 1 ELSE 2 END, 1 LIMIT ${LIMIT}`,
+  },
+  transfers_over_time: {
+    columns: { bucket: 'bucket', transfers: 'count', sent: 'count', received: 'count', lost: 'count' },
+    // Sent on the day the units left; received and lost on the day they were received.
+    sql: () => `
+    WITH lines AS (
+           SELECT t.id, t.sent_at, t.received_at, t.status, i.quantity_sent, i.quantity_received
+             FROM stock_transfers t JOIN stock_transfer_items i ON i.transfer_id = t.id
+            WHERE t.workspace_id = :workspaceId AND t.sent_at IS NOT NULL),
+         went AS (
+           SELECT ${LOCAL('sent_at')} AS b, count(DISTINCT id) AS n, sum(quantity_sent) AS units
+             FROM lines WHERE sent_at >= :start AND sent_at < :end GROUP BY 1),
+         came AS (
+           SELECT ${LOCAL('received_at')} AS b, sum(quantity_received) AS units, sum(quantity_sent - quantity_received) AS lost
+             FROM lines WHERE status = 'received' AND received_at >= :start AND received_at < :end GROUP BY 1),
+         buckets AS (${BUCKETS})
+    SELECT ${BUCKET}, coalesce(went.n, 0) AS transfers, coalesce(went.units, 0) AS sent,
+           coalesce(came.units, 0) AS received, coalesce(came.lost, 0) AS lost
+      FROM buckets LEFT JOIN went ON went.b = buckets.b LEFT JOIN came ON came.b = buckets.b ORDER BY buckets.b`,
+  },
   stock_changes: {
     columns: { product: 'product', kind: 'word', changes: 'count', added: 'count', removed: 'count' },
     // What moved the shelf itself; an order holding a piece moves nothing until it leaves.
