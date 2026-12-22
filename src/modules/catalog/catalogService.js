@@ -187,6 +187,24 @@ async function countProducts(workspaceId, filters = {}) {
   return { count, asOf: asOf.toISOString() };
 }
 
+/**
+ * The numbers over the product list, for the list's search and filters but
+ * across every status (the tabs pick the status): how many products there are
+ * outside the archive, how many are on sale, how many wait as drafts, how many
+ * are archived, and how many on sale nobody can buy because no variant has
+ * stock left. Two queries, whatever the size of the catalogue.
+ */
+async function productSummary(workspaceId, { status: _status, ...filters } = {}) {
+  const { where, include } = productListQuery(workspaceId, filters);
+  const byStatus = await db.Product.count({ where, include, distinct: true, col: 'id', group: ['Product.status'] });
+  const counts = { active: 0, draft: 0, archived: 0 };
+  for (const row of byStatus) if (row.status in counts) counts[row.status] = Number(row.count);
+  const empty = productListQuery(workspaceId, { ...filters, stock: 'out' });
+  empty.where.status = 'active';
+  const outOfStock = await db.Product.count({ where: empty.where, include: empty.include, distinct: true, col: 'id' });
+  return { total: counts.active + counts.draft, ...counts, outOfStock };
+}
+
 async function getProduct(workspaceId, productId) {
   const product = await db.Product.findOne({
     where: { id: productId, workspaceId },
@@ -1048,6 +1066,7 @@ module.exports = {
   productListQuery,
   listProducts,
   countProducts,
+  productSummary,
   getProduct,
   updateProduct,
   deleteProduct,

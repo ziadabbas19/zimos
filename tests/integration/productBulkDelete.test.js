@@ -91,6 +91,31 @@ describe('GET /catalog/products/count', () => {
   });
 });
 
+describe('GET /catalog/products/summary', () => {
+  it('counts each status and the products on sale with nothing left to sell, for the search in effect', async () => {
+    const { auth, workspace, H } = await freshWorkspace();
+    await createProductWithVariant(auth.accessToken, workspace.id, { stock: 5 });
+    await createProductWithVariant(auth.accessToken, workspace.id, { stock: 0 });
+    await insertProducts(workspace.id, 2, { name: 'Mug', status: 'draft' });
+    await insertProducts(workspace.id, 1, { name: 'Old', status: 'archived' });
+
+    const res = await request(app).get(`${catalog(workspace.id)}/products/summary`).set(H);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ total: 4, active: 2, draft: 2, archived: 1, outOfStock: 1 });
+
+    // The status tab does not narrow the numbers; the search does.
+    const mugs = await request(app).get(`${catalog(workspace.id)}/products/summary`).query({ q: 'mug', status: 'active' }).set(H);
+    expect(mugs.body).toEqual({ total: 2, active: 0, draft: 2, archived: 0, outOfStock: 0 });
+  });
+
+  it('is closed to another store', async () => {
+    const { workspace } = await freshWorkspace();
+    const other = await freshWorkspace();
+    const res = await request(app).get(`${catalog(workspace.id)}/products/summary`).set(other.H);
+    expect(res.status).toBe(404);
+  });
+});
+
 describe('POST /catalog/products/bulk-delete — ticked products', () => {
   it('archive: the same cascade and audit rows as the single archive, plus one summary row', async () => {
     const { auth, workspace, H } = await freshWorkspace();

@@ -755,6 +755,14 @@ order" does; a typed price or a typed discount also discounts.manage (403 otherw
   card. The channel splits already carry `pos` as the order's source; the orders list
   filters take `source=pos` and `paymentMethod=cash`.
 
+### The numbers over the product list — `GET /catalog/products/summary`
+
+`{ total, active, draft, archived, outOfStock }` for the list's search and
+filters (the same query as `/products/count`), across every status: the tabs
+pick the status, the numbers do not follow them. `total` is active plus draft;
+`outOfStock` is active products with no variant that can still be sold. Two
+queries; `catalog.view`. No migration.
+
 ## Changes to existing files
 
 Kept as small as possible — nothing was restyled or refactored.

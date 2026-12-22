@@ -119,6 +119,17 @@ router.get(
   })
 );
 
+// The numbers over the list: { total, active, draft, archived, outOfStock } for
+// the list's search and filters, whatever status tab is open.
+router.get(
+  '/products/summary',
+  validate(schemas.productCount),
+  canView,
+  asyncHandler(async (req, res) => {
+    res.json(await catalogService.productSummary(req.tenant.workspaceId, req.query));
+  })
+);
+
 // Archive or delete for good, by the single delete's rules: one chunk per
 // request, 200 { mode, deleted, skipped: [{ id, name, reason }], nextCursor }.
 router.post(
