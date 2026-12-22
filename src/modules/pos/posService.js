@@ -9,7 +9,7 @@ const { setFinancialState, setFulfillmentState } = require('../orders/orderState
 const inventoryService = require('../inventory/inventoryService');
 const { effectiveVariantPrice } = require('../catalog/productPage');
 const { ensureDefault, findLocation } = require('../stockLocations/locationService');
-const { defaultOf } = require('../stockLocations/locationStock');
+const { freeOfDefault } = require('../stockLocations/locationStock');
 
 /*
  * The till: a sale rung up in the dashboard, at one of the store's stock
@@ -72,11 +72,8 @@ async function openLocation(workspaceId, locationId, transaction, lock) {
 
 /** What the till may sell of each variant at `location` now. */
 async function availableAt(location, variants) {
+  if (location.isDefault) return freeOfDefault(variants, null);
   const out = new Map();
-  if (location.isDefault) {
-    for (const v of variants) out.set(v.id, (await defaultOf(v, null)).free);
-    return out;
-  }
   const rows = variants.length ? await db.LocationStock.findAll({ where: { locationId: location.id, variantId: variants.map((v) => v.id) } }) : [];
   for (const v of variants) out.set(v.id, 0);
   for (const r of rows) out.set(r.variantId, r.quantity);

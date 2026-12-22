@@ -5,7 +5,7 @@ const db = require('../../db/models');
 const { AppError, NotFoundError, ValidationError } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
 const inventoryService = require('../inventory/inventoryService');
-const { defaultOf } = require('./locationStock');
+const { freeOfDefault } = require('./locationStock');
 const { ensureDefault, findLocation } = require('./locationService');
 
 /*
@@ -71,17 +71,14 @@ async function linesOf(workspaceId, items, transaction) {
 
 const snapshot = (v) => ({ productId: v.productId, productName: v.product ? v.product.name : null, sku: v.sku, optionValues: v.optionValues || {} });
 
-/** What `location` can let go of now, per locked variant. */
-async function freeAt(location, variants, transaction) {
+/** What `location` can let go of now, per variant; `lock` holds its rows for the caller about to take from them. */
+async function freeAt(location, variants, transaction, { lock = false } = {}) {
+  if (location.isDefault) return freeOfDefault(variants, transaction);
   const free = new Map();
-  if (location.isDefault) {
-    for (const v of variants) free.set(v.id, (await defaultOf(v, transaction)).free);
-    return free;
-  }
   const rows = await db.LocationStock.findAll({
     where: { locationId: location.id, variantId: variants.map((v) => v.id) },
     transaction,
-    lock: transaction.LOCK.UPDATE,
+    ...(lock ? { lock: transaction.LOCK.UPDATE } : {}),
   });
   for (const v of variants) free.set(v.id, 0);
   for (const r of rows) free.set(r.variantId, r.quantity);
@@ -150,10 +147,13 @@ const withEnds = [
   { model: db.StockTransferItem, as: 'items' },
 ];
 
+// The list counts lines and units: the names and options on them are the transfer's own page's.
+const withTotals = [withEnds[0], withEnds[1], { ...withEnds[2], attributes: ['id', 'quantitySent', 'quantityReceived'] }];
+
 async function list(workspaceId, { status, limit = 50, before } = {}) {
   const transfers = await db.StockTransfer.findAll({
     where: { workspaceId, ...(status ? { status } : {}), ...(before ? { createdAt: { [Op.lt]: before } } : {}) },
-    include: withEnds,
+    include: withTotals,
     order: [
       ['createdAt', 'DESC'],
       ['number', 'DESC'],
@@ -182,15 +182,7 @@ async function get(workspaceId, transferId, transaction = null) {
   let free = null;
   if (t.status === 'draft') {
     const variants = await db.ProductVariant.findAll({ where: { workspaceId, id: t.items.map((i) => i.variantId).filter(Boolean) }, transaction });
-    free = new Map();
-    for (const v of variants) {
-      if (t.fromLocation.isDefault) free.set(v.id, (await defaultOf(v, transaction)).free);
-      else free.set(v.id, 0);
-    }
-    if (!t.fromLocation.isDefault && variants.length) {
-      const rows = await db.LocationStock.findAll({ where: { locationId: t.fromLocationId, variantId: variants.map((v) => v.id) }, transaction });
-      for (const r of rows) free.set(r.variantId, r.quantity);
-    }
+    free = await freeAt(t.fromLocation, variants, transaction);
   }
   return {
     transfer: {
@@ -264,7 +256,7 @@ async function send(workspaceId, transferId, req) {
     if (items.some((i) => !i.variantId)) throw new AppError('TRANSFER_VARIANT_GONE', 'A product of this transfer was deleted; remove its line first', 409);
 
     const variants = await lockVariants(workspaceId, items.map((i) => i.variantId), transaction);
-    const free = await freeAt(from, variants, transaction);
+    const free = await freeAt(from, variants, transaction, { lock: true });
     const short = items
       .filter((i) => i.quantitySent > free.get(i.variantId))
       .map((i) => ({ variantId: i.variantId, requested: i.quantitySent, free: free.get(i.variantId) }));

@@ -56,6 +56,19 @@ describe('the till', () => {
     expect((await at(await main())).available).toBe(7);
   });
 
+  it('reads the stock of every product shown in one query, not one each', async () => {
+    for (let i = 0; i < 2; i += 1) await createProductWithVariant(ctx.auth.accessToken, ctx.workspace.id, { stock: 5 });
+    const home = await main();
+    const query = jest.spyOn(db.sequelize, 'query');
+    try {
+      const { products } = (await api('get', '/pos/products').query({ locationId: home.id })).body;
+      expect(products.map((p) => p.variants[0].available).sort()).toEqual([10, 5, 5]);
+      expect(query.mock.calls.filter(([sql]) => String(sql.query || sql).includes('stock_transfer_items'))).toHaveLength(1);
+    } finally {
+      query.mockRestore();
+    }
+  });
+
   it('rings up a cash sale at a location: paid, handed over, stock off the location and the total, change given', async () => {
     const shop = await addLocation('Downtown shop');
     await place(shop, 4);
