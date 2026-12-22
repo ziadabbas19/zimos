@@ -58,12 +58,26 @@ const createWebsite = {
   }),
 };
 
+// The look being edited: { look, base }, each what the editor would save to the
+// workspace. Opaque here; the workspace PATCH checks it when it is published.
+const lookPart = Joi.object({
+  logoUrl: Joi.string().max(2000).allow(null, ''),
+  themeSettings: Joi.object().unknown(true).required(),
+});
+const LOOK_DRAFT_MAX_CHARS = 40000;
+const lookDraft = Joi.object({ look: lookPart.required(), base: lookPart.required() })
+  .allow(null)
+  .custom((value, helpers) =>
+    value && JSON.stringify(value).length > LOOK_DRAFT_MAX_CHARS ? helpers.message('"lookDraft" is too large') : value
+  );
+
 const updateWebsite = {
   params: Joi.object({ workspaceId: uuid.required(), websiteId: uuid.required() }),
   body: Joi.object({
     name: Joi.string().min(1).max(200).optional(),
     globalStyles: styles.optional(),
     seo: seo.optional(),
+    lookDraft: lookDraft.optional(),
   }).min(1),
 };
 
