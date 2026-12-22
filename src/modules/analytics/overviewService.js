@@ -200,6 +200,11 @@ async function collectWindow(workspaceId, { start, end, tz, funnelId }) {
   };
 }
 
+const firstImage = (media) => {
+  const first = (Array.isArray(media) ? media : []).find((m) => m && typeof m.url === 'string' && m.url);
+  return first ? first.url : null;
+};
+
 /** The lists under the cards — for the current window only. */
 async function collectBreakdowns({ ORDERS, EVENTS, run }) {
   const FIRSTS = `
@@ -255,14 +260,18 @@ async function collectBreakdowns({ ORDERS, EVENTS, run }) {
       WITH ev AS (${EVENTS}), firsts AS (${FIRSTS})
       SELECT device, count(*) AS visits FROM firsts GROUP BY device ORDER BY visits DESC, device`),
     run(`
-      WITH ord AS (${ORDERS})
-      SELECT i.product_id, max(i.product_name_snapshot) AS name,
-             coalesce(sum(i.quantity), 0) AS quantity, coalesce(sum(i.line_total_amount), 0) AS sales
-        FROM ord JOIN order_items i ON i.order_id = ord.id
-       WHERE ord.live
-       GROUP BY coalesce(i.product_id::text, i.product_name_snapshot), i.product_id
-       ORDER BY quantity DESC, sales DESC
-       LIMIT 8`),
+      WITH ord AS (${ORDERS}), top AS (
+        SELECT i.product_id, max(i.product_name_snapshot) AS name,
+               coalesce(sum(i.quantity), 0) AS quantity, coalesce(sum(i.line_total_amount), 0) AS sales
+          FROM ord JOIN order_items i ON i.order_id = ord.id
+         WHERE ord.live
+         GROUP BY coalesce(i.product_id::text, i.product_name_snapshot), i.product_id
+         ORDER BY quantity DESC, sales DESC
+         LIMIT 8)
+      -- The picture is read for the eight that are shown, not for every line sold.
+      SELECT top.*, p.media
+        FROM top LEFT JOIN products p ON p.id = top.product_id AND p.workspace_id = :workspaceId
+       ORDER BY top.quantity DESC, top.sales DESC`),
     run(`
       WITH ord AS (${ORDERS})
       SELECT f.id, f.name, count(*) AS orders, coalesce(sum(ord.total_amount), 0) AS sales
@@ -286,7 +295,7 @@ async function collectBreakdowns({ ORDERS, EVENTS, run }) {
     topGovernorates: governorates.map((r) => ({ name: r.name, orders: toNumber(r.orders), sales: toNumber(r.sales) })),
     devices: devices.map((r) => ({ device: r.device, visits: toNumber(r.visits) })),
     topProducts: products.map((r) => ({
-      productId: r.product_id, name: r.name, quantity: toNumber(r.quantity), sales: toNumber(r.sales),
+      productId: r.product_id, name: r.name, imageUrl: firstImage(r.media), quantity: toNumber(r.quantity), sales: toNumber(r.sales),
     })),
     topFunnels: funnels.map((r) => ({ funnelId: r.id, name: r.name, orders: toNumber(r.orders), sales: toNumber(r.sales) })),
   };
