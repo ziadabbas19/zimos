@@ -7,6 +7,8 @@ const validate = require('../../core/middleware/validate');
 const { authenticate } = require('../../core/middleware/authenticate');
 const { resolveTenant } = require('../../core/middleware/tenantContext');
 const { videoLinkLimiter } = require('../../core/middleware/rateLimiters');
+const { requirePermission } = require('../../core/middleware/rbac');
+const { PERMISSIONS } = require('../../core/security/permissions');
 const { AppError } = require('../../core/errors/AppError');
 const { parseVideoSource } = require('./videoEmbed');
 
@@ -62,11 +64,13 @@ async function followShareLink(link, { fetchImpl = fetch } = {}) {
   return null;
 }
 
-// Mounted at /api/v1/workspaces/:workspaceId/video-link (any member of the store; nothing of it is read or changed).
+// Mounted at /api/v1/workspaces/:workspaceId/video-link, for whoever edits the store's pages
+// (pagesRoutes): nothing of the store is read or changed, but each call asks another site.
 const router = Router({ mergeParams: true });
 router.use(authenticate, resolveTenant);
 router.get(
   '/',
+  requirePermission(PERMISSIONS.WEBSITE_EDIT),
   videoLinkLimiter,
   validate({ params: Joi.object({ workspaceId: Joi.string().uuid().required() }), query: Joi.object({ url: Joi.string().trim().min(5).max(1000).required() }) }),
   asyncHandler(async (req, res) => {

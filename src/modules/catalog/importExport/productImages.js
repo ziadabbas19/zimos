@@ -14,7 +14,12 @@ const remoteImage = require('../../media/remoteImage');
  * cannot be read keeps its old address.
  */
 
-const remoteUrls = (media) => [...new Set((Array.isArray(media) ? media : []).map((item) => item && item.url).filter(remoteImage.isRemoteImage))];
+// At most this many pictures copied a product (a product test's gallery holds 20): an import
+// of 2000 products is 2000 jobs, and each picture is a download of up to MAX_BYTES and a re-encode.
+const MAX_COPIED = 20;
+
+const remoteUrls = (media) =>
+  [...new Set((Array.isArray(media) ? media : []).map((item) => item && item.url).filter(remoteImage.isRemoteImage))].slice(0, MAX_COPIED);
 
 async function queueCopy(product, userId) {
   if (remoteUrls(product.media).length === 0) return;
@@ -51,4 +56,4 @@ async function copyImages({ workspaceId, productId, userId }) {
   return { copied: copies.size, left: urls.length - copies.size };
 }
 
-module.exports = { queueCopy, copyImages, remoteUrls };
+module.exports = { MAX_COPIED, queueCopy, copyImages, remoteUrls };
