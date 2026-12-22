@@ -256,6 +256,8 @@ v1.use('/workspaces/:workspaceId/carriers', carrierRoutes);
 v1.use('/workspaces/:workspaceId/shipment-batches', require('./modules/shipping/bulkShipRoutes'));
 v1.use('/workspaces/:workspaceId/payments', onlinePaymentRoutes);
 v1.use('/workspaces/:workspaceId/manual-payments', require('./modules/manualPayments/manualPaymentRoutes'));
+// Chargebacks on online payments, as the merchant records them (modules/paymentDisputes, STORE_FEATURES payment_disputes).
+v1.use('/workspaces/:workspaceId/payment-disputes', require('./modules/paymentDisputes/disputeRoutes'));
 v1.use('/workspaces/:workspaceId/analytics', analyticsRoutes);
 v1.use('/workspaces/:workspaceId/audit-logs', auditRoutes);
 v1.use('/workspaces/:workspaceId/invoices', invoiceRoutes);
@@ -278,6 +280,8 @@ v1.use('/workspaces/:workspaceId/shopper-returns', require('./modules/returns/sh
 v1.use('/workspaces/:workspaceId/rfm', require('./modules/rfm').router);
 v1.use('/workspaces/:workspaceId/store-reports', require('./modules/storeReports').router);
 v1.use('/workspaces/:workspaceId/scheduled-reports', require('./modules/scheduledReports').router);
+// The store's own exchange rates, for reading its analytics in another currency (modules/currencies, STORE_FEATURES report_currencies).
+v1.use('/workspaces/:workspaceId/exchange-rates', require('./modules/currencies/exchangeRateRoutes').router);
 v1.use('/workspaces/:workspaceId/shopper-accounts', require('./modules/shopperAccounts').staff);
 v1.use('/workspaces/:workspaceId/wishlists', require('./modules/shopperAccounts/wishlist').staff);
 v1.use('/workspaces/:workspaceId/blog', require('./modules/blog').staff);
@@ -289,6 +293,9 @@ v1.use('/workspaces/:workspaceId/redirects', require('./modules/urlRedirects').s
 v1.use('/workspaces/:workspaceId/holiday-mode', require('./modules/holidayMode').router);
 v1.use('/workspaces/:workspaceId/preorders', require('./modules/preorders').router);
 v1.use('/workspaces/:workspaceId/stock-alerts', require('./modules/stockAlerts').staff);
+// Where the stock is, and transfers between places (STORE_FEATURES stock_locations).
+v1.use('/workspaces/:workspaceId/stock-locations', require('./modules/stockLocations').locationRouter);
+v1.use('/workspaces/:workspaceId/stock-transfers', require('./modules/stockLocations').transferRouter);
 v1.use('/workspaces/:workspaceId/product-questions', require('./modules/productQuestions').staff);
 v1.use('/workspaces/:workspaceId/size-charts', require('./modules/sizeCharts').staff);
 v1.use('/workspaces/:workspaceId/profit', profitRoutes);
