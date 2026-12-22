@@ -296,6 +296,8 @@ v1.use('/workspaces/:workspaceId/stock-alerts', require('./modules/stockAlerts')
 // Where the stock is, and transfers between places (STORE_FEATURES stock_locations).
 v1.use('/workspaces/:workspaceId/stock-locations', require('./modules/stockLocations').locationRouter);
 v1.use('/workspaces/:workspaceId/stock-transfers', require('./modules/stockLocations').transferRouter);
+// The till: sales rung up in the dashboard at a stock location (modules/pos, STORE_FEATURES pos).
+v1.use('/workspaces/:workspaceId/pos', require('./modules/pos').router);
 v1.use('/workspaces/:workspaceId/product-questions', require('./modules/productQuestions').staff);
 v1.use('/workspaces/:workspaceId/size-charts', require('./modules/sizeCharts').staff);
 v1.use('/workspaces/:workspaceId/profit', profitRoutes);
