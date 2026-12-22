@@ -8,7 +8,9 @@ const { governorateCode } = require('../shipping/governorates');
  * the visits of the last ten minutes got, who is buying today and what.
  *
  * Read with every snapshot (realtimeStream.js), so each query is held to the
- * store's own day or to minutes. A place is a country and, inside Egypt, the
+ * store's own day or to minutes, and what was read is kept TTL_MS for every
+ * open live view of the store: a busy store moves the stream's fingerprint
+ * every few seconds, in each tab, and these six scans need not follow it. A place is a country and, inside Egypt, the
  * governorate the visit is known by (traffic/visitorDetails.js); a visit whose
  * address said neither has no place and is counted in none.
  */
@@ -21,7 +23,23 @@ const DAY_START = '(CAST(:today AS timestamp) AT TIME ZONE :tz)';
 const YESTERDAY_START = "((CAST(:today AS timestamp) - interval '1 day') AT TIME ZONE :tz)";
 const VISIT = 'coalesce(e.session_id, e.visitor_id)';
 
-async function liveDetails(select, replacements, funnelId) {
+// Per store, funnel and day: the read in progress or its answer (the way core/utils/storeCountry.js keeps a store's country).
+const TTL_MS = 30 * 1000;
+const cache = new Map();
+
+function liveDetails(select, replacements, funnelId) {
+  const key = `${replacements.workspaceId}|${funnelId || ''}|${replacements.today}`;
+  const hit = cache.get(key);
+  if (hit && hit.until > Date.now()) return hit.read;
+  const read = readDetails(select, replacements, funnelId);
+  if (cache.size > 5000) cache.delete(cache.keys().next().value);
+  cache.set(key, { read, until: Date.now() + TTL_MS });
+  // A read that failed is not kept: the next snapshot asks again.
+  read.catch(() => cache.delete(key));
+  return read;
+}
+
+async function readDetails(select, replacements, funnelId) {
   const eventFunnel = funnelId ? 'AND e.funnel_id = :funnelId' : '';
   const ORDERS_TODAY = `
     SELECT o.id, o.customer_id, o.created_at, o.total_amount, o.ip_country, o.shipping_address_snapshot AS address
@@ -115,4 +133,4 @@ async function liveDetails(select, replacements, funnelId) {
   };
 }
 
-module.exports = { liveDetails, DAY_START };
+module.exports = { liveDetails, DAY_START, TTL_MS, forget: () => cache.clear() };

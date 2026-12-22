@@ -10,7 +10,7 @@ const db = require('../../src/db/models');
 const env = require('../../src/config/env');
 const remoteImage = require('../../src/modules/media/remoteImage');
 const { getStorage } = require('../../src/modules/media/storage');
-const { copyImages } = require('../../src/modules/catalog/importExport/productImages');
+const { MAX_COPIED, copyImages, remoteUrls } = require('../../src/modules/catalog/importExport/productImages');
 const transfer = require('../../src/modules/catalog/importExport/productTransfer');
 
 const OLD = 'https://old-shop.example.com/a.png';
@@ -69,6 +69,12 @@ describe('pictures of an imported product', () => {
     expect(remoteImage.isRemoteImage(`${env.appUrl}/uploads/x/a.png`)).toBe(false);
     expect(remoteImage.isRemoteImage('https://shop.example.com/xs/24/a.jpg')).toBe(false);
     expect(remoteImage.isRemoteImage('/uploads/a.png')).toBe(false);
+  });
+
+  it('are read at most MAX_COPIED a product', () => {
+    const many = Array.from({ length: MAX_COPIED + 15 }, (_, i) => ({ url: `https://old-shop.example.com/${i}.png` }));
+    expect(remoteUrls(many)).toHaveLength(MAX_COPIED);
+    expect(remoteUrls(many)[0]).toBe('https://old-shop.example.com/0.png');
   });
 });
 
