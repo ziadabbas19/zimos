@@ -705,9 +705,9 @@ const REPORTS = {
              JOIN stock_transfers t ON t.id = i.transfer_id AND t.status = 'in_transit'
             WHERE t.workspace_id = :workspaceId GROUP BY 1),
          rest AS (
-           SELECT shelf.id AS variant_id, shelf.units - coalesce((SELECT sum(units) FROM placed WHERE placed.variant_id = shelf.id), 0)
-                  - coalesce(moving.units, 0) AS units
-             FROM shelf LEFT JOIN moving ON moving.variant_id = shelf.id),
+           SELECT shelf.id AS variant_id, shelf.units - coalesce(elsewhere.units, 0) - coalesce(moving.units, 0) AS units
+             FROM shelf LEFT JOIN (SELECT variant_id, sum(units) AS units FROM placed GROUP BY 1) elsewhere ON elsewhere.variant_id = shelf.id
+             LEFT JOIN moving ON moving.variant_id = shelf.id),
          held AS (
            SELECT 'default' AS kind, NULL::uuid AS location_id, variant_id, units FROM rest
            UNION ALL SELECT 'location', location_id, variant_id, units FROM placed

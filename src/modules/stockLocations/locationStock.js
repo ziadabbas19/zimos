@@ -69,6 +69,12 @@ async function defaultOf(variant, transaction) {
   return { units, free: Math.max(0, units - variant.reservedStock), placed };
 }
 
+/** What of each variant may leave the default, by variant id: one read, however many variants. */
+async function freeOfDefault(variants, transaction) {
+  const placed = await placedElsewhere(variants.map((v) => v.id), transaction);
+  return new Map(variants.map((v) => [v.id, Math.max(0, v.stockOnHand - placed.get(v.id) - v.reservedStock)]));
+}
+
 const shortError = (details) =>
   new AppError(
     'DEFAULT_LOCATION_SHORT',
@@ -122,4 +128,4 @@ async function takeAt(location, variant, quantity, transaction) {
   else await row.update({ quantity: held - quantity }, { transaction });
 }
 
-module.exports = { placedElsewhere, inTransit, defaultOf, assertDefaultCovers, shortError, takeAt };
+module.exports = { placedElsewhere, inTransit, defaultOf, freeOfDefault, assertDefaultCovers, shortError, takeAt };
