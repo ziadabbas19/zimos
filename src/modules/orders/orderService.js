@@ -289,6 +289,10 @@ async function createOrder(workspaceId, payload, req, options = {}) {
     // The store's cart rewards apply (modules/cartRewards): the storefront's own
     // checkout only — never a staff order, a funnel or an add-on order.
     cartRewards = false,
+    // The till (modules/pos): the customer it already found or made (a walk-in has no phone),
+    // and what staff allowed to may set by hand: { unitPrices: Map(variantId → minor units), discountAmount }.
+    customer: knownCustomer = null,
+    staffPricing = null,
   } = options;
   const { items, contact, paymentMethod, discountCode, funnelId, websiteId, notes } = payload;
   // Store pickup (shipping/storePickup.js): no address and no shipping fee, whatever was sent.
@@ -322,7 +326,7 @@ async function createOrder(workspaceId, payload, req, options = {}) {
       // A follow-on add-on order (an upsell placed as its own order) counts toward the per-customer limit only.
       await require('../catalog/purchaseLimits').assertWithin(workspaceId, items, contact, transaction, { perOrder: orderSource !== 'upsell' });
     }
-    const customer = await customerService.findOrCreateByPhone(workspaceId, contact, transaction);
+    const customer = knownCustomer || (await customerService.findOrCreateByPhone(workspaceId, contact, transaction));
 
     // An active platform blocklist entry refuses the order outright, in every
     // store and for every caller, before the store's own rules are consulted.
@@ -430,6 +434,9 @@ async function createOrder(workspaceId, payload, req, options = {}) {
         throw bumpFailure(err);
       });
       line.isOrderBump = isOrderBump;
+      // A price staff typed at the till, for a plain variant line (never an offer's).
+      const typedPrice = staffPricing && staffPricing.unitPrices && !line.offerId ? staffPricing.unitPrices.get(line.variantId) : undefined;
+      if (typedPrice !== undefined) Object.assign(line, { unitPriceAmount: typedPrice, lineTotalAmount: typedPrice * line.quantity, onSale: false, compareAtUnitAmount: null });
       // A line of a combo (combos/comboPricing.expandItems): priced by the combo below.
       const combo = require('../combos/comboPricing').comboOf(item);
       if (combo) Object.assign(line, { comboKey: combo.key, comboId: combo.comboId, comboName: combo.name, combo });
@@ -614,6 +621,11 @@ async function createOrder(workspaceId, payload, req, options = {}) {
       if (rewardFreeShipping) for (const line of pricedLines) line.shippingRule = shipsFree(line.shippingRule);
     }
 
+    // A discount staff gave at the till, after every other: at most what is left to pay for the lines.
+    const manualDiscount =
+      staffPricing && staffPricing.discountAmount ? Math.max(0, Math.min(Number(staffPricing.discountAmount), subtotal - discountAmount - rewardDiscount)) : 0;
+    if (manualDiscount > 0) discountsSnapshot = [...discountsSnapshot, { kind: 'manual', amount: manualDiscount }];
+
     // Kept apart from the coupon: the bundle's saving is already in the line totals.
     discountsSnapshot = [...bundleSnapshots, ...discountsSnapshot];
 
@@ -633,7 +645,7 @@ async function createOrder(workspaceId, payload, req, options = {}) {
       region: shippingAddress ? shippingAddress.province : null,
       // Taxed on what the shopper pays: the reward's and the code's or automatic discount come off first.
       lines: await taxableLines(
-        rewardDiscount ? require('../cartRewards/cartRewardCheckout').linesAfterReward(pricedLines, rewardDiscount) : pricedLines,
+        rewardDiscount + manualDiscount ? require('../cartRewards/cartRewardCheckout').linesAfterReward(pricedLines, rewardDiscount + manualDiscount) : pricedLines,
         discountAmount,
         discountRecord,
         transaction
@@ -657,7 +669,7 @@ async function createOrder(workspaceId, payload, req, options = {}) {
       discountsSnapshot = [...discountsSnapshot, require('../cartRewards/cartRewardRules').snapshotEntry(given)];
     }
     // `discountAmount` stays the code's (or automatic discount's) own, for its redemption; the order's holds the reward's too.
-    const orderDiscountAmount = discountAmount + rewardDiscount;
+    const orderDiscountAmount = discountAmount + rewardDiscount + manualDiscount;
     const totalAmount = subtotal - orderDiscountAmount + shippingAmount + taxAmount;
 
     const order = await db.Order.create(

@@ -6,6 +6,7 @@ const { STOCK_SQL } = require('../orderProductReports');
 const { VISIT_DIMENSIONS, visitRows, orderRows, pair } = require('./dimensions');
 const { storeFeatureOn } = require('../../../core/middleware/storeFeatures');
 const { disputeFigures } = require('../../paymentDisputes/disputeFigures');
+const { posFigures } = require('../../pos/posFigures');
 
 /**
  * The Analytics board's cards that the sales report does not already answer
@@ -131,6 +132,8 @@ async function getBoardReport(workspaceId, query = {}) {
     sellThrough: sold,
     // The disputes card, only while STORE_FEATURES names payment_disputes.
     disputes: storeFeatureOn('payment_disputes') ? await disputeFigures(w.now, w.prev) : null,
+    // The till card, only while STORE_FEATURES names pos.
+    pos: storeFeatureOn('pos') ? await posFigures(w.now, w.prev) : null,
   };
 }
 

@@ -123,6 +123,19 @@ const visitsBy = (key, type, column) => ({
      GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT ${LIMIT}`,
 });
 
+// Till sales (modules/pos) split one way: what they came to, how many, the units, the average sale.
+const tillSales = (key, name, join, by) => ({
+  columns: { [key]: 'text', sales: 'money', orders: 'count', units: 'count', averageSale: 'money' },
+  sql: ({ ORDERS }) => `
+    WITH ord AS (${ORDERS})
+    SELECT ${name} AS "${key}", sum(ord.total) AS sales, count(*) AS orders,
+           coalesce(sum((SELECT sum(i.quantity) FROM order_items i WHERE i.order_id = ord.id)), 0) AS units,
+           round(avg(ord.total)) AS "averageSale"
+      FROM ord JOIN orders o ON o.id = ord.id AND o.source = 'pos' ${join}
+     WHERE ord.live
+     GROUP BY ${by}, ${name} ORDER BY 2 DESC, 1 LIMIT ${LIMIT}`,
+});
+
 // What was paid online, and what was paid back of it.
 const PAID = `
       SELECT p.id, p.order_id, p.provider_code, p.amount, coalesce(p.paid_at, p.created_at) AS at
@@ -669,6 +682,10 @@ const REPORTS = {
                           WHERE moved.b IS NULL OR moved.b > buckets.b) later ON TRUE
      ORDER BY buckets.b`,
   },
+  // The till (modules/pos): sales rung up there that still stand, by where and by whom.
+  // A location or member since removed is still a row, without its name.
+  pos_sales_by_location: tillSales('location', 'l.name', 'LEFT JOIN stock_locations l ON l.id = o.pos_location_id', 'o.pos_location_id'),
+  pos_sales_by_staff: tillSales('staff', 'u.full_name', 'LEFT JOIN users u ON u.id = o.pos_user_id', 'o.pos_user_id'),
   // Stock locations (modules/stockLocations). The main location holds what no other
   // location and no transfer in transit holds, so the rows add up to the store's stock.
   stock_by_location: {

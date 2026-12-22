@@ -89,4 +89,37 @@ async function assertDefaultCovers(variant, newStockOnHand, transaction) {
   throw shortError({ variantId: variant.id, needed: variant.stockOnHand - newStockOnHand, placedElsewhere: placed });
 }
 
-module.exports = { placedElsewhere, inTransit, defaultOf, assertDefaultCovers, shortError };
+/**
+ * A sale at `location` (the till, modules/pos) takes `quantity` units of a
+ * locked variant from there, before inventoryService.commit takes them off
+ * the total. The sale's order has already reserved them on the total.
+ *
+ *  - another location: its location_stock row, locked, goes down; fewer
+ *    units than asked is refused. The default then still covers the commit.
+ *  - the default: only its units no other order holds. `reservedStock`
+ *    counts this sale's own reservation, so the others' are reservedStock
+ *    less `quantity`.
+ *
+ * Overselling and pre-orders do not reach a till: it sells what is there.
+ * The caller holds the location FOR SHARE (so it is not archived meanwhile)
+ * and the variant FOR UPDATE: lock order location, variant, location_stock row.
+ */
+async function takeAt(location, variant, quantity, transaction) {
+  const short = (free) =>
+    new AppError('INSUFFICIENT_STOCK_AT_LOCATION', 'The location does not hold these units', 409, [
+      { variantId: variant.id, requested: quantity, free: Math.max(0, free) },
+    ]);
+  if (location.isDefault) {
+    const { units } = await defaultOf(variant, transaction);
+    const free = units - (variant.reservedStock - quantity);
+    if (free < quantity) throw short(free);
+    return;
+  }
+  const row = await db.LocationStock.findOne({ where: { locationId: location.id, variantId: variant.id }, transaction, lock: transaction.LOCK.UPDATE });
+  const held = row ? row.quantity : 0;
+  if (held < quantity) throw short(held);
+  if (held === quantity) await row.destroy({ transaction });
+  else await row.update({ quantity: held - quantity }, { transaction });
+}
+
+module.exports = { placedElsewhere, inTransit, defaultOf, assertDefaultCovers, shortError, takeAt };

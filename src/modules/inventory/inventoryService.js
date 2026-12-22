@@ -181,4 +181,17 @@ async function adjustStock({ workspaceId, variantId, delta, reason, actorUserId,
   return externalTransaction ? run(externalTransaction) : db.sequelize.transaction(run);
 }
 
-module.exports = { reserve, release, commit, restock, returnRestock, adjustStock, lockVariant };
+/**
+ * commit, for a sale made at one stock location (the till, modules/pos): the
+ * units come out of that location (stockLocations/locationStock.takeAt) and
+ * off the total in the caller's transaction, with the location held FOR SHARE
+ * by the caller first (lock order: location, variant, location_stock row).
+ */
+async function commitAtLocation({ workspaceId, location, variantId, quantity, referenceType, referenceId, actorUserId }, transaction) {
+  if (!transaction) throw new Error('commitAtLocation runs in the caller\'s transaction');
+  const variant = await lockVariant(variantId, workspaceId, transaction);
+  await require('../stockLocations/locationStock').takeAt(location, variant, quantity, transaction);
+  return commit({ workspaceId, variantId, quantity, referenceType, referenceId, actorUserId }, transaction);
+}
+
+module.exports = { reserve, release, commit, commitAtLocation, restock, returnRestock, adjustStock, lockVariant };
