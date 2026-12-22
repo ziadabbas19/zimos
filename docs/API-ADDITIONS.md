@@ -423,6 +423,49 @@ device (`push/pushDigest.js`). Off: nothing of it, and the bell is as before.
   ten minutes, each at the furthest step it reached), `customers` (`{ new,
   returning }` who ordered today) and `products` (today's five best sellers).
 
+### Payment disputes — `/payment-disputes` (STORE_FEATURES `payment_disputes`, migration 762)
+- Chargebacks on online payments, as the merchant records them from the gateway's
+  dashboard: none of Paymob, Kashier or Fawaterak sends a dispute in its webhooks,
+  so nothing records one by itself. 404 `FEATURE_UNAVAILABLE` while the feature is off.
+- Table `payment_disputes`: order, payment (null when the order has no online payment),
+  `providerCode`, `amount` (minor units, the order's currency), `reason`
+  (`fraudulent|not_received|not_as_described|duplicate|other`), `status`
+  (`needs_response|under_review|won|lost|accepted`), `openedAt`, `respondBy` (a date),
+  `closedAt` (set while won, lost or accepted), `note`, `recordedBy`, `statusHistory`
+  (`[{ status, at, userId }]`).
+- `GET /?status&from&to&orderId&before&limit` (orders.view) — `{ disputes, nextBefore }`, newest
+  opened first, ≤ 100 a page; `status=open` is needs_response and under_review together,
+  `from`/`to` bound the day it was opened. `GET /:id` — `{ dispute }`.
+- `POST /` (refunds.manage) — `{ orderId, amount, reason, paymentId?, providerCode?, openedAt?,
+  respondBy?, note? }`. Without `paymentId` the order's last gateway payment that took money
+  is used; `providerCode` is read only when the order has none (422 otherwise). The amount
+  is at most what that payment (or the order) paid. 409 `DISPUTE_ALREADY_OPEN` while the
+  order has an open one. Starts at `needs_response`.
+- `PATCH /:id` (refunds.manage) — `{ status?, note?, respondBy? }`. Won, lost or accepted sets
+  `closedAt`; back to an open status clears it.
+- The order's timeline gets `order.dispute_opened`, `order.dispute_won|lost|accepted` and
+  `order.dispute_reopened` (audit, entity Order); any other change is `payment_dispute.update`.
+- Analytics: `GET /analytics/reports/list/disputes_over_time` (opened, disputed amount, won, lost
+  and the amount lost, each on its own day) and `/list/disputes_by_reason`
+  (financial_reports.view). `GET /analytics/reports/board` answers `disputes: { open, openAmount,
+  opened, disputedAmount, paidOnline, disputeRate, previous }` while the feature is on, else
+  null; the board card id is `payment_disputes`.
+
+### The store's exchange rates — `/exchange-rates` (STORE_FEATURES `report_currencies`, migration 761)
+- Table `store_exchange_rates`: one rate a currency, how many units of the store's
+  currency one unit of it is worth, written by the merchant (nothing is fetched), with
+  who wrote it and when. The currency the store had then is kept on the row: after
+  the store changes its currency the row is not listed, so no report divides by it.
+  No order holds a rate; the reports still answer in the store's currency.
+- 404 `FEATURE_UNAVAILABLE` unless `STORE_FEATURES` names `report_currencies`.
+- `GET /` — `{ base, rates: [{ currency, rate, setAt, setBy: { id, name } | null }] }`, by code.
+  analytics.view or workspace.manage.
+- `PUT /:currency` — `{ rate }` (0.000001–1000000, six decimals); 201 new, 200 written over.
+  workspace.manage, audited `exchange_rate.set` with before and after. 422 for the
+  store's own currency, a code ISO 4217 does not know, or one not counted in
+  hundredths (JPY, KWD: every report counts in hundredths); at most 50 a store.
+- `DELETE /:currency` — 204, 404 when there is none. workspace.manage, audited
+  `exchange_rate.remove`. A report read in it goes back to the store's currency.
 ### Email campaigns — `/email-campaigns` (EMAIL_CAMPAIGNS_ENABLED, off by default)
 - **Migration 748:** `email_campaigns`, `email_campaign_recipients` (UNIQUE
   `(campaign_id, email)`), `plans.max_campaign_emails_per_month` (null = unlimited;
@@ -601,6 +644,66 @@ coupon control off its default (403), and `/discounts/:id/report` refuses.
 Nothing stored is deleted. `GET /plan-features` adds `growthEnforced`. Add the
 keys to the plans before turning the switch on: a key no plan lists is locked
 for every store.
+
+### Stock locations and transfers — `/stock-locations`, `/stock-transfers` (STORE_FEATURES `stock_locations`, migration 763)
+Where the store's units are: a shop, a warehouse, a stall. 404 `FEATURE_UNAVAILABLE`
+while off. Reads need inventory.view, changes inventory.manage; every change is audited.
+- **The rule:** a variant's `stockOnHand` stays the store's total, and orders, checkout,
+  reservations and returns work on it as before. Locations split it. Every store has one
+  default location (made on first use, named "الرئيسي" or "Main" by the store's
+  language) that holds what is not placed elsewhere: `default = stockOnHand − units at
+  the other locations − units in transit`. Online orders draw from it. Units may leave
+  the default only out of its free part (`default − reservedStock`), so no location takes
+  a unit an order holds. A stock decrease (`inventoryService.adjustStock`, `commit`, the
+  variant table's stock column) that would leave the default below zero is refused:
+  409 `DEFAULT_LOCATION_SHORT` (details `{ variantId, needed, placedElsewhere }`).
+- **Tables:** `stock_locations` (name, address, is_default, archived_at; one default a
+  store), `location_stock` (location, variant, quantity ≥ 0; the default has no rows,
+  it is the remainder), `stock_transfers` (from, to, status `draft → in_transit →
+  received` or `cancelled`, `number` per store, note, created/sent/received/cancelled by
+  and at) and `stock_transfer_items` (variant, `quantity_sent`, `quantity_received`,
+  the product's name, SKU and options as they were).
+- `GET /stock-locations?archived=true` → `{ locations: [{ id, name, address, isDefault,
+  archivedAt, units, createdAt }], inTransit }`, the default first.
+- `POST /stock-locations` `{ name, address? }` → 201 `{ location }`; `PATCH /:locationId`
+  `{ name?, address? }` renames. 409 `LOCATION_NAME_TAKEN` for a name another open
+  location has (case ignored).
+- `POST /:locationId/archive` → `{ location }`. Only an empty location: 409
+  `LOCATION_NOT_EMPTY` (details `{ units, openTransfers }`), `LOCATION_IS_DEFAULT`.
+- `GET /:locationId/stock?q&limit&offset` → `{ location, items: [{ variantId, productId,
+  productName, sku, optionValues, imageUrl, quantity, free }], total }`: what is there
+  (`free` is what may leave now: the default's less what orders hold).
+- `PUT /:locationId/stock/:variantId` `{ quantity }` → `{ variantId, locationId, quantity,
+  defaultQuantity }`: sets the units there, moving the difference from or to the
+  default. 409 `LOCATION_IS_DEFAULT` (the default is the remainder: change the total),
+  `LOCATION_ARCHIVED`, `DEFAULT_LOCATION_SHORT` (details `{ variantId, needed, free }`).
+- `GET /stock-locations/products/:productId` → `{ locations: [{ id, name, isDefault }],
+  variants: [{ variantId, sku, optionValues, stockOnHand, reservedStock, inTransit,
+  quantities: { [locationId]: units } }] }`, the default's remainder included.
+- `GET /stock-transfers?status&limit&before` → `{ transfers, nextBefore }`. A transfer is
+  `{ id, number, status, from: { id, name, isDefault }, to, note, lines, units: { sent,
+  received, lost }, createdAt, sentAt, receivedAt, cancelledAt, createdBy, sentBy,
+  receivedBy }` (people as `{ id, name }`).
+- `POST /stock-transfers` `{ fromLocationId, toLocationId, note?, items: [{ variantId,
+  quantity }] }` (1–500 lines, one per variant) → 201 `{ transfer }`, a draft.
+  `GET /:transferId` adds `items: [{ id, variantId, productId, productName, sku,
+  optionValues, quantity, quantityReceived, lost, freeAtSource }]` (`freeAtSource` on a
+  draft only). `PATCH /:transferId` changes a draft (same fields, `items` replaces them).
+- `POST /:transferId/send` takes the units out of the source (nothing is reserved):
+  409 `INSUFFICIENT_STOCK_AT_LOCATION` (details `[{ variantId, requested, free }]`),
+  `TRANSFER_NOT_DRAFT`, `LOCATION_ARCHIVED`. Row locks (transfer, then variants in id
+  order) keep two sends from overdrawing a location.
+- `POST /:transferId/receive` `{ items?: [{ itemId, quantityReceived }] }` puts what
+  arrived into the destination; a line left out arrived in full. Sent but not received
+  is `lost` on the line and on the transfer, and is taken off the store total
+  (`adjustment` movement, `reference_type` `stock_transfer`): otherwise the default
+  would gain units nobody has and the store would sell them. Sending and receiving
+  never change the total. 409 `TRANSFER_NOT_IN_TRANSIT`.
+- `POST /:transferId/cancel` → a draft only (409 `TRANSFER_NOT_DRAFT`).
+- **Analytics list reports** (`/analytics/reports/list/:name`): `stock_by_location`
+  (`now`, financial_reports.view: `location`, `kind` default | location | in_transit,
+  units, value at the variants' cost, units without a cost) and `transfers_over_time`
+  (transfers sent, units sent, received and lost, by when they were sent and received).
 
 ## Changes to existing files
 
