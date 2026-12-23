@@ -321,6 +321,8 @@ async function updatePage(workspaceId, websiteId, pageId, data, req) {
       validatePageTree(data.draftData, { label: `page "${page.path}"` });
       await galleryPlan.assertGalleriesKept(workspaceId, before.draftData, data.draftData, { transaction: t });
       patch.draftData = data.draftData;
+      // A copied "HTML code" section gets its own copy of the code (customCode/htmlBlocks.js).
+      await require('../customCode/htmlBlocks').keepCopies(workspaceId, data.draftData, { transaction: t });
     }
 
     let redirect = null;
@@ -492,11 +494,16 @@ async function publishWebsite(workspaceId, websiteId, userId, note, req) {
         path: p.path,
         title: p.title,
         pageType: p.pageType,
-        // Linked sections are frozen with the saved section's current content.
-        data: await require('../savedSections/savedSectionsService').resolveLinkedSections(workspaceId, p.draftData, {
-          transaction: t,
-          stampCountdowns: true,
-        }),
+        // Linked sections are frozen with the saved section's current content, and
+        // each "HTML code" section with the code it goes live with (customCode/htmlBlocks.js).
+        data: await require('../customCode/htmlBlocks').stampForPublish(
+          workspaceId,
+          await require('../savedSections/savedSectionsService').resolveLinkedSections(workspaceId, p.draftData, {
+            transaction: t,
+            stampCountdowns: true,
+          }),
+          { transaction: t }
+        ),
         seo: p.seo,
       });
     }
@@ -520,6 +527,7 @@ async function publishWebsite(workspaceId, websiteId, userId, note, req) {
     );
 
     await website.update({ status: 'published', publishedRevisionId: revision.id }, { transaction: t });
+    await require('../customCode/htmlBlocks').dropUnused(workspaceId, { transaction: t });
 
     await recordAudit({
       workspaceId,

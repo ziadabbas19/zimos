@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('crypto');
 const { Router } = require('express');
 const Joi = require('joi');
 const asyncHandler = require('express-async-handler');
@@ -8,12 +9,12 @@ const validate = require('../../core/middleware/validate');
 const { authenticate } = require('../../core/middleware/authenticate');
 const { resolveTenant } = require('../../core/middleware/tenantContext');
 const { resolvePublicWorkspace } = require('../../core/middleware/publicWorkspace');
-const { requirePermission } = require('../../core/middleware/rbac');
+const { requireAnyPermission } = require('../../core/middleware/rbac');
 const { PERMISSIONS } = require('../../core/security/permissions');
+const { isStorePreviewRequest } = require('../../core/security/storePreview');
 const { NotFoundError, ValidationError } = require('../../core/errors/AppError');
-const { recordAudit } = require('../audit/auditService');
 const { cached } = require('../storefront/storefrontCache');
-const { requireStoreFeature } = require('../../core/middleware/storeFeatures');
+const { requireStoreFeature, storeFeatureOn } = require('../../core/middleware/storeFeatures');
 
 /*
  * HTML blocks (SPEC §8.2 "HTML code", §8.4). The merchant's own HTML and CSS,
@@ -21,11 +22,21 @@ const { requireStoreFeature } = require('../../core/middleware/storeFeatures');
  *
  * - The page tree never holds markup (pages/pageTree.js): the element only
  *   names its block (props.blockId), and the code is kept here, one row a
- *   block a store. A copied element names the same block.
- * - Writing it takes website.publish, like publishing: what is saved is live
- *   the moment it is saved, on every page that names the block. Every save is
- *   in the activity log (website.html_block_update), which also drops the
- *   store's cached pages (storefront/storefrontCache.js).
+ *   block a store.
+ * - The code waits for Publish, like the page around it (migration 770).
+ *   html_blocks holds it as it is being edited; the editor saves it there by
+ *   itself, as it saves the page, and its preview draws it. Publishing a
+ *   website or a funnel (stampForPublish) keeps the code of each block it
+ *   names as a version of its own (html_block_versions, never edited after)
+ *   and writes that version on the element in the revision's snapshot, so a
+ *   shopper sees what was published and going back to an older revision
+ *   brings back its code too.
+ * - A copied element names a block of its own (props.blockId), and the one
+ *   it was copied from (props.copyOf): saving the page it is on gives it a
+ *   copy of that code (keepCopies), so editing one never changes the other.
+ * - A block that no page, funnel or saved section names any more is removed
+ *   at the next publish (dropUnused), a day after its last edit. Its
+ *   published versions stay, for the revisions that name them.
  * - The storefront draws the code in a sandboxed frame of its own (no
  *   same-origin): it cannot reach the store's page, its cookies or the
  *   dashboard that previews it.
@@ -35,26 +46,141 @@ const { requireStoreFeature } = require('../../core/middleware/storeFeatures');
 const MAX_HTML = 100000;
 const MAX_CSS = 50000;
 const MAX_PER_STORE = 200;
-const BLOCK_ID = Joi.string().pattern(/^[a-z0-9]{8,24}$/).required();
+const BLOCK_ID_RE = /^[a-z0-9]{8,24}$/;
+const VERSION_RE = /^[0-9a-f]{16}$/;
+const BLOCK_ID = Joi.string().pattern(BLOCK_ID_RE).required();
 
-const view = (b) => ({ blockId: b.blockId, html: b.html, css: b.css, updatedAt: b.updatedAt || null });
-const empty = (blockId) => ({ blockId, html: '', css: '', updatedAt: null });
+const hasCode = (b) => Boolean(b && ((b.html || '').trim() || (b.css || '').trim()));
+const versionOf = (html, css) => crypto.createHash('sha256').update(`${html}\0${css}`, 'utf8').digest('hex').slice(0, 16);
 
-// Mounted at /api/v1/workspaces/:workspaceId/html-blocks.
+/** Every `html_block` element in a page tree, a funnel's steps or anything else that holds them. */
+function eachBlock(value, visit) {
+  if (Array.isArray(value)) {
+    value.forEach((v) => eachBlock(v, visit));
+  } else if (value && typeof value === 'object') {
+    if (value.type === 'html_block' && value.props && typeof value.props === 'object') visit(value.props);
+    Object.values(value).forEach((v) => eachBlock(v, visit));
+  }
+}
+
+/** The block's code as it is being edited; a copy not saved yet reads the block it was copied from. */
+async function draftOf(workspaceId, blockId, copyOf, transaction) {
+  const own = await db.HtmlBlock.findOne({ where: { workspaceId, blockId }, transaction });
+  if (own || !copyOf || !BLOCK_ID_RE.test(copyOf) || copyOf === blockId) return { row: own, copied: false };
+  const source = await db.HtmlBlock.findOne({ where: { workspaceId, blockId: copyOf }, transaction });
+  return { row: source, copied: Boolean(source) };
+}
+
+/**
+ * Gives each copied element its own copy of the code it was copied from, when
+ * the page or funnel holding it is saved. A block that already has code, or a
+ * store at its limit, is left as it is.
+ */
+async function keepCopies(workspaceId, tree, { transaction } = {}) {
+  if (!storeFeatureOn('html_blocks')) return;
+  const copies = [];
+  eachBlock(tree, (props) => {
+    const { blockId, copyOf } = props;
+    if (typeof blockId === 'string' && BLOCK_ID_RE.test(blockId) && typeof copyOf === 'string' && BLOCK_ID_RE.test(copyOf) && blockId !== copyOf) {
+      copies.push({ blockId, copyOf });
+    }
+  });
+  for (const { blockId, copyOf } of copies) {
+    if (await db.HtmlBlock.findOne({ where: { workspaceId, blockId }, attributes: ['id'], transaction })) continue;
+    const source = await db.HtmlBlock.findOne({ where: { workspaceId, blockId: copyOf }, transaction });
+    if (!source || (await db.HtmlBlock.count({ where: { workspaceId }, transaction })) >= MAX_PER_STORE) continue;
+    await db.HtmlBlock.create({ workspaceId, blockId, html: source.html, css: source.css, updatedBy: source.updatedBy }, { transaction });
+  }
+}
+
+/**
+ * What a publish sends live: a copy of `tree` in which every html_block names
+ * the version of the code it goes live with (props.version), kept in
+ * html_block_versions. A block with no code names none and shows nothing.
+ * The draft itself is never changed, so the editor sees nothing new to publish.
+ */
+async function stampForPublish(workspaceId, tree, { transaction } = {}) {
+  // Off, nothing is drawn and the tables may not be there yet.
+  if (!storeFeatureOn('html_blocks')) return tree;
+  let found = false;
+  eachBlock(tree, () => {
+    found = true;
+  });
+  if (!found) return tree;
+  const out = JSON.parse(JSON.stringify(tree));
+  await keepCopies(workspaceId, out, { transaction });
+  const blocks = [];
+  eachBlock(out, (props) => blocks.push(props));
+  for (const props of blocks) {
+    delete props.version;
+    if (typeof props.blockId !== 'string' || !BLOCK_ID_RE.test(props.blockId)) continue;
+    const row = await db.HtmlBlock.findOne({ where: { workspaceId, blockId: props.blockId }, transaction });
+    if (!hasCode(row)) continue;
+    const version = versionOf(row.html, row.css);
+    await db.HtmlBlockVersion.findOrCreate({
+      where: { workspaceId, blockId: row.blockId, version },
+      defaults: { html: row.html, css: row.css },
+      transaction,
+    });
+    if (row.publishedVersion !== version) await row.update({ publishedVersion: version }, { transaction });
+    props.version = version;
+  }
+  return out;
+}
+
+/**
+ * Removes the code of blocks nothing names any more: no page (draft or live),
+ * funnel step, funnel map draft or saved section. Only a day after their last
+ * edit, so a block typed into a page that is still being saved is kept.
+ */
+async function dropUnused(workspaceId, { transaction } = {}) {
+  if (!storeFeatureOn('html_blocks')) return;
+  const names = (sql) => `position(b.block_id IN ${sql}) > 0`;
+  await db.sequelize.query(
+    `DELETE FROM html_blocks b
+      WHERE b.workspace_id = :workspaceId
+        AND b.updated_at < NOW() - INTERVAL '1 day'
+        AND NOT EXISTS (SELECT 1 FROM website_pages p WHERE p.workspace_id = b.workspace_id
+                         AND (${names("coalesce(p.draft_data::text, '')")} OR ${names("coalesce(p.published_data::text, '')")}))
+        AND NOT EXISTS (SELECT 1 FROM funnel_steps s WHERE s.workspace_id = b.workspace_id AND ${names("coalesce(s.builder_data::text, '')")})
+        AND NOT EXISTS (SELECT 1 FROM funnels f WHERE f.workspace_id = b.workspace_id AND ${names("coalesce(f.draft_data::text, '')")})
+        AND NOT EXISTS (SELECT 1 FROM saved_sections v WHERE v.workspace_id = b.workspace_id AND ${names("coalesce(v.tree::text, '')")})`,
+    { replacements: { workspaceId }, transaction }
+  );
+}
+
+const view = (blockId, row, copied) => ({
+  blockId,
+  html: row ? row.html : '',
+  css: row ? row.css : '',
+  updatedAt: row && !copied ? row.updatedAt || null : null,
+  // Whether what is being edited is what shoppers see.
+  live: Boolean(row && !copied && row.publishedVersion && row.publishedVersion === versionOf(row.html, row.css)),
+});
+
+// Mounted at /api/v1/workspaces/:workspaceId/html-blocks. Website and funnel editors alike.
 const staff = Router({ mergeParams: true });
 staff.use(requireStoreFeature('html_blocks'));
 staff.use(authenticate, resolveTenant);
+const EDIT = requireAnyPermission(PERMISSIONS.WEBSITE_EDIT, PERMISSIONS.FUNNELS_MANAGE);
 const params = Joi.object({ workspaceId: Joi.string().uuid().required(), blockId: BLOCK_ID });
 
-// A block nobody has written yet reads as empty, so a new element opens with empty boxes.
-staff.get('/:blockId', requirePermission(PERMISSIONS.WEBSITE_EDIT), validate({ params }), asyncHandler(async (req, res) => {
-  const b = await db.HtmlBlock.findOne({ where: { workspaceId: req.tenant.workspaceId, blockId: req.params.blockId } });
-  res.json({ block: b ? view(b) : empty(req.params.blockId) });
-}));
+// A block nobody has written yet reads as empty; a copy not saved yet, as the block it was copied from (?from=).
+staff.get(
+  '/:blockId',
+  EDIT,
+  validate({ params, query: Joi.object({ from: Joi.string().pattern(BLOCK_ID_RE).optional() }) }),
+  asyncHandler(async (req, res) => {
+    const { row, copied } = await draftOf(req.tenant.workspaceId, req.params.blockId, req.query.from);
+    res.json({ block: view(req.params.blockId, row, copied) });
+  })
+);
 
+// The editor's save, by itself as the merchant types: a draft, never seen by a shopper until Publish.
+// Not in the activity log (it fires every few seconds), as a funnel's draft is not (funnels/funnelExtras.js).
 staff.put(
   '/:blockId',
-  requirePermission(PERMISSIONS.WEBSITE_PUBLISH),
+  EDIT,
   validate({ params, body: Joi.object({ html: Joi.string().allow('').max(MAX_HTML).required(), css: Joi.string().allow('').max(MAX_CSS).default('') }) }),
   asyncHandler(async (req, res) => {
     const workspaceId = req.tenant.workspaceId;
@@ -64,30 +190,51 @@ staff.put(
     if (!existing && (await db.HtmlBlock.count({ where: { workspaceId } })) >= MAX_PER_STORE) {
       throw new ValidationError([{ field: 'blockId', message: `A store may keep ${MAX_PER_STORE} HTML blocks` }]);
     }
-    const before = existing ? { html: existing.html.length, css: existing.css.length } : null;
     const b = existing
       ? await existing.update({ html, css, updatedBy: req.user.id })
       : await db.HtmlBlock.create({ workspaceId, blockId, html, css, updatedBy: req.user.id });
-    // Only the sizes go in the log: the code itself stays in its own table.
-    await recordAudit({ workspaceId, actorUserId: req.user.id, action: 'website.html_block_update', entityType: 'HtmlBlock', entityId: b.id, before, after: { blockId, html: html.length, css: css.length }, req });
-    res.json({ block: view(b) });
+    res.json({ block: view(blockId, b, false) });
   })
 );
 
 // Mounted at /api/v1/store/:workspaceId/html-blocks — the storefront's html_block element reads here.
+//   ?v=<version>  the code a published page went live with (props.version).
+//   ?draft=1      the code being edited, for the editor's preview only (X-Store-Preview).
+//   neither       the block's last published version, for a page that names none.
 const store = Router({ mergeParams: true });
 store.use(requireStoreFeature('html_blocks'));
-store.get('/:blockId', resolvePublicWorkspace, validate({ params: Joi.object({ workspaceId: Joi.string().required(), blockId: BLOCK_ID }) }), asyncHandler(async (req, res) => {
-  const workspaceId = req.publicWorkspace.id;
-  const { blockId } = req.params;
-  // Every view of the page asks: one read a store a minute, dropped by a save.
-  const block = await cached(workspaceId, `html-block:${blockId}`, async () => {
-    const b = await db.HtmlBlock.findOne({ where: { workspaceId, blockId }, attributes: ['blockId', 'html', 'css'] });
-    return b && (b.html.trim() || b.css.trim()) ? { blockId: b.blockId, html: b.html, css: b.css } : null;
-  });
-  if (!block) throw new NotFoundError('HTML block');
-  res.set('Cache-Control', 'public, max-age=30');
-  res.json({ block });
-}));
+store.get(
+  '/:blockId',
+  resolvePublicWorkspace,
+  validate({
+    params: Joi.object({ workspaceId: Joi.string().required(), blockId: BLOCK_ID }),
+    query: Joi.object({ v: Joi.string().pattern(VERSION_RE).optional(), draft: Joi.string().valid('1').optional(), from: Joi.string().pattern(BLOCK_ID_RE).optional() }),
+  }),
+  asyncHandler(async (req, res) => {
+    const workspaceId = req.publicWorkspace.id;
+    const { blockId } = req.params;
+    if (req.query.draft) {
+      if (!isStorePreviewRequest(req, workspaceId)) throw new NotFoundError('HTML block');
+      const { row } = await draftOf(workspaceId, blockId, req.query.from);
+      if (!hasCode(row)) throw new NotFoundError('HTML block');
+      res.set('Cache-Control', 'private, no-store');
+      return res.json({ block: { blockId, html: row.html, css: row.css } });
+    }
+    // Every view of the page asks: one read a store a minute. A version never changes once kept.
+    const block = await cached(workspaceId, `html-block:${blockId}:${req.query.v || 'live'}`, async () => {
+      let version = req.query.v;
+      if (!version) {
+        const b = await db.HtmlBlock.findOne({ where: { workspaceId, blockId }, attributes: ['publishedVersion'] });
+        version = b && b.publishedVersion;
+      }
+      if (!version) return null;
+      const v = await db.HtmlBlockVersion.findOne({ where: { workspaceId, blockId, version }, attributes: ['html', 'css'] });
+      return hasCode(v) ? { blockId, html: v.html, css: v.css } : null;
+    });
+    if (!block) throw new NotFoundError('HTML block');
+    res.set('Cache-Control', 'public, max-age=30');
+    res.json({ block });
+  })
+);
 
-module.exports = { staff, store, MAX_HTML, MAX_CSS, MAX_PER_STORE };
+module.exports = { staff, store, stampForPublish, keepCopies, dropUnused, eachBlock, versionOf, MAX_HTML, MAX_CSS, MAX_PER_STORE };

@@ -94,6 +94,7 @@ const TABLES = {
   invoices: wipe(STORE),
   location_stock: wipe("how many pieces each of a store's stock locations holds (migration 763)"),
   html_blocks: wipe("the HTML and CSS stores wrote for their pages (migration 767)"),
+  html_block_versions: wipe("that code as each publish sent it live (migration 770)"),
   login_challenges: wipe("sign-ins waiting for their second step, the creator's included"),
   loyalty_transactions: wipe(STORE),
   mcp_auth_codes: wipe("an AI assistant's one-time code between Allow and its key (migration 768)"),

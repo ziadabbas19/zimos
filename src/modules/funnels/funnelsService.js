@@ -371,6 +371,8 @@ async function updateStep(workspaceId, funnelId, stepId, data, req) {
   if (data.builderData !== undefined) {
     validateStepData(data.builderData, { label: `step "${step.key}"` });
     patch.builderData = data.builderData;
+    // A copied "HTML code" section gets its own copy of the code (customCode/htmlBlocks.js).
+    await require('../customCode/htmlBlocks').keepCopies(workspaceId, data.builderData);
   }
   if (data.offerId !== undefined) {
     if (data.offerId) await assertOfferUsable(workspaceId, data.offerId);
@@ -574,6 +576,8 @@ async function publishFunnel(workspaceId, funnelId, userId, note, req) {
         stampCountdowns: true,
         funnelId,
       });
+      // Each "HTML code" section goes live with its code as it is now (customCode/htmlBlocks.js).
+      step.builderData = await require('../customCode/htmlBlocks').stampForPublish(workspaceId, step.builderData, { transaction: t });
     }
     const edges = toSnapshotEdges(edgeRows);
 
@@ -639,6 +643,7 @@ async function publishFunnel(workspaceId, funnelId, userId, note, req) {
     );
 
     await funnel.update({ status: 'published', publishedRevisionId: revision.id }, { transaction: t });
+    await require('../customCode/htmlBlocks').dropUnused(workspaceId, { transaction: t });
 
     await recordAudit({
       workspaceId,
