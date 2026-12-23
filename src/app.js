@@ -290,6 +290,8 @@ v1.use('/workspaces/:workspaceId/gift-options', require('./modules/giftOptions')
 v1.use('/workspaces/:workspaceId/purchase-limits', require('./modules/catalog/purchaseLimits').router);
 v1.use('/workspaces/:workspaceId/product-specs', require('./modules/productSpecs').staff);
 v1.use('/workspaces/:workspaceId/redirects', require('./modules/urlRedirects').staff);
+// The merchant's own HTML and CSS behind an html_block element (STORE_FEATURES html_blocks).
+v1.use('/workspaces/:workspaceId/html-blocks', require('./modules/customCode/htmlBlocks').staff);
 v1.use('/workspaces/:workspaceId/holiday-mode', require('./modules/holidayMode').router);
 v1.use('/workspaces/:workspaceId/preorders', require('./modules/preorders').router);
 v1.use('/workspaces/:workspaceId/stock-alerts', require('./modules/stockAlerts').staff);
@@ -363,6 +365,7 @@ v1.use('/store/:workspaceId/size-chart', require('./modules/sizeCharts').store);
 v1.use('/store/:workspaceId/products/:productId/questions', require('./modules/productQuestions').store);
 v1.use('/store/:workspaceId/stock-alerts', require('./modules/stockAlerts').store);
 v1.use('/store/:workspaceId/redirects', require('./modules/urlRedirects').store);
+v1.use('/store/:workspaceId/html-blocks', require('./modules/customCode/htmlBlocks').store);
 v1.use('/store/:workspaceId/specs', require('./modules/productSpecs').store);
 v1.use('/store/:workspaceId/gift-cards', require('./modules/giftCards').store);
 v1.use('/store/:workspaceId/blog', require('./modules/blog').store);
