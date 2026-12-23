@@ -32,6 +32,7 @@ const TABLES = {
   feature_flags: keep('the platform flags; target_workspace_ids keeps ids of stores that are gone'),
   platform_roles: keep('the console role definitions (creator, admin, agent); no row points at a user, users.platform_role points here'),
   platform_settings: keep("the platform's public details edited in the console (migration 706); updated_by may name an account that goes, it has no foreign key"),
+  customer_history: keep('orders from before Zimos, imported on purpose for the delivery odds; phone fingerprints only, no row points at a store (migration 769)'),
   users: { action: 'keep-creator', why: 'the creator account only; every other account goes' },
 
   // ---- wallet ledger: TRUNCATE ------------------------------------------
