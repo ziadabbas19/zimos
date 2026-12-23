@@ -10,7 +10,7 @@ const env = require('./config/env');
 const requestId = require('./core/middleware/requestId');
 const { resolveClientIp, clientIp } = require('./core/middleware/clientIp');
 const { corsPolicy } = require('./core/middleware/cors');
-const { generalLimiter, storefrontLimiter, carrierWebhookLimiter, paymentWebhookLimiter, deliveryWebhookLimiter } = require('./core/middleware/rateLimiters');
+const { generalLimiter, storefrontLimiter, carrierWebhookLimiter, paymentWebhookLimiter, deliveryWebhookLimiter, mcpLimiter } = require('./core/middleware/rateLimiters');
 const { errorHandler, notFoundHandler } = require('./core/middleware/errorHandler');
 const { whenAiEnabled } = require('./modules/ai/aiGate');
 const { hostResolver } = require('./core/middleware/hostResolver');
@@ -145,6 +145,8 @@ app.use(`/api/${env.apiVersion}/webhooks/carriers`, carrierWebhookLimiter);
 app.use(`/api/${env.apiVersion}/webhooks/payments`, paymentWebhookLimiter);
 // Email and SMS delivery status webhooks: per provider, not per IP (rateLimiters.js).
 app.use([`/api/${env.apiVersion}/webhooks/email`, `/api/${env.apiVersion}/webhooks/sms`], deliveryWebhookLimiter);
+// AI assistants: per key, not per IP (rateLimiters.js).
+app.use(`/api/${env.apiVersion}/mcp`, mcpLimiter);
 app.use(generalLimiter);
 
 // --- Health / readiness -----------------------------------------------
@@ -305,6 +307,8 @@ v1.use('/workspaces/:workspaceId/size-charts', require('./modules/sizeCharts').s
 v1.use('/workspaces/:workspaceId/profit', profitRoutes);
 v1.use('/workspaces/:workspaceId/server-pixels', serverPixelsRoutes.staff);
 v1.use('/workspaces/:workspaceId/api-keys', apiKeyRoutes);
+// Connecting an AI assistant to the store (modules/mcp, MCP_ENABLED).
+v1.use('/workspaces/:workspaceId/mcp', require('./modules/mcp/mcpRoutes').staff);
 v1.use('/workspaces/:workspaceId/webhooks', webhookRoutes);
 v1.use('/workspaces/:workspaceId/notifications', merchantNotificationRoutes);
 // The store as an app for shoppers: its home-screen name, icon and colour (website.publish).
@@ -348,6 +352,10 @@ v1.use('/admin', platformAdminRoutes);
 v1.use('/public', publicApiRoutes);
 // The same API under the path the spec and other platforms' docs use.
 app.use('/api/public/v1', publicApiRoutes);
+// AI assistants (Claude, ChatGPT…) over the Model Context Protocol, with a key
+// of their own; and where they find how to ask for one. Docs: docs/mcp.md.
+v1.use('/mcp', require('./modules/mcp/mcpRoutes').server);
+app.use('/.well-known', require('./modules/mcp/mcpRoutes').wellKnown);
 
 // --- Public storefront (no staff auth) ------------------------------------
 // Which store a custom domain belongs to — before the :workspaceId routes,

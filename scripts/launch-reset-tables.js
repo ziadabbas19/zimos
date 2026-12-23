@@ -95,6 +95,7 @@ const TABLES = {
   html_blocks: wipe("the HTML and CSS stores wrote for their pages (migration 767)"),
   login_challenges: wipe("sign-ins waiting for their second step, the creator's included"),
   loyalty_transactions: wipe(STORE),
+  mcp_auth_codes: wipe("an AI assistant's one-time code between Allow and its key (migration 768)"),
   media_assets: wipe(STORE),
   memberships: wipe('who works in which store'),
   notification_logs: wipe('sent notifications'),

@@ -382,6 +382,36 @@ async function updatePage(workspaceId, websiteId, pageId, data, req) {
   });
 }
 
+/**
+ * A change to part of a page's draft: `change(tree)` gets a copy of it and
+ * edits it in place. The page is locked from the read to the write, so two
+ * changes sent at once (an assistant's, modules/mcp) both stay.
+ */
+async function editPageTree(workspaceId, websiteId, pageId, change, req) {
+  return db.sequelize.transaction(async (t) => {
+    const page = await db.WebsitePage.findOne({ where: { id: pageId, websiteId, workspaceId }, transaction: t, lock: t.LOCK.UPDATE });
+    if (!page) throw new NotFoundError('Page');
+    const before = page.toJSON();
+    const tree = deepClone(page.draftData || EMPTY_TREE);
+    const result = await change(tree);
+    validatePageTree(tree, { label: `page "${page.path}"` });
+    await galleryPlan.assertGalleriesKept(workspaceId, before.draftData, tree, { transaction: t });
+    await page.update({ draftData: tree }, { transaction: t });
+    await recordAudit({
+      workspaceId,
+      actorUserId: req.user.id,
+      action: 'page.update',
+      entityType: 'WebsitePage',
+      entityId: page.id,
+      before,
+      after: page.toJSON(),
+      req,
+      transaction: t,
+    });
+    return result;
+  });
+}
+
 async function deletePage(workspaceId, websiteId, pageId, req) {
   const page = await loadPage(workspaceId, websiteId, pageId);
   const before = page.toJSON();
@@ -668,6 +698,7 @@ module.exports = {
   listPages,
   getPage,
   updatePage,
+  editPageTree,
   deletePage,
   publishWebsite,
   listRevisions,

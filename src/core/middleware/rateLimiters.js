@@ -48,7 +48,7 @@ const generalLimiter = rateLimit({
   // The public storefront API is limited per shopper by storefrontLimiter,
   // which marks the requests it handled. Counting them again here, by IP,
   // would put every shopper behind our storefront server back in one bucket.
-  skip: (req) => skip() || req.rateLimitScope === 'storefront' || req.rateLimitScope === 'carrier_webhook' || req.rateLimitScope === 'payment_webhook' || req.rateLimitScope === 'delivery_webhook',
+  skip: (req) => skip() || req.rateLimitScope === 'storefront' || req.rateLimitScope === 'carrier_webhook' || req.rateLimitScope === 'payment_webhook' || req.rateLimitScope === 'delivery_webhook' || req.rateLimitScope === 'mcp',
   // Per signed-in user, else the client IP (core/middleware/clientIp.js).
   keyGenerator: userOrIpKey,
   handler,
@@ -753,6 +753,25 @@ function createEmailSignupLimiters({ perIpPerMinute, perStorePerMinute, skip: sk
   };
 }
 
+/*
+ * AI assistants (POST /mcp, modules/mcp). Claude's and ChatGPT's servers call
+ * for every store from the same few addresses, so a limit per IP would put all
+ * merchants in one bucket. Each key has its own limit (apiKeys/apiKeyAuth);
+ * here only the calls that FAILED are counted per IP, so nobody can sit and
+ * guess keys. The OAuth paths under /mcp keep the general limit and their own.
+ */
+function createMcpLimiter({ max, windowMs, skip: skipAll = () => false }) {
+  const failures = createWebhookFailureLimiter({ prefix: 'mcp-failed', max, windowMs, skip: skipAll });
+  return (req, res, next) => {
+    if (!env.mcp.enabled || req.path !== '/') return next();
+    req.rateLimitScope = 'mcp';
+    return failures(req, res, next);
+  };
+}
+
+const mcpLimiter = createMcpLimiter({ max: env.mcp.failuresPerIp, windowMs: env.rateLimit.windowMs, skip });
+const mcpOauthLimiter = createIpMinuteLimiter('mcp-oauth', 60, { skip });
+
 const emailSignupLimiters = createEmailSignupLimiters({ perIpPerMinute: 5, perStorePerMinute: 120, skip });
 
 module.exports = {
@@ -762,6 +781,9 @@ module.exports = {
   createEmailSignupLimiters,
   emailSignupLimiters,
   deliveryWebhookLimiter,
+  createMcpLimiter,
+  mcpLimiter,
+  mcpOauthLimiter,
   carrierWebhookLimiter,
   paymentWebhookLimiter,
   paymentWebhookKey,
