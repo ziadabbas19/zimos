@@ -13,6 +13,7 @@ const { resolveCatalogSettings } = require('./catalogSettings');
 const { presentStoreBump } = require('../checkout/orderBump');
 const { toPublicProduct, toPublicOffer, toPublicVariant, publicAttributes, publicInclude } = require('./publicProduct');
 const productSearch = require('./productSearch');
+const { RULES } = require('../shipping/shippingRules');
 const { notHiddenSql } = require('../catalog/productPage');
 
 /**
@@ -359,6 +360,8 @@ async function presentTrackedOrder(workspaceId, order) {
     subtotalAmount: String(order.subtotalAmount),
     discountAmount: String(order.discountAmount),
     shippingAmount: String(order.shippingAmount),
+    // The store had no price for this delivery: the confirmation call settles it, so the zero is not "free".
+    shippingPending: order.confirmationState === 'pending' && (order.shippingSnapshot || {}).rule === RULES.NO_RATE,
     totalAmount: String(order.totalAmount),
     currency: order.currency,
     // The five steps with their times, whether the order stopped (cancelled,
