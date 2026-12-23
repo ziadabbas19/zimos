@@ -83,16 +83,16 @@ const HOME_SHORTCUT_CATALOG = Object.freeze(
 const HOME_SHORTCUT_IDS = Object.freeze(HOME_SHORTCUT_CATALOG.map((entry) => entry.id));
 const MAX_HOME_SHORTCUTS = 12;
 
-/** The row of a member who never arranged it: the row Home always had, in its order. */
+/** The row of a member who never arranged it: what builds the store first, then its orders. The editor itself is the store's card on Home. */
 const DEFAULT_HOME_SHORTCUTS = Object.freeze([
-  'new_order',
   'add_product',
-  'confirmation_queue',
-  'orders',
-  'lost_orders',
+  'funnels',
   'discounts',
-  'website',
   'store_settings',
+  'new_order',
+  'orders',
+  'confirmation_queue',
+  'lost_orders',
 ]);
 
 function roleMay(entry, tenant) {
@@ -135,7 +135,7 @@ function rowOf(stored, defaults, available, max) {
   return {
     customized,
     shortcuts: [...new Set(customized ? stored : defaults)].filter((id) => allowed.has(id)).slice(0, max),
-    defaults: defaults.filter((id) => allowed.has(id)),
+    defaults: defaults.filter((id) => allowed.has(id)).slice(0, max),
     available,
     max,
   };
@@ -145,13 +145,14 @@ function rowOf(stored, defaults, available, max) {
  * The phone's bottom bar (memberships.mobile_nav, migration 746): the slots
  * before "More", which always stays. Home and any page of the Home shortcuts'
  * catalogue, under the same rules; four at most, so each slot keeps room for
- * its label on a phone. A member who never arranged it gets the bar it always
- * was: Today, Orders, Confirm, Products.
+ * its label on a phone. A member who never arranged it gets the first four of
+ * the default list their role can open: Today, Store, Products, Orders for the
+ * owner, Today, Orders, Confirm for who only calls customers.
  */
 const MOBILE_NAV_HOME = Object.freeze({ id: 'home', requires: [] });
 const MOBILE_NAV_IDS = Object.freeze([MOBILE_NAV_HOME.id, ...HOME_SHORTCUT_IDS]);
 const MAX_MOBILE_NAV = 4;
-const DEFAULT_MOBILE_NAV = Object.freeze(['home', 'orders', 'confirmation_queue', 'products']);
+const DEFAULT_MOBILE_NAV = Object.freeze(['home', 'website', 'products', 'orders', 'confirmation_queue']);
 
 function mobileNavAllowedIds(tenant, planFeatures) {
   return [MOBILE_NAV_HOME.id, ...allowedIds(tenant, planFeatures)];

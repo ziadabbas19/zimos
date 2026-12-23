@@ -80,7 +80,7 @@ describe("the dashboard's phone bar", () => {
     const url = `/api/v1/workspaces/${workspace.id}/mobile-nav`;
 
     const first = await request(app).get(url).set(H);
-    expect(first.body.mobileNav).toMatchObject({ customized: false, shortcuts: ['home', 'orders', 'confirmation_queue', 'products'], max: 4 });
+    expect(first.body.mobileNav).toMatchObject({ customized: false, shortcuts: ['home', 'website', 'products', 'orders'], max: 4 });
 
     const saved = await request(app).put(url).set(H).send({ shortcuts: ['home', 'discounts', 'customers'] });
     expect(saved.body.mobileNav).toMatchObject({ customized: true, shortcuts: ['home', 'discounts', 'customers'] });
