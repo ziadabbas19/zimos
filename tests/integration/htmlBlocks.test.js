@@ -5,6 +5,8 @@
 const { app, request, setupWorkspaceWithProduct } = require('../helpers/factories');
 const db = require('../../src/db/models');
 const env = require('../../src/config/env');
+const { MAX_PER_STORE } = require('../../src/modules/customCode/htmlBlocks');
+const { STORE_ENTITIES } = require('../../src/modules/storefront/storefrontCache');
 
 afterEach(() => {
   env.storeFeatures.length = 0;
@@ -55,6 +57,20 @@ describe('HTML blocks', () => {
     expect(logged).toHaveLength(2);
     expect(logged[0].afterState).toEqual({ blockId: BLOCK, html: html.length, css: css.length });
     expect(JSON.stringify(logged.map((l) => [l.beforeState, l.afterState]))).not.toContain('promo-box');
+  });
+
+  it('a store keeps so many blocks: past that a new one is refused, the ones it has still save', async () => {
+    env.storeFeatures.push('html_blocks');
+    const { auth, workspace } = await setupWorkspaceWithProduct();
+    const H = { Authorization: `Bearer ${auth.accessToken}` };
+    const base = `/api/v1/workspaces/${workspace.id}/html-blocks`;
+    await db.HtmlBlock.bulkCreate(Array.from({ length: MAX_PER_STORE }, (_, i) => ({ workspaceId: workspace.id, blockId: `block${String(i).padStart(4, '0')}`, html: 'x' })));
+    expect((await request(app).put(`${base}/${BLOCK}`).set(H).send({ html: '<p>one more</p>' })).status).toBe(422);
+    expect((await request(app).put(`${base}/block0000`).set(H).send({ html: '<p>changed</p>' })).status).toBe(200);
+  });
+
+  it('a save drops the pages the store has cached', () => {
+    expect(STORE_ENTITIES.has('HtmlBlock')).toBe(true);
   });
 
   it("a block is the store's own: another store reads nothing", async () => {

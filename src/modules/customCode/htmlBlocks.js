@@ -10,8 +10,9 @@ const { resolveTenant } = require('../../core/middleware/tenantContext');
 const { resolvePublicWorkspace } = require('../../core/middleware/publicWorkspace');
 const { requirePermission } = require('../../core/middleware/rbac');
 const { PERMISSIONS } = require('../../core/security/permissions');
-const { NotFoundError } = require('../../core/errors/AppError');
+const { NotFoundError, ValidationError } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
+const { cached } = require('../storefront/storefrontCache');
 const { requireStoreFeature } = require('../../core/middleware/storeFeatures');
 
 /*
@@ -33,6 +34,7 @@ const { requireStoreFeature } = require('../../core/middleware/storeFeatures');
 
 const MAX_HTML = 100000;
 const MAX_CSS = 50000;
+const MAX_PER_STORE = 200;
 const BLOCK_ID = Joi.string().pattern(/^[a-z0-9]{8,24}$/).required();
 
 const view = (b) => ({ blockId: b.blockId, html: b.html, css: b.css, updatedAt: b.updatedAt || null });
@@ -59,6 +61,9 @@ staff.put(
     const { blockId } = req.params;
     const { html, css } = req.body;
     const existing = await db.HtmlBlock.findOne({ where: { workspaceId, blockId } });
+    if (!existing && (await db.HtmlBlock.count({ where: { workspaceId } })) >= MAX_PER_STORE) {
+      throw new ValidationError([{ field: 'blockId', message: `A store may keep ${MAX_PER_STORE} HTML blocks` }]);
+    }
     const before = existing ? { html: existing.html.length, css: existing.css.length } : null;
     const b = existing
       ? await existing.update({ html, css, updatedBy: req.user.id })
@@ -73,10 +78,16 @@ staff.put(
 const store = Router({ mergeParams: true });
 store.use(requireStoreFeature('html_blocks'));
 store.get('/:blockId', resolvePublicWorkspace, validate({ params: Joi.object({ workspaceId: Joi.string().required(), blockId: BLOCK_ID }) }), asyncHandler(async (req, res) => {
-  const b = await db.HtmlBlock.findOne({ where: { workspaceId: req.publicWorkspace.id, blockId: req.params.blockId } });
-  if (!b || (!b.html.trim() && !b.css.trim())) throw new NotFoundError('HTML block');
+  const workspaceId = req.publicWorkspace.id;
+  const { blockId } = req.params;
+  // Every view of the page asks: one read a store a minute, dropped by a save.
+  const block = await cached(workspaceId, `html-block:${blockId}`, async () => {
+    const b = await db.HtmlBlock.findOne({ where: { workspaceId, blockId }, attributes: ['blockId', 'html', 'css'] });
+    return b && (b.html.trim() || b.css.trim()) ? { blockId: b.blockId, html: b.html, css: b.css } : null;
+  });
+  if (!block) throw new NotFoundError('HTML block');
   res.set('Cache-Control', 'public, max-age=30');
-  res.json({ block: { blockId: b.blockId, html: b.html, css: b.css } });
+  res.json({ block });
 }));
 
-module.exports = { staff, store, MAX_HTML, MAX_CSS };
+module.exports = { staff, store, MAX_HTML, MAX_CSS, MAX_PER_STORE };
