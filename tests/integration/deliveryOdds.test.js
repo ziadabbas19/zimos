@@ -90,4 +90,31 @@ describe('delivery odds', () => {
 
     expect((await odds(mine, ['not-an-id'])).status).toBe(422);
   });
+
+  it('gives the store\'s min_network_delivery_rate rule the same chance, and leaves a stranger alone', async () => {
+    const ctx = await setupWorkspaceWithProduct({ stock: 10 });
+    const rules = await request(app)
+      .patch(`/api/v1/workspaces/${ctx.workspace.id}`)
+      .set(bearer(ctx.auth.accessToken))
+      .send({ settings: { fraud_rules: { min_network_delivery_rate: { value: 50, action: 'flag' } } } });
+    expect(rules.status).toBe(200);
+    const phone = '01077770004';
+    // Three refusals from before Zimos: (0 + 3 × 0.6) / (3 + 3) = 30%.
+    await db.sequelize.query(
+      `INSERT INTO customer_history (source, order_code, phone_hash, outcome) VALUES ('Test', $1, $4, 2), ('Test', $2, $4, 2), ('Test', $3, $4, 2)`,
+      { bind: [`${key()}a`, `${key()}b`, `${key()}c`, historyHash(phoneKey(phone))] }
+    );
+    const flagsOf = async (id) => (await db.Order.findByPk(id)).riskFlags;
+
+    // Off: the record is not read, the rule cannot fire.
+    expect(await flagsOf(await order(ctx, phone))).not.toContain('low_delivery_rate');
+    const capabilities = () => request(app).get(`/api/v1/workspaces/${ctx.workspace.id}/fraud/capabilities`).set(bearer(ctx.auth.accessToken));
+    expect((await capabilities()).body.networkDeliveryRate).toEqual({ available: false });
+
+    env.storeFeatures.push('delivery_odds');
+    expect((await capabilities()).body.networkDeliveryRate).toEqual({ available: true });
+    expect(await flagsOf(await order(ctx, phone))).toContain('low_delivery_rate');
+    // A phone with no closed order anywhere is not a bad record.
+    expect(await flagsOf(await order(ctx, '01077770005'))).not.toContain('low_delivery_rate');
+  });
 });

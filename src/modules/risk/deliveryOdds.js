@@ -198,6 +198,29 @@ async function forOrders(workspaceId, orderIds) {
   return out;
 }
 
+/**
+ * The numbers a new storefront order is judged by, before it exists: the
+ * same chance the orders list shows (so the rule and the pill never
+ * disagree), as `network: { rate, total }` for riskService.score and the
+ * min_network_delivery_rate rule. null for a phone with no closed order
+ * anywhere: a stranger is not a bad record, and neither acts on one.
+ */
+async function networkFor(workspaceId, phoneNormalized, governorate = null) {
+  const key = phoneKey(phoneNormalized);
+  if (!key) return null;
+  const [areas, platform, history] = await Promise.all([
+    areaRates(workspaceId),
+    platformCounts([phoneNormalized]),
+    historyCounts([key]),
+  ]);
+  const own = platform[phoneNormalized] || zero();
+  const old = history[key] || zero();
+  const counts = { ok: own.ok + old.ok, returned: own.returned + old.returned, cancelled: own.cancelled + old.cancelled };
+  const area = governorate && areas.by[governorate] != null ? areas.by[governorate] : areas.all;
+  const odds = score(counts, area);
+  return odds.isNew ? null : { rate: odds.pct, total: odds.closed, spamReports: 0 };
+}
+
 const schema = {
   params: Joi.object({ workspaceId: Joi.string().uuid().required() }),
   query: Joi.object({
@@ -217,4 +240,4 @@ async function handler(req, res, next) {
   }
 }
 
-module.exports = { forOrders, score, phoneKey, historyHash, schema, handler, PEPPER, WEIGHT, HIGH, MID };
+module.exports = { forOrders, networkFor, score, phoneKey, historyHash, schema, handler, PEPPER, WEIGHT, HIGH, MID };

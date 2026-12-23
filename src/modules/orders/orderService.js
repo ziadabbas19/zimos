@@ -16,6 +16,7 @@ const fraudRules = require('../fraud/fraudRules');
 const blockedEntries = require('../fraud/blockedEntries');
 const visitorGate = require('../risk/visitorGate');
 const riskService = require('../risk/riskService');
+const deliveryOdds = require('../risk/deliveryOdds');
 const aiOrderCheck = require('../risk/aiOrderCheck');
 const checkoutOtp = require('../risk/checkoutOtp');
 const platformBlocklist = require('../risk/platformBlocklistService');
@@ -379,6 +380,16 @@ async function createOrder(workspaceId, payload, req, options = {}) {
     // the customer lookup.
     // Risk score and data quality of a storefront order (risk/riskService):
     // a marker only, unless the store's high_risk rule acts on it.
+    // The phone's delivery record on every store and from before Zimos (risk/deliveryOdds,
+    // STORE_FEATURES delivery_odds): weighs in the score, and is what min_network_delivery_rate reads.
+    const network =
+      evaluateFraudRules && storeFeatureOn('delivery_odds')
+        ? await deliveryOdds.networkFor(
+            workspaceId,
+            customer.phoneNormalized,
+            shippingAddress ? shippingAddress.governorate || shippingAddress.province || null : null
+          )
+        : null;
     const risk = evaluateFraudRules
       ? await riskService.score(
           { contact, shippingAddress },
@@ -387,6 +398,7 @@ async function createOrder(workspaceId, payload, req, options = {}) {
             country: fraudRules.storeCountry(await db.Workspace.findByPk(workspaceId, { attributes: ['id', 'defaultLocale', 'settings'], transaction })),
             visitor,
             secondsOnPage: req && typeof req.secondsOnPage === 'number' ? req.secondsOnPage : null,
+            network,
             transaction,
           }
         )
@@ -404,6 +416,7 @@ async function createOrder(workspaceId, payload, req, options = {}) {
         paymentMethod,
         phone: contact.phone,
         visitor,
+        network,
         riskLevel: risk.level,
       });
       for (const flag of ruleFlags) if (!riskFlags.includes(flag)) riskFlags.push(flag);
