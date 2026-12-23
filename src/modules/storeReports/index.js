@@ -265,7 +265,7 @@ router.get('/order-heatmap', requirePermission(PERMISSIONS.ANALYTICS_VIEW), vali
             COUNT(*) FILTER (WHERE o.confirmation_state <> 'rejected')::int AS orders,
             COALESCE(ROUND(SUM(${totalSql()}) FILTER (WHERE o.confirmation_state <> 'rejected')), 0)::bigint AS revenue,
             -- The confirmation rate counts the orders rejected on the call too.
-            COUNT(*) FILTER (WHERE o.payment_method = 'cod')::int AS cod,
+            COUNT(*) FILTER (WHERE o.payment_method = 'cod' AND o.confirmation_state IN ('confirmed', 'rejected'))::int AS decided,
             COUNT(*) FILTER (WHERE o.payment_method = 'cod' AND o.confirmation_state = 'confirmed')::int AS confirmed
        FROM orders o
       WHERE o.workspace_id = :ws AND o.is_test = false AND o.cancelled_at IS NULL
@@ -277,7 +277,7 @@ router.get('/order-heatmap', requirePermission(PERMISSIONS.ANALYTICS_VIEW), vali
   const cells = [];
   for (let d = 0; d < 7; d += 1) for (let h = 0; h < 24; h += 1) {
     const r = at.get(`${d}:${h}`);
-    cells.push({ weekday: d, hour: h, orders: r ? r.orders : 0, revenue: r ? String(r.revenue) : '0', confirmationRate: r && r.cod ? Math.round((r.confirmed / r.cod) * 1000) / 10 : null });
+    cells.push({ weekday: d, hour: h, orders: r ? r.orders : 0, revenue: r ? String(r.revenue) : '0', confirmationRate: r && r.decided ? Math.round((r.confirmed / r.decided) * 1000) / 10 : null });
   }
   if (req.query.format === 'csv') return sendCsv(res, 'order-heatmap', ['weekday', 'hour', 'orders', 'revenue', 'confirmationRate'], cells);
   const sumBy = (key, n) => Array.from({ length: n }, (_, i) => cells.filter((x) => x[key] === i).reduce((a, x) => a + x.orders, 0));

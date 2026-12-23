@@ -1,7 +1,6 @@
 'use strict';
 
 const { rate, toNumber } = require('../analyticsService');
-const { SHIPPED_STAGES } = require('../reportsService');
 
 /**
  * One table for every "… by …" card and for the explorer: a dimension's rows
@@ -119,12 +118,13 @@ const ORDER_NUMBERS = `
            coalesce(sum(discount) FILTER (WHERE live), 0) AS discounts,
            coalesce(sum(units) FILTER (WHERE live), 0) AS units,
            coalesce(sum(total) FILTER (WHERE stage = 'delivered'), 0) AS delivered_sales,
-           count(*) FILTER (WHERE stage IN ${SHIPPED_STAGES}) AS shipped,
            count(*) FILTER (WHERE stage = 'delivered') AS delivered,
            count(*) FILTER (WHERE stage IN ('returned', 'delivery_failed')) AS returned`;
 
 const orderRow = (r) => {
-  const [orders, live, sales, shipped] = [r.orders, r.live_orders, r.sales, r.shipped].map(toNumber);
+  const [orders, live, sales] = [r.orders, r.live_orders, r.sales].map(toNumber);
+  // Parcels that ended: one still on its way is neither delivered nor returned.
+  const ended = toNumber(r.delivered) + toNumber(r.returned);
   return {
     key: r.key,
     name: r.name || undefined,
@@ -135,8 +135,8 @@ const orderRow = (r) => {
     units: toNumber(r.units),
     deliveredSales: toNumber(r.delivered_sales),
     averageOrderValue: live > 0 ? Math.round(sales / live) : 0,
-    deliveryRate: rate(toNumber(r.delivered), shipped),
-    returnRate: rate(toNumber(r.returned), shipped),
+    deliveryRate: rate(toNumber(r.delivered), ended),
+    returnRate: rate(toNumber(r.returned), ended),
   };
 };
 

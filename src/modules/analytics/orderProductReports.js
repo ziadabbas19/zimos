@@ -24,9 +24,9 @@ const { previousWindow, autoUnit, context, csvCell, SHIPPED_STAGES, SHIPMENT_JOI
  *                      (countsAsSaleSql) — the Analytics "total sales"
  *   average order      revenue ÷ the orders in it
  *   cancellation rate  cancelled ÷ orders
- *   delivery rate      delivered ÷ orders that left with a courier
- *   return rate        returned or failed delivery ÷ orders that left with a
- *                      courier (as the Analytics delivery report)
+ *   delivery rate      delivered ÷ parcels that ended: arrived, came back, or
+ *                      could not be delivered (as the Analytics delivery report)
+ *   return rate        returned or failed delivery ÷ parcels that ended
  *
  * Products: the lines of the orders in the revenue. A variant counts for its
  * product (order_items.product_id). Units and revenue are what each line
@@ -75,13 +75,14 @@ function orderFigures(r) {
   const saleOrders = toNumber(r.sale_orders);
   const revenue = toNumber(r.revenue);
   const shipped = toNumber(r.shipped);
+  const ended = toNumber(r.delivered) + toNumber(r.returned);
   return {
     orders,
     revenue,
     averageOrderValue: saleOrders > 0 ? Math.round(revenue / saleOrders) : 0,
     cancellationRate: rate(toNumber(r.cancelled), orders),
-    returnRate: rate(toNumber(r.returned), shipped),
-    deliveryRate: rate(toNumber(r.delivered), shipped),
+    returnRate: rate(toNumber(r.returned), ended),
+    deliveryRate: rate(toNumber(r.delivered), ended),
     cancelled: toNumber(r.cancelled),
     shipped,
     delivered: toNumber(r.delivered),

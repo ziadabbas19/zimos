@@ -162,6 +162,9 @@ function windowSql(workspaceId, { start, end }, tz) {
   return { run, ORDERS, EVENTS, FIRSTS, BOUGHT };
 }
 
+/** The parcels that reached an end: arrived, or came back (or could not be delivered). */
+const ended = (r) => toNumber(r.delivered) + toNumber(r.returned);
+
 const delivery = (r) => ({
   orders: toNumber(r.orders),
   codOrders: toNumber(r.cod_orders),
@@ -171,15 +174,18 @@ const delivery = (r) => ({
   returned: toNumber(r.returned),
   sales: toNumber(r.sales),
   deliveredSales: toNumber(r.delivered_sales),
-  confirmationRate: rate(toNumber(r.confirmed), toNumber(r.cod_orders)),
-  deliveryRate: rate(toNumber(r.delivered), toNumber(r.shipped)),
-  returnRate: rate(toNumber(r.returned), toNumber(r.shipped)),
+  // Out of the calls that ended and the parcels that ended, as the Orders page
+  // counts them: one still waiting or on its way is not a no.
+  confirmationRate: rate(toNumber(r.confirmed), toNumber(r.decided)),
+  deliveryRate: rate(toNumber(r.delivered), ended(r)),
+  returnRate: rate(toNumber(r.returned), ended(r)),
 });
 
 const DELIVERY_AGG = `
       count(*) AS orders,
       count(*) FILTER (WHERE payment_method = 'cod') AS cod_orders,
       count(*) FILTER (WHERE payment_method = 'cod' AND confirmation_state = 'confirmed') AS confirmed,
+      count(*) FILTER (WHERE payment_method = 'cod' AND (confirmation_state = 'confirmed' OR NOT live)) AS decided,
       count(*) FILTER (WHERE stage IN ${SHIPPED_STAGES}) AS shipped,
       count(*) FILTER (WHERE stage = 'delivered') AS delivered,
       count(*) FILTER (WHERE stage IN ('returned', 'delivery_failed')) AS returned,
@@ -253,7 +259,8 @@ async function salesTotals(sql) {
       orders: d.orders,
       averageOrderValue: liveOrders > 0 ? Math.round(d.sales / liveOrders) : 0,
       sessions,
-      conversionRate: rate(d.orders, sessions),
+      // Visits that ended in an order; one taken by phone or at the till had no visit.
+      conversionRate: rate(toNumber(e.purchase_sessions), sessions),
       grossSales: gross,
       discounts,
       refunds,
@@ -311,7 +318,8 @@ async function salesSeries(sql, unit) {
                   coalesce(sum(total) FILTER (WHERE stage = 'delivered'), 0) AS delivered_sales
              FROM ord GROUP BY 1),
          e AS (
-           SELECT date_trunc(:unit, created_at AT TIME ZONE :tz) AS b, count(DISTINCT sid) AS sessions
+           SELECT date_trunc(:unit, created_at AT TIME ZONE :tz) AS b, count(DISTINCT sid) AS sessions,
+                  count(DISTINCT sid) FILTER (WHERE event_name = 'purchase') AS purchase_sessions
              FROM ev GROUP BY 1),
          -- As the KPI counts them, a bucket at a time: returning = ordered before this one began.
          c AS (
@@ -327,7 +335,7 @@ async function salesSeries(sql, unit) {
            coalesce(o.orders, 0) AS orders, coalesce(o.live_orders, 0) AS live_orders,
            coalesce(o.sales, 0) AS sales, coalesce(o.delivered_sales, 0) AS delivered_sales,
            coalesce(o.gross, 0) AS gross, coalesce(o.shipped, 0) AS shipped,
-           coalesce(e.sessions, 0) AS sessions,
+           coalesce(e.sessions, 0) AS sessions, coalesce(e.purchase_sessions, 0) AS purchase_sessions,
            coalesce(c.buyers, 0) AS buyers, coalesce(c.returning_buyers, 0) AS returning_buyers
       FROM buckets
       LEFT JOIN o ON o.b = buckets.b
@@ -350,7 +358,7 @@ async function salesSeries(sql, unit) {
       ordersFulfilled: toNumber(r.shipped),
       sessions,
       averageOrderValue: liveOrders > 0 ? Math.round(sales / liveOrders) : 0,
-      conversionRate: rate(orders, sessions),
+      conversionRate: rate(toNumber(r.purchase_sessions), sessions),
       returningCustomerRate: rate(toNumber(r.returning_buyers), toNumber(r.buyers)),
     };
   });
@@ -470,7 +478,6 @@ async function getProductsReport(workspaceId, query = {}) {
                     coalesce(sum(i.line_total_amount), 0) AS sales,
                     coalesce(sum(i.quantity) FILTER (WHERE ord.stage = 'delivered'), 0) AS delivered_units,
                     coalesce(sum(i.quantity) FILTER (WHERE ord.stage IN ('returned', 'delivery_failed')), 0) AS returned_units,
-                    coalesce(sum(i.quantity) FILTER (WHERE ord.stage IN ${SHIPPED_STAGES}), 0) AS shipped_units,
                     coalesce(sum((i.line_total_amount - coalesce(i.unit_cost_amount, 0) * i.quantity)), 0) AS margin
                FROM ord JOIN order_items i ON i.order_id = ord.id
               WHERE ord.live AND i.product_id IS NOT NULL
@@ -491,8 +498,7 @@ async function getProductsReport(workspaceId, query = {}) {
              coalesce(sold.orders, 0) AS orders, coalesce(sold.units, 0) AS units,
              coalesce(sold.sales, 0) AS sales, coalesce(sold.margin, 0) AS margin,
              coalesce(sold.delivered_units, 0) AS delivered_units,
-             coalesce(sold.returned_units, 0) AS returned_units,
-             coalesce(sold.shipped_units, 0) AS shipped_units
+             coalesce(sold.returned_units, 0) AS returned_units
         FROM sold
         FULL JOIN seen ON seen.product_id = sold.product_id
         LEFT JOIN products p ON p.id = coalesce(sold.product_id, seen.product_id) AND p.workspace_id = :workspaceId
@@ -527,8 +533,8 @@ async function getProductsReport(workspaceId, query = {}) {
       margin: toNumber(r.margin),
       addToCartRate: rate(toNumber(r.carts), toNumber(r.views)),
       conversionRate: rate(toNumber(r.orders), toNumber(r.views)),
-      deliveryRate: rate(toNumber(r.delivered_units), toNumber(r.shipped_units)),
-      returnRate: rate(toNumber(r.returned_units), toNumber(r.shipped_units)),
+      deliveryRate: rate(toNumber(r.delivered_units), toNumber(r.delivered_units) + toNumber(r.returned_units)),
+      returnRate: rate(toNumber(r.returned_units), toNumber(r.delivered_units) + toNumber(r.returned_units)),
     })),
     landingPages: landings.map((r) => ({
       path: r.path,
@@ -757,12 +763,12 @@ async function getInsights(workspaceId, query = {}) {
   }
 
   const total = deliveryReport.totals;
-  if (total.codOrders >= 10 && total.confirmationRate < 60) {
+  if (total.codOrders >= 10 && total.confirmationRate !== null && total.confirmationRate < 60) {
     insights.push({ key: 'low_confirmation', tone: 'bad', params: { rate: total.confirmationRate, orders: total.codOrders } });
   }
 
-  const shippedPlaces = deliveryReport.governorates.filter((g) => g.shipped >= DAY_ORDER_MIN);
-  if (total.shipped >= 10 && shippedPlaces.length >= 2) {
+  const shippedPlaces = deliveryReport.governorates.filter((g) => ended(g) >= DAY_ORDER_MIN);
+  if (ended(total) >= 10 && shippedPlaces.length >= 2) {
     const worst = shippedPlaces.slice().sort((a, b) => a.deliveryRate - b.deliveryRate)[0];
     const best = shippedPlaces.slice().sort((a, b) => b.deliveryRate - a.deliveryRate)[0];
     if (total.deliveryRate - worst.deliveryRate >= 10) {
@@ -781,7 +787,7 @@ async function getInsights(workspaceId, query = {}) {
     }
   }
 
-  const shippedCarriers = deliveryReport.carriers.filter((c) => c.shipped >= DAY_ORDER_MIN);
+  const shippedCarriers = deliveryReport.carriers.filter((c) => ended(c) >= DAY_ORDER_MIN);
   if (shippedCarriers.length >= 2) {
     const sorted = shippedCarriers.slice().sort((a, b) => b.deliveryRate - a.deliveryRate);
     const [best, worst] = [sorted[0], sorted[sorted.length - 1]];
