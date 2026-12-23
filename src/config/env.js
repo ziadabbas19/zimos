@@ -550,7 +550,7 @@ const env = {
   // store whose subscription lapsed, or a pay-per-order store that cannot pay
   // the next fee, keeps selling, but its new orders' customer details are
   // hidden until it renews or tops up; the pay-per-order fee is taken once
-  // when an order is confirmed instead of when it is placed. Off unless
+  // from every order that comes in, confirmed or not, and kept. Off unless
   // exactly "true"; off, nothing is hidden and the fee is charged as before.
   // Under NODE_ENV=test it starts off whatever the .env says; a test that
   // needs it sets it here.

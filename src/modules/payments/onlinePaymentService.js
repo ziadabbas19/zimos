@@ -864,6 +864,8 @@ async function switchToCod(workspaceId, orderId, token, req) {
     // order: one that ran out since is a 422 that rolls this switch back and
     // leaves the order awaiting its online payment.
     await completeOrderInTransaction(locked, { discount: context.discount || null, lateRedemption: false }, transaction);
+    // It comes in now, as a COD order: its pay-per-order fee is due (billing/confirmFeeService).
+    await require('../billing/confirmFeeService').markOnArrival(locked, transaction);
 
     await recordAudit({
       workspaceId,

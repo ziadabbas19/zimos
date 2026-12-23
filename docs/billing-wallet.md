@@ -9,9 +9,8 @@ its order is cancelled after it goes off.
 
 Code: `src/modules/billing/walletService.js`. Migration 131.
 
-With `ORDERS_LOCK_ENABLED` on, the fee is taken once when an order is
-confirmed instead of when it is placed, never below zero and never given back;
-an empty balance hides new orders' customer details instead of closing the
+With `ORDERS_LOCK_ENABLED` on, the fee is taken once from every order that
+comes in, confirmed or not, never below zero and never given back; an empty balance hides new orders' customer details instead of closing the
 store. See `docs/orders-lock.md`.
 
 ## The plan
@@ -25,8 +24,9 @@ store. See `docs/orders-lock.md`.
   section, and `GET /plans/public` sends it beside the list as `payPerOrder`
   (the plan the Subscription section offers, or `null` while there is none
   or `WALLET_ENABLED` is off) for the marketing site's pricing page: its fee,
-  its free orders and `feeChargedAt` (`confirmation` with `ORDERS_LOCK_ENABLED`
-  on, else `placement`).
+  its free orders, `feeChargedAt` (`placement`) and `feeGivenBack` (whether an
+  order cancelled before shipping gets it back: `false` with
+  `ORDERS_LOCK_ENABLED` on).
 - **Choosing it:** a draft or a trial chooses it at once
   (`POST /workspaces/:id/billing/pay-per-order`), with a period of 100 years
   and nothing to pay. A paid subscription changes through support.
