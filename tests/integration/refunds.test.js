@@ -103,6 +103,19 @@ describe('COD / manual refunds are unchanged', () => {
     expect(after.financialState).toBe('refunded');
   });
 
+  it('the order page offers nothing to refund until money was taken or the parcel left', async () => {
+    const { auth, workspace, variant } = await setupWorkspaceWithProduct({ price: 20000, stock: 5 });
+    const order = await placeOrder(auth.accessToken, workspace.id, variant.id);
+    const offered = async (change) => {
+      if (change) await db.Order.update(change, { where: { id: order.id } });
+      const { timeline } = require('../../src/modules/payments/paymentSweepService');
+      return (await timeline(workspace.id, order.id)).refundable;
+    };
+    expect(await offered()).toBe(0);
+    expect(await offered({ amountPaid: 5000 })).toBe(5000);
+    expect(await offered({ amountPaid: 0, fulfillmentState: 'fulfilled' })).toBe(Number(order.totalAmount));
+  });
+
   it('refuses a paymentId when nothing on the order went through a gateway', async () => {
     const { auth, workspace, variant } = await setupWorkspaceWithProduct({ price: 20000, stock: 5 });
     const order = await placeOrder(auth.accessToken, workspace.id, variant.id);
