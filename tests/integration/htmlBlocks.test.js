@@ -7,6 +7,7 @@ const db = require('../../src/db/models');
 const env = require('../../src/config/env');
 const { MAX_PER_STORE } = require('../../src/modules/customCode/htmlBlocks');
 const { STORE_ENTITIES } = require('../../src/modules/storefront/storefrontCache');
+const { issueStorePreviewToken } = require('../../src/core/security/storePreview');
 
 afterEach(() => {
   env.storeFeatures.length = 0;
@@ -23,7 +24,7 @@ describe('HTML blocks', () => {
     expect((await request(app).get(`/api/v1/store/${workspace.id}/html-blocks/${BLOCK}`)).status).toBe(404);
   });
 
-  it('on: a new block reads empty, a save is live on the store and logged by its sizes only', async () => {
+  it('on: a new block reads empty, a save is a draft no shopper sees, and is not logged', async () => {
     env.storeFeatures.push('html_blocks');
     const { auth, workspace } = await setupWorkspaceWithProduct();
     const H = { Authorization: `Bearer ${auth.accessToken}` };
@@ -32,7 +33,7 @@ describe('HTML blocks', () => {
 
     const fresh = await request(app).get(`${base}/${BLOCK}`).set(H);
     expect(fresh.status).toBe(200);
-    expect(fresh.body.block).toEqual({ blockId: BLOCK, html: '', css: '', updatedAt: null });
+    expect(fresh.body.block).toEqual({ blockId: BLOCK, html: '', css: '', updatedAt: null, live: false });
     expect((await request(app).get(shop)).status).toBe(404);
 
     expect((await request(app).put(`${base}/Not-A-Block!`).set(H).send({ html: '<p>x</p>' })).status).toBe(422);
@@ -42,21 +43,18 @@ describe('HTML blocks', () => {
     const css = '.promo-box{background:#007E60}';
     const saved = await request(app).put(`${base}/${BLOCK}`).set(H).send({ html, css });
     expect(saved.status).toBe(200);
-    expect(saved.body.block).toMatchObject({ blockId: BLOCK, html, css });
+    expect(saved.body.block).toMatchObject({ blockId: BLOCK, html, css, live: false });
 
-    const live = await request(app).get(shop);
-    expect(live.status).toBe(200);
-    expect(live.body.block).toEqual({ blockId: BLOCK, html, css });
+    // Not published: a shopper reads nothing, the editor's preview reads the draft.
+    expect((await request(app).get(shop)).status).toBe(404);
+    expect((await request(app).get(`${shop}?draft=1`)).status).toBe(404);
+    const preview = await request(app).get(`${shop}?draft=1`).set('X-Store-Preview', issueStorePreviewToken(workspace.id).token);
+    expect(preview.status).toBe(200);
+    expect(preview.body.block).toEqual({ blockId: BLOCK, html, css });
 
-    // A second save changes the same row.
     await request(app).put(`${base}/${BLOCK}`).set(H).send({ html: '<p>تاني</p>', css: '' });
     expect(await db.HtmlBlock.count({ where: { workspaceId: workspace.id } })).toBe(1);
-    expect((await request(app).get(shop)).body.block.html).toBe('<p>تاني</p>');
-
-    const logged = await db.AuditLog.findAll({ where: { workspaceId: workspace.id, action: 'website.html_block_update' }, order: [['createdAt', 'ASC']] });
-    expect(logged).toHaveLength(2);
-    expect(logged[0].afterState).toEqual({ blockId: BLOCK, html: html.length, css: css.length });
-    expect(JSON.stringify(logged.map((l) => [l.beforeState, l.afterState]))).not.toContain('promo-box');
+    expect(await db.AuditLog.count({ where: { workspaceId: workspace.id, action: 'website.html_block_update' } })).toBe(0);
   });
 
   it('a store keeps so many blocks: past that a new one is refused, the ones it has still save', async () => {
@@ -69,7 +67,7 @@ describe('HTML blocks', () => {
     expect((await request(app).put(`${base}/block0000`).set(H).send({ html: '<p>changed</p>' })).status).toBe(200);
   });
 
-  it('a save drops the pages the store has cached', () => {
+  it('a change to a block drops the pages the store has cached', () => {
     expect(STORE_ENTITIES.has('HtmlBlock')).toBe(true);
   });
 
@@ -81,5 +79,96 @@ describe('HTML blocks', () => {
     expect((await request(app).get(`/api/v1/store/${two.workspace.id}/html-blocks/${BLOCK}`)).status).toBe(404);
     const other = await request(app).get(`/api/v1/workspaces/${two.workspace.id}/html-blocks/${BLOCK}`).set('Authorization', `Bearer ${two.auth.accessToken}`);
     expect(other.body.block.html).toBe('');
+  });
+
+  // A page with one "HTML code" section; `extra` more props on it (a copy's copyOf).
+  const pageWith = (blockId, extra = {}) => ({
+    version: 1,
+    sections: [
+      {
+        id: 's1',
+        type: 'section',
+        settings: {},
+        rows: [{ id: 'r1', type: 'row', settings: {}, columns: [{ id: 'c1', type: 'column', span: 12, settings: {}, elements: [{ id: 'e1', type: 'html_block', props: { blockId, ...extra } }] }] }],
+      },
+    ],
+  });
+
+  async function site() {
+    env.storeFeatures.push('html_blocks');
+    const { auth, workspace } = await setupWorkspaceWithProduct();
+    const H = { Authorization: `Bearer ${auth.accessToken}` };
+    const ws = `/api/v1/workspaces/${workspace.id}`;
+    const website = (await request(app).post(`${ws}/websites`).set(H).send({ name: 'Shop' })).body.website;
+    const sitePath = `${ws}/websites/${website.id}`;
+    return {
+      workspace,
+      H,
+      save: (blockId, html) => request(app).put(`${ws}/html-blocks/${blockId}`).set(H).send({ html, css: '' }),
+      read: (blockId, from) => request(app).get(`${ws}/html-blocks/${blockId}${from ? `?from=${from}` : ''}`).set(H),
+      page: (draftData) => request(app).post(`${sitePath}/pages`).set(H).send({ path: '/', title: 'Home', draftData }),
+      patch: (pageId, draftData) => request(app).patch(`${sitePath}/pages/${pageId}`).set(H).send({ draftData }),
+      publish: () => request(app).post(`${sitePath}/publish`).set(H).send({}),
+      rollback: (revId) => request(app).post(`${sitePath}/revisions/${revId}/rollback`).set(H).send({}),
+      live: async () => {
+        const res = await request(app).get(`/api/v1/store/${workspace.id}/pages`);
+        const props = res.body.page.tree.sections[0].rows[0].columns[0].elements[0].props;
+        const block = await request(app).get(`/api/v1/store/${workspace.id}/html-blocks/${props.blockId}${props.version ? `?v=${props.version}` : ''}`);
+        return block.status === 200 ? block.body.block.html : null;
+      },
+    };
+  }
+
+  it('the code goes live with Publish, and going back to a revision brings its code back', async () => {
+    const s = await site();
+    await s.save(BLOCK, '<p>one</p>');
+    await s.page(pageWith(BLOCK));
+    const first = (await s.publish()).body.revision;
+    expect(await s.live()).toBe('<p>one</p>');
+    expect((await s.read(BLOCK)).body.block.live).toBe(true);
+
+    // Edited, not published: shoppers still see the first.
+    await s.save(BLOCK, '<p>two</p>');
+    expect(await s.live()).toBe('<p>one</p>');
+    expect((await s.read(BLOCK)).body.block.live).toBe(false);
+
+    await s.publish();
+    expect(await s.live()).toBe('<p>two</p>');
+
+    await s.rollback(first.id);
+    expect(await s.live()).toBe('<p>one</p>');
+    // The draft is left as it was, as a page's draft is.
+    expect((await s.read(BLOCK)).body.block.html).toBe('<p>two</p>');
+    expect(await db.HtmlBlockVersion.count({ where: { workspaceId: s.workspace.id } })).toBe(2);
+  });
+
+  it('a copied section gets its own code when its page is saved: editing one leaves the other', async () => {
+    const s = await site();
+    await s.save(BLOCK, '<p>original</p>');
+    const page = (await s.page(pageWith(BLOCK))).body.page;
+
+    // Before the page is saved, the copy reads the code it was copied from.
+    expect((await s.read('copyof2026box', BLOCK)).body.block.html).toBe('<p>original</p>');
+
+    const both = pageWith(BLOCK);
+    both.sections.push({ ...pageWith('copyof2026box', { copyOf: BLOCK }).sections[0], id: 's2' });
+    expect((await s.patch(page.id, both)).status).toBe(200);
+    expect((await s.read('copyof2026box')).body.block.html).toBe('<p>original</p>');
+
+    await s.save('copyof2026box', '<p>the copy</p>');
+    expect((await s.read(BLOCK)).body.block.html).toBe('<p>original</p>');
+  });
+
+  it("a block no page names is removed at the next publish, a day after its last edit; its published versions stay", async () => {
+    const s = await site();
+    await s.save(BLOCK, '<p>kept</p>');
+    await s.save('gone2026block', '<p>gone</p>');
+    await s.save('fresh2026block', '<p>just typed</p>');
+    await s.page(pageWith(BLOCK));
+    await db.sequelize.query("UPDATE html_blocks SET updated_at = NOW() - INTERVAL '2 days' WHERE workspace_id = :ws AND block_id IN ('gone2026block', :keep)", { replacements: { ws: s.workspace.id, keep: BLOCK } });
+    await s.publish();
+    const left = (await db.HtmlBlock.findAll({ where: { workspaceId: s.workspace.id } })).map((b) => b.blockId).sort();
+    expect(left).toEqual(['fresh2026block', BLOCK].sort());
+    expect(await db.HtmlBlockVersion.count({ where: { workspaceId: s.workspace.id, blockId: BLOCK } })).toBe(1);
   });
 });

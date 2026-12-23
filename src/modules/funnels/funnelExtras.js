@@ -194,6 +194,8 @@ async function saveDraft(workspaceId, funnelId, draft) {
     throw new ValidationError([{ field: 'draft', message: 'The draft is too large to auto-save' }]);
   }
   const funnel = await loadFunnel(workspaceId, funnelId);
+  // A copied "HTML code" section gets its own copy of the code (customCode/htmlBlocks.js).
+  await require('../customCode/htmlBlocks').keepCopies(workspaceId, draft);
   await funnel.update({ draftData: draft, draftUpdatedAt: new Date() });
   return { draftUpdatedAt: funnel.draftUpdatedAt };
 }
