@@ -1094,6 +1094,16 @@ const env = {
     ack: process.env.NODE_ENV !== 'test' && process.env.PUBLIC_API_ACK_ENABLED === 'true',
   },
 
+  // AI assistants (modules/mcp): Claude, ChatGPT and the like connected to a
+  // store over the Model Context Protocol. Off unless exactly "true": every
+  // route answers 404. Under NODE_ENV=test it starts off and a test sets it.
+  mcp: {
+    enabled: process.env.NODE_ENV !== 'test' && process.env.MCP_ENABLED === 'true',
+    // Requests that failed (a wrong or missing key) one address may send per
+    // window. The assistants' own servers share theirs across every store.
+    failuresPerIp: intInRange(process.env.MCP_FAILURES_PER_IP, 300, 1, 100000),
+  },
+
   // Merchant courier accounts (modules/shipping/carriers). The key encrypts
   // the credentials each merchant connects (AES-256-GCM, see
   // core/utils/credentialsCipher.js): 32 bytes, base64. Unset or malformed
