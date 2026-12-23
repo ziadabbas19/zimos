@@ -42,6 +42,8 @@ const { previousWindow, autoUnit, context, csvCell, SHIPPED_STAGES, SHIPMENT_JOI
 const GOVERNORATE_SQL =
   "coalesce(nullif(o.shipping_address_snapshot->>'province', ''), nullif(o.shipping_address_snapshot->>'governorate', ''), nullif(o.shipping_address_snapshot->>'city', ''))";
 const RETURNED = "('returned', 'delivery_failed')";
+/** Still on their way to an end: the units in them are promised, whether held yet or not. */
+const OPEN = "('awaiting_payment', 'pending_confirmation', 'needs_follow_up', 'ready_to_ship', 'shipped', 'out_for_delivery')";
 const EXPORT_LIMIT = 10000;
 const LOW_STOCK_FALLBACK = 5;
 
@@ -304,15 +306,22 @@ const SOLD_SQL = `
            coalesce(sum(i.quantity), 0) AS units,
            coalesce(sum(i.line_total_amount), 0) AS revenue,
            count(DISTINCT ord.id) AS orders,
-           coalesce(sum(i.quantity) FILTER (WHERE ord.stage IN ${RETURNED}), 0) AS returned_units
+           coalesce(sum(i.quantity) FILTER (WHERE ord.stage IN ${RETURNED}), 0) AS returned_units,
+           count(DISTINCT ord.id) FILTER (WHERE ord.stage IN ${OPEN}) AS open_orders
       FROM ord JOIN order_items i ON i.order_id = ord.id
      WHERE ord.sale AND i.product_id IS NOT NULL
      GROUP BY i.product_id`;
 
-/** A product's stock, from its active variants: what can still be sold, and whether it is low or out. */
+/**
+ * A product's stock, from its active variants: what can still be sold, what
+ * is on the shelf and held for orders (the Sharks stock report's balance and
+ * reserved), and whether it is low or out.
+ */
 const STOCK_SQL = `
     SELECT v.product_id,
            sum(GREATEST(v.stock_on_hand - v.reserved_stock, 0))::int AS available,
+           sum(v.stock_on_hand)::int AS on_hand,
+           sum(v.reserved_stock)::int AS reserved,
            bool_and(NOT v.allow_overselling AND v.stock_on_hand - v.reserved_stock <= 0) AS out_of_stock,
            bool_or(NOT v.allow_overselling AND v.stock_on_hand - v.reserved_stock > 0
                    AND v.stock_on_hand - v.reserved_stock <= coalesce(v.low_stock_threshold, ${LOW_STOCK_FALLBACK})) AS low_stock,
@@ -340,6 +349,9 @@ function productRow(r, totalRevenue) {
     returnedUnits: toNumber(r.returned_units),
     share: totalRevenue > 0 ? Math.round((revenue / totalRevenue) * 1000) / 10 : null,
     stock: r.available === null || r.available === undefined ? null : toNumber(r.available),
+    onHand: r.on_hand === null || r.on_hand === undefined ? null : toNumber(r.on_hand),
+    reserved: r.reserved === null || r.reserved === undefined ? null : toNumber(r.reserved),
+    openOrders: toNumber(r.open_orders),
   };
 }
 
@@ -351,7 +363,7 @@ async function getProductsReport(workspaceId, query = {}) {
     // Every product that sold in the range, with its stock.
     run(
       `WITH ord AS (${ORDERS_SQL}), sold AS (${SOLD_SQL}), stock AS (${STOCK_SQL})
-       SELECT sold.*, p.name, p.media, p.status, stock.available
+       SELECT sold.*, p.name, p.media, p.status, stock.available, stock.on_hand, stock.reserved
          FROM sold
          LEFT JOIN products p ON p.id = sold.product_id AND p.workspace_id = :workspaceId
          LEFT JOIN stock ON stock.product_id = sold.product_id
@@ -361,7 +373,7 @@ async function getProductsReport(workspaceId, query = {}) {
     // Active products that sold nothing in the range, newest first.
     run(
       `WITH ord AS (${ORDERS_SQL}), sold AS (${SOLD_SQL}), stock AS (${STOCK_SQL})
-       SELECT p.id AS product_id, p.name, p.media, p.status, 0 AS units, 0 AS revenue, 0 AS orders, 0 AS returned_units, stock.available
+       SELECT p.id AS product_id, p.name, p.media, p.status, 0 AS units, 0 AS revenue, 0 AS orders, 0 AS returned_units, 0 AS open_orders, stock.available, stock.on_hand, stock.reserved
          FROM products p
          LEFT JOIN sold ON sold.product_id = p.id
          LEFT JOIN stock ON stock.product_id = p.id
@@ -456,6 +468,9 @@ async function exportProducts(workspaceId, query = {}) {
     ['orders', 'Orders'],
     ['returnedUnits', 'Returned units'],
     ['stock', 'In stock', (v) => (v === null || v === undefined ? '' : v)],
+    ['onHand', 'On the shelf', (v) => (v === null || v === undefined ? '' : v)],
+    ['reserved', 'Held for orders', (v) => (v === null || v === undefined ? '' : v)],
+    ['openOrders', 'Open orders'],
   ];
   return {
     filename: `zimos-products-${day(report.range.from)}-${day(report.range.to)}.csv`,
