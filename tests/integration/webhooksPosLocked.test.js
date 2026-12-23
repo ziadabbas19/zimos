@@ -168,8 +168,8 @@ describe('a stored delivery about an order locked since', () => {
   it('is not sent again — retry, Redeliver, Resend — and shows hidden in the log', async () => {
     const store = await h.payPerOrderStore({ balance: h.FEE });
     const endpoint = await addEndpoint(store, '/hooks', ['order.created']);
-    const first = await h.placed(store, { contact: { fullName: 'Paid Buyer', phone: '01000006666', email: 'paid@example.com' } });
-    const second = await h.placed(store);
+    const first = await h.placedBefore(store, { contact: { fullName: 'Paid Buyer', phone: '01000006666', email: 'paid@example.com' } });
+    const second = await h.placedBefore(store);
     await pass();
     expect(receiver.received.filter((r) => r.json.data.order.id === second.id)).toHaveLength(1);
 

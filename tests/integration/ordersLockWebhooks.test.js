@@ -70,8 +70,8 @@ describe('a locked order and its webhooks', () => {
   it('sent before, then locked and changed meanwhile: a top-up sends one status change, never a second created', async () => {
     const store = await h.payPerOrderStore({ balance: h.FEE });
     await addEndpoint(store);
-    const first = await h.placed(store);
-    const second = await h.placed(store);
+    const first = await h.placedBefore(store);
+    const second = await h.placedBefore(store);
     await pass();
     expect((await sentAbout(store, second.id)).map(([type]) => type)).toEqual(['order.created']);
 

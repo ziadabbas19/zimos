@@ -23,9 +23,11 @@ const { AppError } = require('../../core/errors/AppError');
  *       paid, or a free order used), or reached it before that column
  *       existed (contact_lock null);
  *   (c) the order never reached its confirmed stage — pending, or cancelled
- *       or rejected before it was confirmed — and the store pays per order
- *       and can pay the fee now (a free order left, or a balance of at least
- *       one fee);
+ *       or rejected before it was confirmed — its fee is not already due,
+ *       and the store pays per order and can pay the fee now (a free order
+ *       left, or a balance of at least one fee). An order that came in with
+ *       its fee unpaid is 'due' (confirmFeeService.markOnArrival) and opens
+ *       when that fee is taken, not when the balance merely could;
  *   (d) its pay-per-order fee was charged when it was placed (before the
  *       switch) and not given back: wallet_ledger_entries, read when asked.
  * Otherwise it is locked. A funnel add-on placed as its own order (source
@@ -115,7 +117,7 @@ function ownVisibility(ctx, order) {
   if (order.contactLock === 'unlocked') return true;
   if (order.contactLock == null && reachedConfirmation(order)) return true;
   // (c) A cancelled or rejected order that was never confirmed counts as pending (Ziad, 2026-10-25).
-  if (ctx.mode === 'pay_per_order' && ctx.canPay && !reachedConfirmation(order)) return true;
+  if (ctx.mode === 'pay_per_order' && ctx.canPay && order.contactLock !== 'due' && !reachedConfirmation(order)) return true;
   return false;
 }
 
@@ -196,7 +198,7 @@ function visibleSql(ctx, alias = 'o') {
     const reached = `(${a}.confirmation_state = 'confirmed' OR (${a}.payment_method <> 'cod' AND ${a}.financial_state IN ${PAID_STATES_SQL}))`;
     // COALESCE: a null contact_lock must give false here, never NULL, so NOT (...) still counts the row.
     const arms = [`COALESCE(${a}.contact_lock, '') = 'unlocked'`, `(${a}.contact_lock IS NULL AND ${reached})`];
-    if (ctx.mode === 'pay_per_order' && ctx.canPay) arms.push(`(NOT ${reached})`);
+    if (ctx.mode === 'pay_per_order' && ctx.canPay) arms.push(`(COALESCE(${a}.contact_lock, '') <> 'due' AND NOT ${reached})`);
     arms.push(placingFeePaidSql(a));
     return `(${arms.join(' OR ')})`;
   };
@@ -468,8 +470,7 @@ async function subjectLocked(workspaceId, subject) {
  * GET /workspaces/:id/orders/locked-summary — what the dashboard's banner
  * says: how many open orders are locked and what they are worth (per
  * currency), and the store's standing. Closed orders are not counted. A
- * 'due' order paid online counts while the store cannot pay (it is visible
- * once its fee is taken).
+ * 'due' order counts until its fee is taken.
  */
 async function lockedSummary(workspaceId) {
   const ctx = await contextFor(workspaceId);
@@ -481,7 +482,7 @@ async function lockedSummary(workspaceId) {
     ...(ctx.mode === 'pay_per_order' ? { fee: ctx.fee, balance: ctx.balance, freeLeft: ctx.freeLeft, currency: ctx.currency } : {}),
   };
   if (isOpenContext(ctx)) return { ...base, count: 0, due: 0, totals: [] };
-  // `due`: paid online with the fee still owed — settled by POST /orders/locked/settle once it can pay.
+  // `due`: come in (or paid online) with the fee still owed — settled by POST /orders/locked/settle once it can pay.
   const rows = await db.sequelize.query(
     `SELECT o.currency, COUNT(*)::int AS count, COALESCE(SUM(o.total_amount), 0)::bigint AS amount,
             COUNT(*) FILTER (WHERE o.contact_lock = 'due')::int AS due

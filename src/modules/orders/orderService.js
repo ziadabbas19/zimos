@@ -38,6 +38,7 @@ const { resolveCustomizations, attachUploads } = require('../catalog/customField
 const { presentOrderItems } = require('../customerUploads/customerUploadService');
 const { orderBumpUnavailable } = require('../checkout/orderBump');
 const wallet = require('../billing/walletService');
+const confirmFee = require('../billing/confirmFeeService');
 const orderLock = require('./orderLock');
 const outbox = require('../../core/outbox/outbox');
 const orderMeta = require('./orderMetaService');
@@ -802,6 +803,10 @@ async function createOrder(workspaceId, payload, req, options = {}) {
     // last lock (billing/walletService). Refused past the overdraft, which
     // rolls the whole order back: 402 in the dashboard, 423 for a shopper.
     if (chargeFee) await wallet.chargeOrderFee(order, { staff: Boolean(req.user) }, transaction);
+    // With locked orders on it refuses nothing: every order that comes in owes
+    // the fee, taken once this commits (billing/confirmFeeService). An order
+    // waiting for its online payment comes in when the payment lands.
+    if (chargeFee && !awaitingPayment) await confirmFee.markOnArrival(order, transaction);
 
     await recordAudit({
       workspaceId,

@@ -104,6 +104,7 @@ describe('GET /plans/public — the pay-per-order plan', () => {
       feePerOrder: 500,
       freeOrders: 10,
       feeChargedAt: 'placement',
+      feeGivenBack: true,
     });
   });
 
@@ -116,11 +117,11 @@ describe('GET /plans/public — the pay-per-order plan', () => {
     expect((await getPublic()).body.payPerOrder.freeOrders).toBe(0);
   });
 
-  it('says the fee is taken at confirmation while ORDERS_LOCK_ENABLED is on', async () => {
+  it('says the fee is taken as the order comes in and kept while ORDERS_LOCK_ENABLED is on', async () => {
     env.wallet.enabled = true;
     env.ordersLock.enabled = true;
     await feePlan();
-    expect((await getPublic()).body.payPerOrder.feeChargedAt).toBe('confirmation');
+    expect((await getPublic()).body.payPerOrder).toMatchObject({ feeChargedAt: 'placement', feeGivenBack: false });
   });
 
   it.each([

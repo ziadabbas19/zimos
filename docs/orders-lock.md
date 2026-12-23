@@ -1,4 +1,4 @@
-# Locked orders and the fee at confirmation
+# Locked orders and the fee of every order
 
 Behind `ORDERS_LOCK_ENABLED` (only `true` turns it on). Off, nothing below
 happens: nothing is hidden, the pay-per-order fee is charged when the order is
@@ -25,8 +25,10 @@ screenshot — are shown to the merchant when
   (`contact_lock = 'unlocked'`), or reached it before the column existed
   (`contact_lock` null);
 - (c) the order never reached its confirmed stage — pending, or cancelled or
-  rejected before it was confirmed — the store pays per order, and it can pay
-  the fee now (a free order left, or a balance of at least one fee);
+  rejected before it was confirmed — its fee is not already `due`, the store
+  pays per order, and it can pay the fee now (a free order left, or a balance
+  of at least one fee): an order from before the fee moved to the arrival, or
+  one waiting for its online payment;
 - (d) its fee was charged when it was placed (before the switch,
   `order_fee` / `order_fee_recharge` on `wallet_ledger_entries`) and not given
   back since (`order_fee_reversal`): read from the ledger when asked, nothing
@@ -52,9 +54,25 @@ page. A suspension by Zimos still closes it.
 
 ## The fee
 
-Taken once, when the order reaches its confirmed stage, never when it is
-placed (`walletService.chargeOrderFee` does nothing while the switch is on, so
-a shopper is never refused for the balance).
+Taken once from every order that comes in, confirmed or not
+(`confirmFeeService.markOnArrival`). `walletService.chargeOrderFee`, which
+refuses an order, does nothing while the switch is on: a shopper is never
+refused for the balance.
+
+- **As the order comes in** (`orderService.createOrder`, and a shopper who
+  switches to cash on delivery): `contact_lock` is `due` with the order, and
+  the fee is taken right after that commits, which makes it `unlocked`.
+- **When the balance cannot pay:** the order stays `due`, its customer hidden,
+  until a credit to the balance pays for it, oldest first. The balance being
+  able to pay does not show it: only its fee does.
+- **An order paid online** comes in when its payment lands; one that never
+  gets paid owes nothing.
+- **None on arrival:** staff's own test order (`is_test`), a funnel add-on,
+  a store on another plan. They, and the orders pending when the fee moved
+  here from the confirmation, pay when confirmed if the store pays per order
+  then.
+- **A `due` order cancelled or rejected** before its fee was taken owes
+  nothing and stays hidden.
 
 - Free orders first (`wallet_free_orders` + the console's grants): an entry
   with cash 0 and `free_orders_delta` -1.
@@ -65,19 +83,19 @@ a shopper is never refused for the balance).
   wallet row (`FOR UPDATE`, the last lock); the key is
   `order_confirm_fee:<order>`; `wallet_ledger_entries_confirm_fee_once` is a
   unique index on `(order_id, entry_type)` for the type.
-- An order that paid a fee when it was placed (before the switch) pays nothing
-  more when confirmed, and shows while pending (rule (d)).
+- An order that paid on arrival, or when it was placed (before the switch),
+  pays nothing more when confirmed, and shows while pending (rule (d)).
 - A funnel add-on placed as its own order pays no fee once the order it was
   added to is settled (`contact_lock = 'unlocked'`, or confirmed before the
   column existed). While that order is still pending — visible for now by
   rule (c) only — the add-on pays its own fee like any order: confirming the
   add-on alone never opens the shared customer for good.
-- Never given back: an order cancelled, rejected or returned after its
-  confirmation keeps its fee (`walletService.reverseOrderFee` skips it). A fee
+- Never given back: an order cancelled, rejected or returned keeps its fee,
+  confirmed or not (`walletService.reverseOrderFee` skips it). A fee
   taken at placing for an order never confirmed is still given back, as
   before. `rechargeOrderFee` does nothing while the switch is on.
 
-Where an order is confirmed, all through the two setters of
+Where an order that has not paid yet is confirmed, all through the two setters of
 `orders/orderStateService.js`:
 
 | Path | Setter | When the fee cannot be paid |
@@ -309,8 +327,7 @@ them again.
 
 Off after a time on, nothing is charged for what happened while it was on:
 
-- orders placed while it was on paid no fee when placed (it moved to
-  confirmation), and one confirmed after it is off goes through
+- a fee taken while it was on is kept, and a `due` order confirmed after it is off goes through
   `settleOnConfirmation`'s "switch off" answer (`unlocked`, no fee);
 - `due` orders stay `due` in the database with no fee taken; they show,
   since nothing is locked while it is off;

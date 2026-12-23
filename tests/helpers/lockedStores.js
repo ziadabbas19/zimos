@@ -106,6 +106,16 @@ async function placed(store, opts) {
   return res.body.order;
 }
 
+/** An order from before the fee moved to the arrival: nothing taken for it, contact_lock null. */
+async function placedBefore(store, opts) {
+  env.wallet.enabled = false;
+  try {
+    return await placed(store, opts);
+  } finally {
+    env.wallet.enabled = true;
+  }
+}
+
 const confirm = (store, orderId) =>
   request(app).post(`/api/v1/workspaces/${store.wid}/orders/${orderId}/confirmation`).set(bearer(store.token)).send({});
 
@@ -136,6 +146,7 @@ module.exports = {
   staffOrder,
   shopperOrder,
   placed,
+  placedBefore,
   confirm,
   getOrder,
   balanceOf,
