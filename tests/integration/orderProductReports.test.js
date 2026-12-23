@@ -120,6 +120,30 @@ describe('the orders report', () => {
     expect(k.orders.previous).toBeNull();
   });
 
+  it('leaves a parcel still on its way, and visits that never were, out of the rates', async () => {
+    const s = await seeded();
+    // c is with the courier again: a delivered, b and f came back.
+    await db.Shipment.update({ status: 'in_transit' }, { where: { orderId: s.ids.c } });
+    const k = (await s.api('/orders-overview').query({ ...range(), compare: 'none' })).body.report.kpis;
+    expect([k.deliveryRate.value, k.returnRate.value]).toEqual([33.3, 66.7]);
+
+    const sales = (await s.api('/sales').query({ ...range(), compare: 'none' })).body.report.kpis;
+    expect([sales.deliveryRate.value, sales.returnRate.value]).toEqual([33.3, 66.7]);
+
+    // The summary page says the same, whether an order was refused on the call or cancelled.
+    await db.Order.update({ confirmationState: 'confirmed' }, { where: { id: [s.ids.a, s.ids.b, s.ids.c, s.ids.f] } });
+    const { from, to } = range();
+    const summary = await request(app).get(`/api/v1/workspaces/${s.ws}/analytics/summary`).set(bearer(s.auth.accessToken)).query({ from, to });
+    const { kpis } = (await s.api('/sales').query({ from, to, compare: 'none' })).body.report;
+    expect(summary.body.summary.rates.confirmation).toBe(kpis.confirmationRate.value);
+
+    // The orders were made without a visit: two visits, one of which ordered, convert at a half.
+    const event = (sessionKey, eventName) => ({ workspaceId: s.ws, visitorId: sessionKey, eventName });
+    await db.AnalyticsEvent.bulkCreate([event('v1', 'page_view'), event('v2', 'page_view'), event('v2', 'purchase')]);
+    const visited = (await s.api('/sales').query({ ...range(), compare: 'none' })).body.report;
+    expect(visited.kpis.conversionRate.value).toBe(50);
+  });
+
   it('has the Orders page tab counts for the same days, status by status', async () => {
     const s = await seeded();
     const { from, to } = range();

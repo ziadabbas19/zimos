@@ -27,6 +27,8 @@ const { PERMISSIONS } = require('../../../core/security/permissions');
 
 const LIMIT = 500;
 const RETURNED = "('returned', 'delivery_failed')";
+/** The parcels that ended: a rate leaves out the ones still on their way. */
+const ENDED = "('delivered', 'returned', 'delivery_failed')";
 const { FINANCIAL_REPORTS_VIEW, ORDERS_VIEW, CUSTOMERS_VIEW } = PERMISSIONS;
 
 // A report over time runs twice: once in its buckets, once with the whole range
@@ -438,11 +440,11 @@ const REPORTS = {
          g AS (
            SELECT ${LOCAL('created_at')} AS b, count(*) FILTER (WHERE stage IN ${RETURNED}) AS n,
                   sum(total) FILTER (WHERE stage IN ${RETURNED}) AS lost, count(*) FILTER (WHERE NOT live) AS cancelled,
-                  count(*) FILTER (WHERE stage IN ${SHIPPED_STAGES}) AS shipped
+                  count(*) FILTER (WHERE stage IN ${ENDED}) AS ended
              FROM ord GROUP BY 1),
          buckets AS (${BUCKETS})
     SELECT ${BUCKET}, coalesce(g.lost, 0) AS "returnedSales", coalesce(g.n, 0) AS "returnedOrders", coalesce(g.cancelled, 0) AS cancelled,
-           g.n * 100.0 / nullif(g.shipped, 0) AS "returnRate"
+           g.n * 100.0 / nullif(g.ended, 0) AS "returnRate"
       FROM buckets LEFT JOIN g ON g.b = buckets.b ORDER BY buckets.b`,
   },
   sales_by_customer: {
@@ -864,7 +866,7 @@ const REPORTS = {
     sql: ({ ORDERS }) => `
     WITH ord AS (${ORDERS})
     SELECT carrier, count(*) AS shipped, count(*) FILTER (WHERE stage = 'delivered') AS delivered,
-           count(*) FILTER (WHERE stage = 'delivered') * 100.0 / count(*) AS "deliveryRate",
+           count(*) FILTER (WHERE stage = 'delivered') * 100.0 / nullif(count(*) FILTER (WHERE stage IN ${ENDED}), 0) AS "deliveryRate",
            ${MEDIAN(HOURS('shipped_at', 'delivered_at'), 'delivered_at >= shipped_at')} AS "toDeliver",
            percentile_cont(0.9) WITHIN GROUP (ORDER BY ${HOURS('shipped_at', 'delivered_at')}) FILTER (WHERE delivered_at >= shipped_at) AS slowest
       FROM ord WHERE stage IN ${SHIPPED_STAGES} AND carrier IS NOT NULL GROUP BY 1 ORDER BY 2 DESC, 1`,
@@ -876,7 +878,7 @@ const REPORTS = {
     SELECT coalesce(o.risk_level, 'unknown') AS risk, count(*) AS orders, sum(ord.total) AS sales,
            count(*) FILTER (WHERE NOT ord.live) AS cancelled, count(*) FILTER (WHERE NOT ord.live) * 100.0 / count(*) AS "cancelRate",
            count(*) FILTER (WHERE ord.stage IN ${RETURNED}) * 100.0
-             / nullif(count(*) FILTER (WHERE ord.stage IN ${SHIPPED_STAGES}), 0) AS "returnRate"
+             / nullif(count(*) FILTER (WHERE ord.stage IN ${ENDED}), 0) AS "returnRate"
       FROM ord JOIN orders o ON o.id = ord.id GROUP BY 1 ORDER BY 2 DESC, 1`,
   },
   cancel_reasons: {

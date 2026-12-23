@@ -20,15 +20,15 @@ const base = require('../currencies/baseAmounts');
  *                     test orders excluded
  *   sales             totalAmount of those orders that are not cancelled
  *   AOV               sales ÷ orders that are not cancelled
- *   confirmation rate confirmed COD orders ÷ COD orders (only COD has a call)
- *   delivery rate     delivered ÷ orders that left with a courier
- *   conversion rate   orders ÷ visits
+ *   confirmation rate confirmed COD orders ÷ COD orders whose call ended (only COD has a call)
+ *   delivery rate     delivered ÷ parcels that ended (arrived, came back, could not be delivered)
+ *   conversion rate   visits that ended in an order ÷ visits
  *   lost rate         abandoned checkouts ÷ visits
  */
 
 const MAX_RANGE_DAYS = 366;
 const DEFAULT_DAYS = 7;
-const SHIPPED_STAGES = "('shipped', 'out_for_delivery', 'delivery_failed', 'delivered', 'returned')";
+const ENDED_STAGES = "('delivered', 'returned', 'delivery_failed')";
 
 function validTimeZone(tz) {
   try {
@@ -87,9 +87,9 @@ async function collectWindow(workspaceId, { start, end, tz, funnelId }) {
       count(*) FILTER (WHERE live) AS live_orders,
       coalesce(sum(total_amount) FILTER (WHERE live), 0) AS sales,
       count(*) FILTER (WHERE is_new) AS new_orders,
-      count(*) FILTER (WHERE payment_method = 'cod') AS cod_orders,
+      count(*) FILTER (WHERE payment_method = 'cod' AND (confirmation_state = 'confirmed' OR NOT live)) AS decided,
       count(*) FILTER (WHERE payment_method = 'cod' AND confirmation_state = 'confirmed') AS confirmed,
-      count(*) FILTER (WHERE stage IN ${SHIPPED_STAGES}) AS shipped,
+      count(*) FILTER (WHERE stage IN ${ENDED_STAGES}) AS ended,
       count(*) FILTER (WHERE stage = 'delivered') AS delivered`;
   // A funnel checkout stores its funnel in the session's attribution.
   const lostFunnel = funnelId ? "AND c.attribution->>'funnelId' = :funnelId" : '';
@@ -180,14 +180,14 @@ async function collectWindow(workspaceId, { start, end, tz, funnelId }) {
       crossSellAdds: toNumber(eventTotals.cross_sell),
       newOrders: toNumber(orderTotals.new_orders),
       lostOrders: lost,
-      conversionRate: rate(orders, visits),
+      conversionRate: rate(toNumber(eventTotals.purchase_sessions), visits),
       lostRate: rate(lost, visits),
       netProfit: toNumber(profit.items_revenue) - toNumber(profit.cost) - toNumber(profit.deductions),
       newCustomers: toNumber(customers.new_customers),
       returningCustomers: toNumber(customers.returning_customers),
       leads: toNumber(eventTotals.leads),
-      confirmationRate: rate(toNumber(orderTotals.confirmed), toNumber(orderTotals.cod_orders)),
-      deliveryRate: rate(toNumber(orderTotals.delivered), toNumber(orderTotals.shipped)),
+      confirmationRate: rate(toNumber(orderTotals.confirmed), toNumber(orderTotals.decided)),
+      deliveryRate: rate(toNumber(orderTotals.delivered), toNumber(orderTotals.ended)),
     },
     funnelSessions: {
       visits,

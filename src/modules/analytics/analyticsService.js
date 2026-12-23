@@ -196,7 +196,7 @@ async function getSummary(workspaceId, query = {}) {
   const orders = await db.Order.findAll({
     where: { workspaceId, createdAt: { [Op.gte]: start, [Op.lt]: end } },
     attributes: [
-      'id', 'createdAt', 'currency', 'confirmationState', 'fulfillmentState', 'financialState', 'cancelledAt',
+      'id', 'createdAt', 'currency', 'confirmationState', 'fulfillmentState', 'financialState', 'cancelledAt', 'paymentMethod',
       'subtotalAmount', 'discountAmount', 'shippingAmount', 'totalAmount', 'amountPaid', 'amountRefunded',
     ],
     include: [
@@ -212,6 +212,8 @@ async function getSummary(workspaceId, query = {}) {
   const counts = { placed: 0, pending: 0, confirmed: 0, rejected: 0, unreachable: 0, postponed: 0, cancelled: 0, delivered: 0, returned: 0 };
   const revenue = { gross: 0, delivered: 0, collected: 0, refunded: 0, shippingCharged: 0, discounts: 0 };
   const profit = { productCost: 0, deliveredItemsRevenue: 0, costedQuantity: 0, deliveredQuantity: 0 };
+  // COD calls that ended, a yes or a no (a refused order is also a cancelled one); one not answered yet is tried again.
+  const calls = { confirmed: 0, declined: 0 };
   const series = new Map();
   const products = new Map();
 
@@ -226,6 +228,10 @@ async function getSummary(workspaceId, query = {}) {
     // Every amount in the store's base currency (currencies/baseAmounts.js).
     const total = base.total(o);
     counts.placed += 1;
+    if (o.paymentMethod === 'cod') {
+      if (o.confirmationState === 'confirmed') calls.confirmed += 1;
+      else if (!active) calls.declined += 1;
+    }
     if (cancelled) counts.cancelled += 1;
     else counts[o.confirmationState] = (counts[o.confirmationState] || 0) + 1;
     if (o.fulfillmentState === 'fulfilled') counts.delivered += 1;
@@ -268,7 +274,6 @@ async function getSummary(workspaceId, query = {}) {
   }
 
   const activeCount = counts.placed - counts.cancelled - counts.rejected;
-  const decided = counts.confirmed + counts.rejected + counts.unreachable;
   const grossProfit = profit.deliveredItemsRevenue - revenue.discounts - profit.productCost - revenue.refunded;
 
   // Mutates `series` (adds per-day sessions), so it runs before the array is built.
@@ -279,8 +284,8 @@ async function getSummary(workspaceId, query = {}) {
     currency: (workspace && workspace.defaultCurrency) || (orders[0] && orders[0].currency) || 'EGP',
     orders: counts,
     rates: {
-      confirmation: rate(counts.confirmed, decided),
-      delivery: rate(counts.delivered, counts.confirmed),
+      confirmation: rate(calls.confirmed, calls.confirmed + calls.declined),
+      delivery: rate(counts.delivered, counts.delivered + counts.returned),
       return: rate(counts.returned, counts.delivered + counts.returned),
     },
     revenue: { ...revenue, averageOrderValue: activeCount > 0 ? Math.round(revenue.gross / activeCount) : 0 },
