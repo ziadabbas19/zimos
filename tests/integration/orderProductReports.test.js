@@ -237,6 +237,11 @@ describe('the products report', () => {
     expect(r.topByRevenue[0].productId).toBe(s.second.product.id);
     expect(r.topByUnits[0].productId).toBe(s.product.id);
     expect(r.lowestSellers[0].productId).toBe(s.second.product.id);
+    // As the Sharks stock report: on the shelf, held for orders, and the orders still open.
+    // e (pending) holds the second product's 3: all of it on the shelf, none left to sell.
+    expect(second).toEqual(expect.objectContaining({ onHand: 3, reserved: 3, stock: 0, openOrders: 1 }));
+    // The first product's four orders all reached an end.
+    expect(first.openOrders).toBe(0);
   });
 
   it('rolls variants up to their product, lists products with no sales, and shows low and out of stock', async () => {
@@ -276,7 +281,7 @@ describe('the products report', () => {
     const res = await s.api('/products-overview/export').query(range());
     expect(res.status).toBe(200);
     const lines = res.text.replace(/^﻿/, '').trim().split('\r\n');
-    expect(lines[0]).toBe('Product,Units sold,Revenue,Share of revenue %,Orders,Returned units,In stock');
+    expect(lines[0]).toBe('Product,Units sold,Revenue,Share of revenue %,Orders,Returned units,In stock,On the shelf,Held for orders,Open orders');
     expect(lines.some((l) => l.includes(',750.00,60.0,'))).toBe(true);
   });
 });
