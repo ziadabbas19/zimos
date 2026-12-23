@@ -7,6 +7,7 @@ const { requirePermission } = require('../../core/middleware/rbac');
 const { idempotent } = require('../../core/middleware/idempotency');
 const { PERMISSIONS } = require('../../core/security/permissions');
 const { requireLive } = require('../../core/middleware/subscriptionGuard');
+const { requireStoreFeature } = require('../../core/middleware/storeFeatures');
 const controller = require('./orderController');
 const schemas = require('./orderValidation');
 const exportController = require('./orderExportController');
@@ -37,6 +38,19 @@ router.get('/pipeline', validate(schemas.pipeline), requirePermission(PERMISSION
 // not (billing/confirmFeeService.settleDue). Before '/:orderId' too.
 router.get('/locked-summary', validate(schemas.lockedSummary), requirePermission(PERMISSIONS.ORDERS_VIEW), controller.lockedSummary);
 router.post('/locked/settle', validate(schemas.settleLocked), requirePermission(PERMISSIONS.ORDERS_MANAGE), controller.settleLocked);
+// How likely each order on the page is to be delivered (risk/deliveryOdds.js,
+// STORE_FEATURES delivery_odds). Before '/:orderId' too.
+const deliveryOdds = require('../risk/deliveryOdds');
+router.get(
+  '/delivery-odds',
+  requireStoreFeature('delivery_odds'),
+  validate(deliveryOdds.schema),
+  requirePermission(PERMISSIONS.ORDERS_VIEW),
+  deliveryOdds.handler
+);
+// The products' pictures on a page of the list (orderPictures.js). Before '/:orderId' too.
+const pictures = require('./orderPictures');
+router.get('/pictures', validate(pictures.schema), requirePermission(PERMISSIONS.ORDERS_VIEW), pictures.handler);
 // The orders list as a CSV file, and the columns it can carry. Before
 // '/:orderId' for the same reason as '/pipeline'.
 router.get('/export/columns', validate(exportSchemas.columns), requirePermission(PERMISSIONS.ORDERS_VIEW), exportController.columns);
