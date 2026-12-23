@@ -58,6 +58,10 @@ describe('public order tracking', () => {
       { productNameSnapshot: 'Test Product', quantity: 2, lineTotalAmount: '30000' },
     ]);
     expect(typeof res.body.result.shippingAmount).toBe('string');
+    // A store with no shipping price: the call settles it, and once confirmed the zero is what it costs.
+    expect(res.body.result.shippingPending).toBe(true);
+    await db.Order.update({ confirmationState: 'confirmed' }, { where: { id: order.id } });
+    expect((await track(workspace.id, { phone: NORMALIZED_PHONE, number: order.orderNumber })).body.result.shippingPending).toBe(false);
     expect(new Date(res.body.result.updatedAt).toString()).not.toBe('Invalid Date');
 
     // nothing beyond the tracking shape reaches the shopper
@@ -72,6 +76,7 @@ describe('public order tracking', () => {
       'orderNumber',
       'shipment',
       'shippingAmount',
+      'shippingPending',
       'stage',
       'state',
       'steps',
