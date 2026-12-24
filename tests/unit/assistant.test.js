@@ -72,7 +72,7 @@ describe('the assistant', () => {
     expect(answer).toEqual({ text: 'عندك مسارين.', guide: 'add-product', links: [], next: ['وأنهي أحسن؟'], support: false });
     const [first, second] = asked.map((a) => a.body);
     expect(first.model).toBe(env.assistant.model);
-    expect(first.system[0].text).toContain('دوس «منتج جديد».');
+    expect(first.system[0].text).toContain('اضغط «منتج جديد».');
     expect(first.system[1].text).toContain('/orders');
     // The model's own turn goes back whole, then the tool's answer.
     expect(second.messages[1].content[0]).toEqual({ type: 'thinking', thinking: '', signature: 'sig' });
