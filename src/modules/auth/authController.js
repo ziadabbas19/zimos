@@ -139,8 +139,8 @@ const listSessions = [
   }),
 ];
 
-// `suggestedUsername` only for an account with no username yet (made through
-// Google): the dashboard asks its owner to pick one, starting from this.
+// `suggestedUsername` only for an account with no username (an older one made
+// through Google): a free one to offer its owner.
 // `needsPlan`: an account made through Google while a plan is required, that
 // has not chosen one — the dashboard asks for it before anything else.
 // `confirmed`: its email (or phone) is confirmed; until it is, starting a
