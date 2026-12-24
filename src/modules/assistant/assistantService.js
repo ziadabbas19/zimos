@@ -124,14 +124,17 @@ function providerError(err, req) {
   return unavailable();
 }
 
-/** Counts the question before it is asked, so several at once cannot pass the limit together. */
+/** Counts the question before it is asked, one of a store's at a time (the lock), so several at once cannot pass the limit together. */
 async function countQuestion(workspaceId) {
   const now = new Date();
   const since = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
   const limit = env.assistant.dailyLimit;
-  const used = await db.AiUsage.count({ where: { workspaceId, type: USAGE_TYPE, createdAt: { [Op.gte]: since } } });
-  if (used >= limit) throw new AppError('ASSISTANT_LIMIT', 'Today\'s questions to the assistant are used up. Try again tomorrow.', 429, { limit, used });
-  return db.AiUsage.create({ workspaceId, type: USAGE_TYPE, provider: 'claude' });
+  return db.sequelize.transaction(async (transaction) => {
+    await db.sequelize.query('SELECT pg_advisory_xact_lock(hashtext(:key))', { replacements: { key: `assistant.limit:${workspaceId}` }, transaction });
+    const used = await db.AiUsage.count({ where: { workspaceId, type: USAGE_TYPE, createdAt: { [Op.gte]: since } }, transaction });
+    if (used >= limit) throw new AppError('ASSISTANT_LIMIT', 'Today\'s questions to the assistant are used up. Try again tomorrow.', 429, { limit, used });
+    return db.AiUsage.create({ workspaceId, type: USAGE_TYPE, provider: 'claude' }, { transaction });
+  });
 }
 
 async function converse({ system, tools, messages, schema, spent, signal }, req) {
