@@ -11,18 +11,20 @@ const { toolsFor, describe } = require('./storeTools');
 
 /**
  * The dashboard's assistant: a member's question, answered by Claude from the
- * written guides (guides.json) and from the store itself, read through the
+ * written guides (guides.json), the short answers around them (answers.json)
+ * and from the store itself, read through the
  * tools their permissions open (storeTools.js). It changes nothing, and
  * nothing of the conversation is stored: only that a question was asked and
  * what it cost (ai_usage).
  *
- * guides.json is the dashboard's own help text, written out by
+ * Both files are the dashboard's own help text, written out by
  * apps/merchant-dashboard/scripts/export-help-guides.mjs in the frontend
- * repository. Run it again when helpTopics.ts changes.
+ * repository. Run it again when helpTopics.ts or helpReplies.ts changes.
  */
 
 const { Op } = db.Sequelize;
 const GUIDES = require('./guides.json');
+const ANSWERS = require('./answers.json');
 const RULES = fs.readFileSync(path.join(__dirname, 'prompt.md'), 'utf8').replace(/\r\n/g, '\n').trim();
 
 const USAGE_TYPE = 'assistant';
@@ -47,10 +49,11 @@ function anthropic() {
   return client;
 }
 
-/** The rules and the guides in the member's language: the same text for every store, so it is read from the cache. */
+/** The rules, the guides and the short answers in the member's language: the same text for every store, so it is read from the cache. */
 function systemText(locale, guides) {
   const written = guides.map((g) => `## ${g.id} (page ${g.to})\n${g.question[locale]}\n${g.steps[locale].map((s, i) => `${i + 1}. ${s}`).join('\n')}`);
-  return `${RULES}\n\n# Guides\n\n${written.join('\n\n')}`;
+  const short = ANSWERS.map((a) => `- ${a.question[locale]}\n${a.answer[locale]}`);
+  return `${RULES}\n\n# Guides\n\n${written.join('\n\n')}\n\n# Short answers\n\n${short.join('\n')}`;
 }
 
 const answerSchema = (guides) => ({
@@ -209,4 +212,4 @@ async function ask(req, { question, history, locale, page, guides: on }) {
   }
 }
 
-module.exports = { ask, clean, MAX_TURNS, MAX_QUESTION, MAX_ANSWER, USAGE_TYPE };
+module.exports = { ask, clean, systemText, MAX_TURNS, MAX_QUESTION, MAX_ANSWER, USAGE_TYPE };

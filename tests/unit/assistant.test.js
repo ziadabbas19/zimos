@@ -12,7 +12,7 @@ const logger = require('../../src/core/utils/logger');
 const { ALL_PERMISSIONS, PERMISSIONS: P } = require('../../src/core/security/permissions');
 const GUIDES = require('../../src/modules/assistant/guides.json');
 const { ALL, toolsFor, describe: described } = require('../../src/modules/assistant/storeTools');
-const { ask, clean } = require('../../src/modules/assistant/assistantService');
+const { ask, clean, systemText } = require('../../src/modules/assistant/assistantService');
 
 const ANSWER = { text: 'عندك مسارين.', guide: null, links: [], next: [], support: false };
 const says = (answer, extra = {}) => ({ stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(answer) }], ...extra });
@@ -108,6 +108,14 @@ describe('the assistant', () => {
       { role: 'assistant', content: '١٢ أوردر' },
       { role: 'user', content: 'والشهر اللي فات؟' },
     ]);
+  });
+
+  it('knows the short answers in the member\'s language, and how to be spoken to', () => {
+    const answer = require('../../src/modules/assistant/answers.json').find((a) => a.id === 'delivery-rate');
+    expect(systemText('ar', [])).toContain(answer.answer.ar);
+    expect(systemText('ar', [])).not.toContain(answer.answer.en);
+    expect(systemText('en', [])).toContain(answer.answer.en);
+    expect(systemText('en', [])).toContain('مساء النور');
   });
 
   it('stops at the store\'s questions for the day without asking anyone', async () => {
