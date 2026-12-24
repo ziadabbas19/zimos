@@ -1,6 +1,7 @@
 'use strict';
 
 const Joi = require('joi');
+const latinLetters = require('./latinLetters');
 
 /**
  * Workspace slug rules — one place, because the slug is the store's public
@@ -119,14 +120,15 @@ function suffixSlug(base, suffix) {
 }
 
 function toWorkspaceSlug(name) {
-  const slug = String(name == null ? '' : name)
+  // An Arabic name in Latin letters, as a product's address has it ("متجر سارة" → "mtgr-sara").
+  const slug = latinLetters(name == null ? '' : name)
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, SLUG_MAX)
     .replace(/-+$/, ''); // the slice may have left a trailing hyphen
 
-  if (slug.length === 0) return 'shop'; // e.g. a name with no latin characters
+  if (slug.length === 0) return 'shop'; // e.g. a name of symbols only
   if (slug.length < SLUG_MIN) return `${slug}-store`;
   return slug;
 }
