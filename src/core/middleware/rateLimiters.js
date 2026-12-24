@@ -575,6 +575,19 @@ const productBulkDeleteLimiter = createUserLimiter({
 });
 
 /*
+ * A question to the dashboard's assistant (POST /workspaces/:ws/assistant):
+ * each one is paid for. Per signed-in user, under the store's daily limit.
+ */
+const ASSISTANT_QUESTIONS_PER_MINUTE = 10;
+
+const assistantLimiter = createUserLimiter({
+  prefix: 'assistant',
+  windowMs: 60 * 1000,
+  max: ASSISTANT_QUESTIONS_PER_MINUTE,
+  skip,
+});
+
+/*
  * A pasted share link (GET /workspaces/:ws/video-link): each one asks another
  * site where it leads. Per signed-in user.
  */
@@ -824,5 +837,6 @@ module.exports = {
   PRODUCT_BULK_DELETES_PER_MINUTE,
   productBulkDeleteLimiter,
   videoLinkLimiter,
+  assistantLimiter,
   createUserLimiter,
 };
