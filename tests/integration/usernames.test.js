@@ -67,7 +67,7 @@ describe('usernames at sign-up', () => {
     expect((await register({ username: 'a_b.c1' })).status).toBe(201);
   });
 
-  it('gives one from the email to a sign-up that sends none (an older client)', async () => {
+  it('gives one from the email to a sign-up that sends none, as the form does', async () => {
     const res = await request(app)
       .post('/api/v1/auth/register')
       .send({ phone: '01012345678', email: `hana.k+shop${Date.now()}@example.com`, password: 'Passw0rd!123', fullName: 'Hana' });
@@ -133,7 +133,7 @@ describe('changing a username', () => {
 });
 
 describe('accounts made through Google', () => {
-  it('start with no username, get a suggestion, and choose one freely', async () => {
+  it('get one from the email at once, and can change it', async () => {
     googleClient.fetchProfile.mockResolvedValueOnce({
       googleId: `g-${Date.now()}`,
       email: `layla.g${Date.now()}@example.com`,
@@ -145,12 +145,9 @@ describe('accounts made through Google', () => {
     const H = { Authorization: `Bearer ${token}` };
 
     const me = await request(app).get('/api/v1/auth/me').set(H);
-    expect(me.body.user.username).toBeNull();
-    expect(me.body.suggestedUsername).toMatch(/^layla\.g\d+$/);
-
-    const chosen = await request(app).patch('/api/v1/auth/me/username').set(H).send({ username: me.body.suggestedUsername });
-    expect(chosen.status).toBe(200);
-    // The first choice is not a change: the 30 days have not started.
+    expect(me.body.user.username).toMatch(/^layla\.g\d+$/);
+    expect(me.body.suggestedUsername).toBeUndefined();
+    // Nobody chose it, so the 30 days have not started.
     expect((await db.User.findByPk(me.body.user.id)).usernameChangedAt).toBeNull();
     expect((await request(app).patch('/api/v1/auth/me/username').set(H).send({ username: 'layla.other' })).status).toBe(200);
   });

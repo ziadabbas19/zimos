@@ -46,8 +46,8 @@ module.exports = {
       password,
       fullName: Joi.string().min(2).max(200).required(),
       phone: signupPhone,
-      // The sign-up form requires it. Checked strictly when given; a client
-      // that sends none (from before usernames) gets one made from the email.
+      // The sign-up form does not ask for it: an account sent without one gets
+      // one made from the email. Checked strictly when given.
       username: usernameSchema.optional(),
       // The plan chosen on the form (auth/signupPolicy), required only while
       // REQUIRE_PLAN_AT_SIGNUP is on and a plan is public.

@@ -15,8 +15,8 @@ module.exports = (sequelize, DataTypes) => {
       googleId: { type: DataTypes.STRING(64), allowNull: true, unique: true, field: 'google_id' },
       fullName: { type: DataTypes.STRING(200), allowNull: false, field: 'full_name' },
       // Public handle, always lower-case, unique regardless of case (migration
-      // 124; rules in modules/users/username.js). Null only for an account made
-      // through Google until its owner picks one.
+      // 124; rules in modules/users/username.js). Made from the email at sign-up;
+      // null only for an older account made through Google that never chose one.
       username: { type: DataTypes.STRING(30), allowNull: true },
       // The last time its owner changed it (not the first choice).
       usernameChangedAt: { type: DataTypes.DATE, allowNull: true, field: 'username_changed_at' },
