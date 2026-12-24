@@ -238,6 +238,8 @@ v1.use('/workspaces/:workspaceId/translations', require('./modules/translations/
 // The AI features and the WhatsApp bot's staff routes: there only while AI_ENABLED is "true" (modules/ai/aiGate.js).
 v1.use('/workspaces/:workspaceId/ai', whenAiEnabled(require('./modules/ai/aiRoutes')));
 v1.use('/workspaces/:workspaceId/wa-bot', whenAiEnabled(require('./modules/whatsapp/bot/botService').router));
+// The dashboard's assistant: a member's question answered from the guides and the store itself (modules/assistant, ASSISTANT_ENABLED).
+v1.use('/workspaces/:workspaceId/assistant', require('./modules/assistant/assistantRoutes'));
 v1.use('/workspaces/:workspaceId/media', mediaRoutes);
 v1.use('/workspaces/:workspaceId/reviews', reviewRoutes);
 // Combos: different products sold together at one price (modules/combos, PRODUCT_COMBOS_ENABLED).

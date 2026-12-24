@@ -91,7 +91,8 @@ async function usage(workspaceId) {
   const since = monthStart();
   const [rows, limit] = await Promise.all([
     db.AiUsage.findAll({
-      where: { workspaceId, createdAt: { [Op.gte]: since } },
+      // The assistant's questions have a limit of their own (modules/assistant).
+      where: { workspaceId, type: { [Op.ne]: 'assistant' }, createdAt: { [Op.gte]: since } },
       attributes: [
         'type',
         [db.sequelize.fn('COUNT', db.sequelize.col('id')), 'requests'],

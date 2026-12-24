@@ -637,6 +637,18 @@ const env = {
     dailyLimit: /^\d+$/.test((process.env.AI_DAILY_LIMIT || '').trim()) ? parseInt(process.env.AI_DAILY_LIMIT, 10) : 50,
   },
 
+  // The dashboard's assistant (modules/assistant): the help chat answered by
+  // Claude, which reads the store for the member who asks. Off unless
+  // ASSISTANT_ENABLED is exactly "true": off, its route answers 404 and the
+  // chat answers from its written guides alone. The key is Anthropic's own
+  // variable, ANTHROPIC_API_KEY, read by their SDK and never by us. Every
+  // question is paid for: ASSISTANT_DAILY_LIMIT caps one store's per UTC day.
+  assistant: {
+    enabled: process.env.NODE_ENV !== 'test' && process.env.ASSISTANT_ENABLED === 'true',
+    model: (process.env.ASSISTANT_MODEL || '').trim() || 'claude-opus-5-5',
+    dailyLimit: /^\d+$/.test((process.env.ASSISTANT_DAILY_LIMIT || '').trim()) ? parseInt(process.env.ASSISTANT_DAILY_LIMIT, 10) : 50,
+  },
+
   // How the backend recognises our own Next.js storefront server. The secret is
   // sent server-to-server only (never to a browser); a request carrying it may
   // forward the shopper's IP for rate limiting. STOREFRONT_SERVER_IP
