@@ -105,6 +105,13 @@ describe('public order tracking', () => {
     expect(res.body.result.orderNumber).toBe(order.orderNumber);
   });
 
+  it('finds the order by its digits alone, as they are read out on the call', async () => {
+    const { workspace, order } = await placeOrder();
+    expect(order.orderNumber).toMatch(/^ORD-\d{6}$/);
+    const res = await track(workspace.id, { phone: NORMALIZED_PHONE, number: order.orderNumber.slice(4) });
+    expect(res.body.result.orderNumber).toBe(order.orderNumber);
+  });
+
   it('advances the stage through confirmation, shipping and delivery', async () => {
     const { workspace, order } = await placeOrder();
     const lookup = () => track(workspace.id, { phone: NORMALIZED_PHONE, number: order.orderNumber });

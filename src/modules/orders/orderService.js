@@ -48,9 +48,22 @@ const { effectiveVariantPrice } = require('../catalog/productPage');
 const { applyBundleTiers } = require('../bundles/bundlePricing');
 const pixelMatching = require('../marketing/pixelMatching');
 
-function generateOrderNumber() {
-  const rand = crypto.randomBytes(4).toString('hex').toUpperCase();
-  return `ORD-${Date.now().toString(36).toUpperCase()}-${rand}`;
+const orderNumberOf = (digits) => `ORD-${crypto.randomInt(10 ** (digits - 1), 10 ** digits)}`;
+
+/**
+ * A number short enough to read out on the confirmation call: "ORD-483920".
+ * Six random digits, not a count: a count would tell a competitor how much the
+ * store sells, make the tracking page's phone + number easy to guess, and give
+ * two stores that share one courier account the same reference. A store that
+ * has filled most of the six digits gets eight. The unique index on
+ * (workspace_id, order_number) still has the last word.
+ */
+async function generateOrderNumber(workspaceId, transaction) {
+  for (const digits of [6, 6, 6, 6, 8, 8, 8, 8]) {
+    const orderNumber = orderNumberOf(digits);
+    if (!(await db.Order.count({ where: { workspaceId, orderNumber }, transaction }))) return orderNumber;
+  }
+  return orderNumberOf(12);
 }
 
 // Prices one line from server-side data only. variantId/offerId are looked up
@@ -693,7 +706,7 @@ async function createOrder(workspaceId, payload, req, options = {}) {
         websiteId: websiteId || null,
         funnelId: funnelId || null,
         customerId: customer.id,
-        orderNumber: generateOrderNumber(),
+        orderNumber: await generateOrderNumber(workspaceId, transaction),
         paymentMethod,
         currency: pricedLines[0].currency,
         subtotalAmount: subtotal,
