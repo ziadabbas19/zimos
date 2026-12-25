@@ -46,6 +46,7 @@ describe('the catalogue', () => {
         'analytics',
         'web_analytics',
         'website',
+        'store_pages',
         'store_settings',
         'confirmation_queue',
         'lost_orders',
