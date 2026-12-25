@@ -113,7 +113,7 @@ async function listOrders({ workspaceId, args }) {
     limit: args.limit,
     cursor: args.cursor,
     ...(args.stage ? { stage: args.stage } : {}),
-    // The list takes whole UTC days and counts the last one in (orderService.applySearchAndDates).
+    // The list takes the store's whole days and counts the last one in (orderService.applySearchAndDates).
     ...(window ? { from: window.from, to: new Date(window.to.getTime() - 1) } : {}),
   });
   return {
