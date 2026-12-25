@@ -16,6 +16,21 @@ describe('Public storefront browsing', () => {
     expect(res.body.products[0].variants[0].inStock).toBe(true);
   });
 
+  it('says which offers are switched on, so a storefront asks for no other', async () => {
+    const { auth, workspace } = await setupWorkspaceWithProduct();
+    const offersOn = async () => (await request(app).get(`/api/v1/store/${workspace.id}`)).body.store.offersOn;
+    expect(await offersOn()).toEqual({ newsletter: false, exitDownsell: false, socialProof: false, cartRewards: false });
+
+    const put = (path, body) =>
+      request(app).put(`/api/v1/workspaces/${workspace.id}/offers/${path}`).set('Authorization', `Bearer ${auth.accessToken}`).send(body);
+    expect((await put('newsletter', { enabled: true })).status).toBe(200);
+    expect((await put('exit-downsell', { enabled: true, title: 'Before you go', message: 'A word' })).status).toBe(200);
+    expect((await put('social-proof', { enabled: true })).status).toBe(200);
+    // On, though the store has too few orders to show yet: that is said by the notifications' own request.
+    expect(await offersOn()).toEqual({ newsletter: true, exitDownsell: true, socialProof: true, cartRewards: false });
+    expect((await request(app).get(`/api/v1/store/${workspace.id}/social-proof`)).body.socialProof).toBeNull();
+  });
+
   it('does not list draft products', async () => {
     const { auth, workspace } = await setupWorkspaceWithProduct();
     await request(app)
