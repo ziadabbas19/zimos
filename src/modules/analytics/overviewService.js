@@ -102,8 +102,8 @@ async function collectWindow(workspaceId, { start, end, tz, funnelId }) {
 
   // Event numbers: whole days from analytics_daily, the edges from raw events (analyticsDaily.js).
   const events = require('./analyticsDaily').eventNumbers(workspaceId, { start, end, tz, funnelId });
-  const [[orderTotals], orderDays, [eventTotals], eventDays, lostDays, customerDays, profitDays] = await Promise.all([
-    run(`WITH ord AS (${ORDERS}) SELECT ${ORDER_AGG} FROM ord`),
+  const [orderDays, [eventTotals], eventDays, lostDays, customerDays, profitDays] = await Promise.all([
+    // Every order is on one day and every measure adds up: the totals are these rows' sums, not a second read of the same orders.
     run(`WITH ord AS (${ORDERS}) SELECT day, ${ORDER_AGG} FROM ord GROUP BY day`),
     events.then((e) => [e.total]),
     events.then((e) => e.days),
@@ -152,7 +152,9 @@ async function collectWindow(workspaceId, { start, end, tz, funnelId }) {
     if (!days.has(key)) days.set(key, blank(key));
     return days.get(key);
   };
+  const orderTotals = { orders: 0, live_orders: 0, sales: 0, new_orders: 0, decided: 0, confirmed: 0, ended: 0, delivered: 0 };
   for (const r of orderDays) {
+    for (const key of Object.keys(orderTotals)) orderTotals[key] += toNumber(r[key]);
     const d = at(r.day);
     d.orders = toNumber(r.orders);
     d.sales = toNumber(r.sales);
@@ -193,9 +195,7 @@ async function collectWindow(workspaceId, { start, end, tz, funnelId }) {
     lost += toNumber(r.lost);
   }
 
-  const orders = toNumber(orderTotals.orders);
-  const liveOrders = toNumber(orderTotals.live_orders);
-  const sales = toNumber(orderTotals.sales);
+  const { orders, live_orders: liveOrders, sales } = orderTotals;
   const visits = toNumber(eventTotals.visits);
   return {
     totals: {
@@ -206,7 +206,7 @@ async function collectWindow(workspaceId, { start, end, tz, funnelId }) {
       addToCart: toNumber(eventTotals.add_to_cart),
       checkouts: toNumber(eventTotals.checkouts),
       crossSellAdds: toNumber(eventTotals.cross_sell),
-      newOrders: toNumber(orderTotals.new_orders),
+      newOrders: orderTotals.new_orders,
       lostOrders: lost,
       conversionRate: rate(toNumber(eventTotals.purchase_sessions), visits),
       lostRate: rate(lost, visits),
@@ -214,8 +214,8 @@ async function collectWindow(workspaceId, { start, end, tz, funnelId }) {
       newCustomers,
       returningCustomers,
       leads: toNumber(eventTotals.leads),
-      confirmationRate: rate(toNumber(orderTotals.confirmed), toNumber(orderTotals.decided)),
-      deliveryRate: rate(toNumber(orderTotals.delivered), toNumber(orderTotals.ended)),
+      confirmationRate: rate(orderTotals.confirmed, orderTotals.decided),
+      deliveryRate: rate(orderTotals.delivered, orderTotals.ended),
     },
     funnelSessions: {
       visits,

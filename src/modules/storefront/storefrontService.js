@@ -175,7 +175,7 @@ async function getStorefront(workspaceId) {
     // plan, and the same for every shopper.
     cartSheet: await require('./cartSheet').publicView(w),
     // The browser ad-pixel IDs; the rest of settings stays private.
-    ...(await publicTracking(w.id)),
+    ...(await publicTracking(w)),
   };
 }
 
@@ -188,8 +188,8 @@ async function storeReviewsState(workspaceId) {
 // The browser pixels (tracking_pixels table, marketing/trackingPixelService):
 // `trackingPixels` is the full list with each pixel's scope; `tracking` keeps
 // the older one-ID-per-platform shape (the first store-wide pixel of each).
-async function publicTracking(workspaceId) {
-  const trackingPixels = await require('../marketing/trackingPixelService').publicPixels(workspaceId);
+async function publicTracking(workspace) {
+  const trackingPixels = await require('../marketing/trackingPixelService').publicPixels(workspace.id);
   const legacyKey = { meta: 'meta', tiktok: 'tiktok', snapchat: 'snapchat', google: 'googleTag' };
   const tracking = {};
   for (const p of trackingPixels) {
@@ -198,8 +198,7 @@ async function publicTracking(workspaceId) {
   }
   // on_order | on_confirmed | on_delivered — the browser pixel only reports
   // Purchase itself with on_order (marketing/purchaseTiming.js).
-  const workspace = await db.Workspace.findByPk(workspaceId, { attributes: ['settings'] });
-  const purchaseEventTiming = require('../marketing/purchaseTiming').timingOf(workspace && workspace.settings);
+  const purchaseEventTiming = require('../marketing/purchaseTiming').timingOf(workspace.settings);
   return { tracking, trackingPixels, purchaseEventTiming };
 }
 

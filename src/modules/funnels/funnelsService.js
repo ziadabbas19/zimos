@@ -150,8 +150,19 @@ async function createFunnel(workspaceId, data, req) {
   });
 }
 
+/** Every funnel with how many steps it has (`stepCount`), so the list asks once and not once per funnel. */
 async function listFunnels(workspaceId) {
-  return db.Funnel.findAll({ where: { workspaceId }, order: [['createdAt', 'ASC']] });
+  const [funnels, counts] = await Promise.all([
+    db.Funnel.findAll({ where: { workspaceId }, order: [['createdAt', 'ASC']] }),
+    db.FunnelStep.findAll({
+      where: { workspaceId },
+      attributes: ['funnelId', [db.sequelize.fn('COUNT', db.sequelize.col('id')), 'steps']],
+      group: ['funnelId'],
+      raw: true,
+    }),
+  ]);
+  const stepsOf = new Map(counts.map((row) => [row.funnelId, Number(row.steps)]));
+  return funnels.map((funnel) => ({ ...funnel.toJSON(), stepCount: stepsOf.get(funnel.id) || 0 }));
 }
 
 async function getFunnel(workspaceId, funnelId) {
