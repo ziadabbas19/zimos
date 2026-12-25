@@ -60,7 +60,7 @@ const range = () => {
  *   e  Cairo, 3 units of the second product, pending confirmation
  *   f  Cairo, 1 unit, failed delivery by aramex
  *   g  a test order, h  an archived order — left out of every number
- *   i  placed three days ago — outside the range
+ *   i  placed four days ago — outside the range, and outside the whole days the Orders page counts
  */
 async function seeded() {
   const ctx = await setupWorkspaceWithProduct({ price: 10000, stock: 100 });
@@ -83,7 +83,7 @@ async function seeded() {
   await db.Order.update({ cancelledAt: new Date() }, { where: { id: ids.d } });
   await db.Order.update({ isTest: true }, { where: { id: ids.g } });
   await db.Order.update({ archivedAt: new Date() }, { where: { id: ids.h } });
-  await db.sequelize.query("UPDATE orders SET created_at = NOW() - INTERVAL '3 days' WHERE id = :id", { replacements: { id: ids.i } });
+  await db.sequelize.query("UPDATE orders SET created_at = NOW() - INTERVAL '4 days' WHERE id = :id", { replacements: { id: ids.i } });
   const api = (path, token = ctx.auth.accessToken) => request(app).get(`/api/v1/workspaces/${ws}/analytics/reports${path}`).set(bearer(token));
   return { ...ctx, ws, second, ids, api };
 }
