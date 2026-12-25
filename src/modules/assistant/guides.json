@@ -262,19 +262,19 @@
     },
     "steps": {
       "en": [
-        "Open «Store editor».",
+        "Open «Store editor», then the «Pages» tab.",
         "Press «Add a page» above the list of pages.",
         "Choose the page, write it, then press «Publish».",
         "«Show in menus» puts its link in the store's menu."
       ],
       "ar": [
-        "افتح «محرر المتجر».",
+        "افتح «محرر المتجر»، ثم تبويب «الصفحات».",
         "اضغط «إضافة صفحة» أعلى قائمة الصفحات.",
         "اختر الصفحة واكتبها، ثم اضغط «نشر».",
         "يضع «ظهورها في القوائم» رابطها في قائمة المتجر."
       ]
     },
-    "to": "/website"
+    "to": "/website/pages"
   },
   {
     "id": "logo",
