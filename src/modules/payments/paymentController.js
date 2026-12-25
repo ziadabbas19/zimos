@@ -11,7 +11,10 @@ const capture = asyncHandler(async (req, res) => {
   res.json({ payment });
 });
 const refund = asyncHandler(async (req, res) => {
-  const result = await service.processRefund(req.tenant.workspaceId, req.params.orderId, req.body, req);
+  const { notifyCustomer, ...refundBody } = req.body;
+  // Read where the order's money state changes (orderStateService), as a cancellation's is.
+  if (notifyCustomer !== undefined) req.notifyCustomer = notifyCustomer;
+  const result = await service.processRefund(req.tenant.workspaceId, req.params.orderId, refundBody, req);
   res.status(201).json({ refund: result });
 });
 

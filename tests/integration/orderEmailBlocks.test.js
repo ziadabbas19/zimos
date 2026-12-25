@@ -27,9 +27,12 @@ async function store() {
 }
 
 describe('order email blocks', () => {
-  it('off: blocks sent to the API are not stored, shown or used', async () => {
+  it('off: a design is refused, not dropped with a "saved"; the plain text saves as before', async () => {
     const { H, url, workspace } = await store();
-    const res = await request(app).put(url).set(H).send({ isEnabled: true, blocks });
+    const refused = await request(app).put(url).set(H).send({ isEnabled: true, blocks });
+    expect(refused.status).toBe(404);
+    expect(refused.body.error.code).toBe('FEATURE_UNAVAILABLE');
+    const res = await request(app).put(url).set(H).send({ isEnabled: true, blocks: null });
     expect(res.status).toBe(200);
     expect(res.body.template.blocks).toBeUndefined();
     const row = await db.OrderEmailTemplate.findOne({ where: { workspaceId: workspace.id, key: 'order_confirmation' } });

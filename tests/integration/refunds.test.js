@@ -103,6 +103,21 @@ describe('COD / manual refunds are unchanged', () => {
     expect(after.financialState).toBe('refunded');
   });
 
+  it("the refund form's «notify the customer» rides to the refund email, and says nothing when it was not asked", async () => {
+    const { auth, workspace, variant } = await setupWorkspaceWithProduct({ price: 20000, stock: 9 });
+    for (const [body, said] of [
+      [{ notifyCustomer: false }, false],
+      [{ notifyCustomer: true }, true],
+      [{}, undefined],
+    ]) {
+      const order = await placeOrder(auth.accessToken, workspace.id, variant.id);
+      const res = await refund(auth.accessToken, workspace.id, order.id, { amount: Number(order.totalAmount), ...body });
+      expect(res.status).toBe(201);
+      const change = await db.AuditLog.findOne({ where: { workspaceId: workspace.id, action: 'order.financial_state_change', entityId: order.id }, order: [['createdAt', 'DESC']] });
+      expect((change.metadata || {}).notifyCustomer).toBe(said);
+    }
+  });
+
   it('the order page offers nothing to refund until money was taken or the parcel left', async () => {
     const { auth, workspace, variant } = await setupWorkspaceWithProduct({ price: 20000, stock: 5 });
     const order = await placeOrder(auth.accessToken, workspace.id, variant.id);
