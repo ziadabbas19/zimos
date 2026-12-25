@@ -21,7 +21,7 @@ const { errorHandler } = require('../../src/core/middleware/errorHandler');
 const { MAX_BODY_BYTES } = require('../../src/modules/analytics/eventsPublicRoutes');
 
 const DESKTOP_UA = 'Mozilla/5.0 (X11; Linux x86_64; rv:120.0) Gecko/20100101 Firefox/120.0';
-const STAFF_ENDPOINTS = ['summary', 'funnels', 'web/stats', 'web/series', 'web/metrics?type=path', 'web/weekly', 'web/realtime'];
+const STAFF_ENDPOINTS = ['summary', 'funnels', 'web/stats', 'web/series', 'web/metrics?type=path', 'web/weekly', 'web/realtime', 'live/count'];
 
 async function setup() {
   const auth = await registerAndActivate();
@@ -38,6 +38,33 @@ const batch = (over = {}) => ({
   sessionId: 'session-access-1',
   events: [{ name: 'page_view', url: '/' }],
   ...over,
+});
+
+describe('GET /analytics/live/count', () => {
+  it('counts the sessions of the last five minutes, once each, of this store only', async () => {
+    const ctx = await setup();
+    const other = await setup();
+    const count = async () => (await ctx.get(ctx.auth.accessToken, 'live/count')).body;
+    expect(await count()).toEqual({ activeVisitors: 0, places: [] });
+
+    await ctx.events(batch());
+    await ctx.events(batch({ events: [{ name: 'page_view', url: '/products' }] }));
+    await ctx.events(batch({ visitorId: 'visitor-access-2', sessionId: 'session-access-2' }));
+    await other.events(batch({ visitorId: 'visitor-access-3', sessionId: 'session-access-3' }));
+    // Nobody knows where they are yet: counted, and in no place.
+    expect(await count()).toEqual({ activeVisitors: 2, places: [] });
+    await db.sequelize.query("UPDATE analytics_sessions SET country = 'EG', governorate = 'giza' WHERE workspace_id = :id", {
+      replacements: { id: ctx.workspace.id },
+    });
+    expect(await count()).toEqual({ activeVisitors: 2, places: [{ country: 'EG', governorate: 'giza', visitors: 2 }] });
+    // The realtime page says the same.
+    expect((await ctx.get(ctx.auth.accessToken, 'web/realtime')).body.activeVisitors).toBe(2);
+
+    await db.sequelize.query("UPDATE analytics_events SET created_at = now() - interval '6 minutes' WHERE workspace_id = :id", {
+      replacements: { id: ctx.workspace.id },
+    });
+    expect(await count()).toEqual({ activeVisitors: 0, places: [] });
+  });
 });
 
 describe('analytics — staff access (analytics.view)', () => {

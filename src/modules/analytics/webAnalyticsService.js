@@ -489,6 +489,30 @@ async function getWeekly(workspaceId, query) {
 // getActiveVisitors (MIT)
 // ---------------------------------------------------------------------------
 
+/**
+ * Sessions seen in the last five minutes: who is on the store now, and from
+ * where (a country and, inside Egypt, the governorate the visit is known by,
+ * as in liveDetails.js). A session has one place, so the places add up to the
+ * count, but for the visits nobody could place.
+ */
+async function activeVisitors(workspaceId, now = new Date()) {
+  const rows = await raw(
+    `
+    select s.country, coalesce(s.governorate, s.governorate_approx) as governorate, count(distinct e.session_id) as visitors
+    from analytics_events e
+    ${SESSION_JOIN}
+    where e.workspace_id = :workspaceId and e.created_at >= :activeFrom and e.session_id is not null
+    group by 1, 2 order by 3 desc
+    `,
+    { workspaceId, activeFrom: new Date(now.getTime() - 5 * 60 * 1000) }
+  );
+  const places = rows.map((row) => ({ country: row.country, governorate: row.governorate || null, visitors: toNumber(row.visitors) }));
+  return {
+    activeVisitors: places.reduce((sum, place) => sum + place.visitors, 0),
+    places: places.filter((place) => place.country).slice(0, 20),
+  };
+}
+
 async function getRealtime(workspaceId, query = {}) {
   const now = new Date();
   const ctx = await parseQuery(workspaceId, {
@@ -500,7 +524,7 @@ async function getRealtime(workspaceId, query = {}) {
   });
   const { replacements, filterQuery, dateQuery } = buildFilters(ctx);
 
-  const [series, activity, [totals], [active]] = await Promise.all([
+  const [series, activity, [totals], active] = await Promise.all([
     querySeries(ctx),
     raw(
       `
@@ -538,14 +562,7 @@ async function getRealtime(workspaceId, query = {}) {
       `,
       replacements
     ),
-    raw(
-      `
-      select count(distinct e.session_id) as visitors
-      from analytics_events e
-      where e.workspace_id = :workspaceId and e.created_at >= :activeFrom
-      `,
-      { workspaceId, activeFrom: new Date(now.getTime() - 5 * 60 * 1000) }
-    ),
+    activeVisitors(workspaceId, now),
   ]);
 
   const increment = (map, key) => {
@@ -591,7 +608,7 @@ async function getRealtime(workspaceId, query = {}) {
     urls: toRows(urls),
     referrers: toRows(referrers),
     countries: toRows(countries),
-    activeVisitors: toNumber(active.visitors),
+    activeVisitors: active.activeVisitors,
     timestamp: now.toISOString(),
   };
 }
@@ -606,4 +623,5 @@ module.exports = {
   getMetrics,
   getWeekly,
   getRealtime,
+  activeVisitors,
 };
