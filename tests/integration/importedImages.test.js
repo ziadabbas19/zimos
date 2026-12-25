@@ -4,6 +4,7 @@
 // (catalog/importExport/productImages.js), and the library's tiles get small
 // copies (media/mediaThumbnails.js).
 
+const http = require('http');
 const sharp = require('sharp');
 const { app, request, registerAndActivate, createWorkspace, createProductWithVariant } = require('../helpers/factories');
 const db = require('../../src/db/models');
@@ -34,6 +35,21 @@ const stubOldShop = () =>
     if (url !== OLD) throw new Error('answered 404');
     return picture;
   });
+
+describe('reading a picture from another site', () => {
+  it('a redirect to an address that cannot be read is an error, not the end of the process', async () => {
+    const server = http.createServer((req, res) => res.writeHead(302, { location: 'http://[' }).end());
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const allowed = env.webhooks.allowPrivateUrls;
+    env.webhooks.allowPrivateUrls = true;
+    try {
+      await expect(remoteImage.fetchRemoteImage(`http://127.0.0.1:${server.address().port}/a.png`, 1000)).rejects.toThrow(/Invalid URL/);
+    } finally {
+      env.webhooks.allowPrivateUrls = allowed;
+      server.close();
+    }
+  });
+});
 
 describe('pictures of an imported product', () => {
   it('move to the store, the ones that cannot be read keep their address', async () => {
