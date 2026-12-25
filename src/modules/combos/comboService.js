@@ -5,7 +5,7 @@ const db = require('../../db/models');
 const { AppError, NotFoundError } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
 const { effectiveVariantPrice } = require('../catalog/productPage');
-const { toPublicVariant } = require('../storefront/publicProduct');
+const { toPublicVariant, toLineProduct } = require('../storefront/publicProduct');
 const pricing = require('./comboPricing');
 
 /*
@@ -272,7 +272,7 @@ async function cartLine(workspaceId, comboId, selection) {
       combo: {
         id: combo.id,
         name: combo.name,
-        items: components.map(({ item, variant }) => ({ itemId: item.id, productId: item.productId, productName: item.product.name, variantId: variant.id, optionValues: variant.optionValues, quantity: item.quantity })),
+        items: components.map(({ item, variant }) => ({ itemId: item.id, productId: item.productId, productName: item.product.name, imageUrl: toLineProduct(item.product, variant).imageUrl, variantId: variant.id, optionValues: variant.optionValues, quantity: item.quantity })),
       },
       firstVariantId: components[0].variant.id,
       unavailable: false,

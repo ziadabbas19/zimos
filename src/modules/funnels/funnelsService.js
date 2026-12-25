@@ -781,6 +781,8 @@ async function resolveStepPayload(workspaceId, snapshot, stepKey, session = null
         priceAmount: offer.priceAmount,
         currency: offer.currency,
         badge: offer.badge,
+        // So the step reads this one product, not the catalogue, for its photo and options.
+        productId: offer.productId,
         lines: (offer.lines || []).map((l) => ({ variantId: l.variantId, quantity: l.quantity })),
         // The real countdown (offers/offerCountdown.js): from when the session reached this step.
         countdownMinutes: offer.countdownMinutes || null,

@@ -165,6 +165,8 @@ describe('combos', () => {
     expect(twice.body.items).toHaveLength(1);
     expect(twice.body.items[0]).toMatchObject({ comboId: made.id, quantity: 2, currentUnitPrice: 2500, lineTotal: 5000 });
     expect(twice.body.items[0].combo.items).toHaveLength(2);
+    // Named and pictured here: no page reads the catalogue for them (null: this test's products have no picture).
+    for (const part of twice.body.items[0].combo.items) expect(part).toMatchObject({ productName: expect.any(String), imageUrl: null });
     expect(twice.body.subtotal).toBe(5000);
 
     const res = await request(app)
