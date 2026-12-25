@@ -1,10 +1,11 @@
 'use strict';
 
 const crypto = require('crypto');
-const { QueryTypes } = require('sequelize');
+const { Op, QueryTypes } = require('sequelize');
 const db = require('../../db/models');
 const env = require('../../config/env');
 const { AppError, ConflictError, NotFoundError } = require('../../core/errors/AppError');
+const { storeFeatureOn } = require('../../core/middleware/storeFeatures');
 const { recordAudit } = require('../audit/auditService');
 const shipmentLifecycle = require('../orders/shipmentLifecycle');
 
@@ -212,7 +213,11 @@ async function writeEntry(
 /** A parcel of this order has left (the same rule as orders/shipmentLifecycle.assertNotShipped). */
 async function hasShipped(order, transaction) {
   if (['fulfilled', 'partially_fulfilled', 'returned'].includes(order.fulfillmentState)) return true;
-  return (await db.Shipment.count({ where: { orderId: order.id, status: shipmentLifecycle.SHIPMENT_IN_MOTION }, transaction })) > 0;
+  // A parcel recorded by hand and taken back (orders/orderFreeStatus) shipped all the same: it left its date.
+  const shipped = storeFeatureOn('free_order_status')
+    ? { [Op.or]: [{ status: shipmentLifecycle.SHIPMENT_IN_MOTION }, { shippedAt: { [Op.ne]: null } }] }
+    : { status: shipmentLifecycle.SHIPMENT_IN_MOTION };
+  return (await db.Shipment.count({ where: { orderId: order.id, ...shipped }, transaction })) > 0;
 }
 
 async function balanceRefusal(workspaceId, { staff, balance, fee, terms }) {
