@@ -338,7 +338,7 @@ async function applyJob(workspaceId, jobId, { overrides, path: pagePath, target,
   } else if (P2.APPLY[job.feature]) {
     applied = await P2.APPLY[job.feature](workspaceId, job, { path: pagePath }, req);
   } else if (job.feature === 'page') {
-    const website = await db.Website.findOne({ where: { workspaceId }, order: [['updatedAt', 'DESC']] });
+    const website = await require('../pages/siteCopies').storeSite(workspaceId, [['updatedAt', 'DESC']]);
     if (!website) throw new AppError('WEBSITE_REQUIRED', 'Create your store website first, then add the page to it', 409);
     // eslint-disable-next-line global-require
     const pages = require('../pages/pagesService');

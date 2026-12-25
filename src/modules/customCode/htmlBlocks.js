@@ -12,7 +12,7 @@ const { resolvePublicWorkspace } = require('../../core/middleware/publicWorkspac
 const { requireAnyPermission } = require('../../core/middleware/rbac');
 const { PERMISSIONS } = require('../../core/security/permissions');
 const { isStorePreviewRequest } = require('../../core/security/storePreview');
-const { NotFoundError, ValidationError } = require('../../core/errors/AppError');
+const { AppError, NotFoundError, ValidationError } = require('../../core/errors/AppError');
 const { cached } = require('../storefront/storefrontCache');
 const { requireStoreFeature, storeFeatureOn } = require('../../core/middleware/storeFeatures');
 
@@ -74,9 +74,10 @@ async function draftOf(workspaceId, blockId, copyOf, transaction) {
 /**
  * Gives each copied element its own copy of the code it was copied from, when
  * the page or funnel holding it is saved. A block that already has code, or a
- * store at its limit, is left as it is.
+ * store at its limit, is left as it is; with `whole` (a copy of the site) the
+ * limit refuses, for a copy is never kept with sections missing.
  */
-async function keepCopies(workspaceId, tree, { transaction } = {}) {
+async function keepCopies(workspaceId, tree, { transaction, whole = false } = {}) {
   if (!storeFeatureOn('html_blocks')) return;
   const copies = [];
   eachBlock(tree, (props) => {
@@ -88,7 +89,11 @@ async function keepCopies(workspaceId, tree, { transaction } = {}) {
   for (const { blockId, copyOf } of copies) {
     if (await db.HtmlBlock.findOne({ where: { workspaceId, blockId }, attributes: ['id'], transaction })) continue;
     const source = await db.HtmlBlock.findOne({ where: { workspaceId, blockId: copyOf }, transaction });
-    if (!source || (await db.HtmlBlock.count({ where: { workspaceId }, transaction })) >= MAX_PER_STORE) continue;
+    if (!source) continue;
+    if ((await db.HtmlBlock.count({ where: { workspaceId }, transaction })) >= MAX_PER_STORE) {
+      if (!whole) continue;
+      throw new AppError('HTML_BLOCKS_LIMIT', `A store may keep ${MAX_PER_STORE} HTML blocks: this copy needs more. Delete a copy or a block first`, 409);
+    }
     await db.HtmlBlock.create({ workspaceId, blockId, html: source.html, css: source.css, updatedBy: source.updatedBy }, { transaction });
   }
 }
@@ -114,15 +119,16 @@ async function stampForPublish(workspaceId, tree, { transaction } = {}) {
   for (const props of blocks) {
     delete props.version;
     if (typeof props.blockId !== 'string' || !BLOCK_ID_RE.test(props.blockId)) continue;
-    const row = await db.HtmlBlock.findOne({ where: { workspaceId, blockId: props.blockId }, transaction });
+    // One the store's limit left with no code of its own goes live as the editor shows it: with what it was copied from.
+    const { row, copied } = await draftOf(workspaceId, props.blockId, props.copyOf, transaction);
     if (!hasCode(row)) continue;
     const version = versionOf(row.html, row.css);
     await db.HtmlBlockVersion.findOrCreate({
-      where: { workspaceId, blockId: row.blockId, version },
+      where: { workspaceId, blockId: props.blockId, version },
       defaults: { html: row.html, css: row.css },
       transaction,
     });
-    if (row.publishedVersion !== version) await row.update({ publishedVersion: version }, { transaction });
+    if (!copied && row.publishedVersion !== version) await row.update({ publishedVersion: version }, { transaction });
     props.version = version;
   }
   return out;

@@ -9,7 +9,6 @@ const { requireLive } = require('../../../core/middleware/subscriptionGuard');
 const { requireConfirmedAccount } = require('../../../core/middleware/confirmedAccount');
 const { zonedParts } = require('../../../core/utils/zonedMonth');
 const { accessFor } = require('../../workspaces/workspaceAccessService');
-const workspaceService = require('../../workspaces/workspaceService');
 const pagesService = require('../../pages/pagesService');
 const { ALLOWED_ELEMENT_TYPES, ELEMENT_PROP_RULES } = require('../../pages/pageTree');
 const { liveLook, withDraft, editLookDraft } = require('../../pages/lookDraft');
@@ -256,15 +255,9 @@ async function updateLook({ workspaceId, args, req: _req }) {
 async function publishStore({ workspaceId, args, req }) {
   await pass(req, requireConfirmedAccount, requireLive);
   const website = await websiteOf(workspaceId, args.websiteId);
-  // The pages first: their pre-publish check is what may refuse, and then nothing is live.
-  const { revision } = await pagesService.publishWebsite(workspaceId, website.id, req.user.id, args.note, req);
-  let look = false;
-  if (website.lookDraft) {
-    const workspace = await db.Workspace.findByPk(workspaceId);
-    await workspaceService.updateWorkspace({ workspaceId, patch: withDraft(liveLook(workspace), website.lookDraft) }, req);
-    await pagesService.updateWebsite(workspaceId, website.id, { lookDraft: null }, req);
-    look = true;
-  }
+  // Pages and look in one step: either may be refused, and then nothing is live.
+  const { revision } = await pagesService.publishWebsite(workspaceId, website.id, req.user.id, args.note, req, { withLook: true });
+  const look = Boolean(website.lookDraft);
   return { published: true, version: revision.revisionNumber, lookPublished: look, address: await storeOriginOf(await db.Workspace.findByPk(workspaceId)) };
 }
 

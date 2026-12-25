@@ -6,7 +6,8 @@
 const { app, request, registerAndActivate, createWorkspace } = require('../helpers/factories');
 const db = require('../../src/db/models');
 const env = require('../../src/config/env');
-const { MAX_SITES } = require('../../src/modules/pages/siteCopies');
+const { MAX_SITES, storeSite } = require('../../src/modules/pages/siteCopies');
+const { MAX_PER_STORE } = require('../../src/modules/customCode/htmlBlocks');
 
 afterEach(() => {
   env.storeFeatures.length = 0;
@@ -120,6 +121,25 @@ describe('kept copies of the store', () => {
     expect((await s.publish(copy.id)).status).toBe(422);
     expect((await live(s.workspace.id)).map((w) => w.id)).toEqual([s.site.id]);
     expect(await s.shown()).toContain('Summer');
+  });
+
+  it('is refused whole when the store has no room for its HTML blocks', async () => {
+    env.storeFeatures.push('store_copies', 'html_blocks');
+    const s = await store();
+    await db.HtmlBlock.bulkCreate(Array.from({ length: MAX_PER_STORE }, (_, i) => ({ workspaceId: s.workspace.id, blockId: `block${String(i).padStart(4, '0')}`, html: 'x' })));
+    await db.WebsitePage.update({ draftData: tree([{ id: 'e1', type: 'html_block', props: { blockId: 'block0000' } }]) }, { where: { id: s.page.id } });
+    const res = await s.copy(s.site.id, 'Eid');
+    expect([res.status, res.body.error.code]).toEqual([409, 'HTML_BLOCKS_LIMIT']);
+    expect(await db.Website.count({ where: { workspaceId: s.workspace.id } })).toBe(1);
+  });
+
+  it('a page made outside the editor goes to the live site, never to the copy edited last', async () => {
+    env.storeFeatures.push('store_copies');
+    const s = await store();
+    await s.publish(s.site.id);
+    const copy = (await s.copy(s.site.id, 'Eid')).body.website;
+    await request(app).patch(`${s.list}/${copy.id}`).set(s.H).send({ copyName: 'Eid 2027' });
+    expect((await storeSite(s.workspace.id, [['updatedAt', 'DESC']])).id).toBe(s.site.id);
   });
 
   it('keeps so many, and only for the store they belong to', async () => {
