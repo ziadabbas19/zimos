@@ -329,6 +329,12 @@ async function collectBreakdowns({ ORDERS, EVENTS, run }) {
   };
 }
 
+/** The P&L's own net profit on each day of a series. */
+function putDailyProfit(series, pnl) {
+  const byDay = new Map(pnl.rows.map((row) => [row.key, row.actual.netProfit]));
+  for (const day of series) day.netProfit = byDay.get(day.date) || 0;
+}
+
 const MONEY_METRICS = ['sales', 'averageOrderValue', 'netProfit'];
 
 async function getOverview(workspaceId, query = {}) {
@@ -360,9 +366,11 @@ async function getOverview(workspaceId, query = {}) {
       compare ? getPnl(workspaceId, { from: previousWindow.start, to: previousWindow.end }) : Promise.resolve(null),
     ]);
     current.totals.netProfit = now.totals.actual.netProfit;
-    const byDay = new Map(now.rows.map((row) => [row.key, row.actual.netProfit]));
-    for (const day of current.series) day.netProfit = byDay.get(day.date) || 0;
-    if (previous && before) previous.totals.netProfit = before.totals.actual.netProfit;
+    putDailyProfit(current.series, now);
+    if (previous && before) {
+      previous.totals.netProfit = before.totals.actual.netProfit;
+      putDailyProfit(previous.series, before);
+    }
   }
 
   const metrics = {};
@@ -395,6 +403,8 @@ async function getOverview(workspaceId, query = {}) {
     moneyMetrics: MONEY_METRICS,
     metrics,
     series: current.series,
+    // The days before, for a chart's second line: they are worked out for the comparison already.
+    previousSeries: previous ? previous.series : null,
     funnel,
     ...breakdowns,
   };
