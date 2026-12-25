@@ -103,6 +103,21 @@ describe('page speed and search results in the batch', () => {
     expect((await db.AnalyticsEvent.findAll({ where: { workspaceId: ctx.workspace.id } })).map((e) => e.eventName)).toEqual(['page_view']);
   });
 
+  it('count in the store daily cap, and stop at it', async () => {
+    const ctx = await setup();
+    const { ingest } = require('../../src/modules/analytics/storefrontEventsService');
+    const counters = require('../../src/modules/analytics/traffic/trafficCounters');
+    const send = () => ingest(ctx.workspace.id, batch({ events: [{ name: 'page_speed', path: '/', data: { lcp: 900 } }] }), { userAgent: MOBILE_UA, guard: { ip: '1.2.3.4', country: '' } });
+    const storable = jest.spyOn(counters, 'storable').mockResolvedValueOnce(1).mockResolvedValueOnce(0);
+    try {
+      expect(await send()).toEqual({ accepted: 1 });
+      expect(await send()).toEqual({ accepted: 0 });
+    } finally {
+      storable.mockRestore();
+    }
+    expect(await rows('page_speed_samples', ctx.workspace.id)).toHaveLength(1);
+  });
+
   it('are not kept from a browser driven by automation', async () => {
     const ctx = await setup();
     await ctx.post(batch({ automation: true, events: [{ name: 'page_speed', path: '/', data: { lcp: 900 } }] }));

@@ -28,7 +28,10 @@ router.get(
   '/board',
   gated,
   validate({ params, query: Joi.object(range) }),
-  asyncHandler(async (req, res) => res.json({ report: await board.getBoardReport(req.tenant.workspaceId, req.query) }))
+  asyncHandler(async (req, res) => {
+    const money = req.tenant.hasPermission(PERMISSIONS.FINANCIAL_REPORTS_VIEW);
+    res.json({ report: await board.getBoardReport(req.tenant.workspaceId, req.query, { money }) });
+  })
 );
 
 router.get(

@@ -105,7 +105,8 @@ const describe = (ctx, { compare, before }) => ({
   currency: ctx.currency,
 });
 
-async function getBoardReport(workspaceId, query = {}) {
+/** `money`: whether the reader may see what was paid and disputed (financial_reports.view), as the disputes reports ask (listReports.js). */
+async function getBoardReport(workspaceId, query = {}, { money = true } = {}) {
   const ctx = await context(workspaceId, query);
   const w = windows(ctx, workspaceId, query);
 
@@ -131,7 +132,7 @@ async function getBoardReport(workspaceId, query = {}) {
     cohorts,
     sellThrough: sold,
     // The disputes card, only while STORE_FEATURES names payment_disputes.
-    disputes: storeFeatureOn('payment_disputes') ? await disputeFigures(w.now, w.prev) : null,
+    disputes: money && storeFeatureOn('payment_disputes') ? await disputeFigures(w.now, w.prev) : null,
     // The till card, only while STORE_FEATURES names pos.
     pos: storeFeatureOn('pos') ? await posFigures(w.now, w.prev) : null,
   };

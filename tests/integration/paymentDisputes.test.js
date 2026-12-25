@@ -232,6 +232,15 @@ describe('disputes in Analytics', () => {
     expect((await api('get', '/analytics/reports/board').query(week())).body.report.disputes).toBeNull();
   });
 
+  it('keeps the amounts of the board card to them too: the rest of the board is still theirs', async () => {
+    await seed();
+    const role = await db.Role.create({ workspaceId: ctx.workspace.id, key: 'watcher', name: 'Watcher', permissions: ['analytics.view'] });
+    const { accessToken } = await addMemberWithRole(ctx.token, ctx.workspace.id, role.key);
+    const res = await request(app).get(`/api/v1/workspaces/${ctx.workspace.id}/analytics/reports/board`).query(week()).set({ Authorization: `Bearer ${accessToken}` });
+    expect(res.status).toBe(200);
+    expect(res.body.report.disputes).toBeNull();
+  });
+
   it('keeps the reports to the roles that may see payments', async () => {
     const { accessToken } = await addMemberWithRole(ctx.token, ctx.workspace.id, 'accountant');
     const status = async (name) => (await api('get', `/analytics/reports/list/${name}`, accessToken).query(week())).status;

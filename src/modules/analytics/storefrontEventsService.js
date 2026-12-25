@@ -193,9 +193,12 @@ async function ingest(workspaceId, batch, { userAgent, getHeader, guard = null }
   const measured = batch.events.filter(measures.isMeasure);
   const body = measured.length ? { ...batch, events: batch.events.filter((e) => !measures.isMeasure(e)) } : batch;
   if (measured.length) {
-    const kept = batch.automation === true
+    // Rows of the store like any other: they count in its daily cap, and past it they are not kept.
+    const room = guard ? await trafficCounters.storable(workspaceId, measured.length) : measured.length;
+    const kept = batch.automation === true || room === 0
       ? 0
-      : await measures.store(workspaceId, batch.sessionId, measured, { device: client.device, at: (iso) => resolveOccurredAt(iso, now) });
+      : await measures.store(workspaceId, batch.sessionId, measured.slice(0, room), { device: client.device, at: (iso) => resolveOccurredAt(iso, now) });
+    if (guard) trafficCounters.addStored(workspaceId, kept);
     if (body.events.length === 0) return { accepted: kept };
   }
   const attribution = body.attribution || {};
