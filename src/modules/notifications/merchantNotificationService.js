@@ -264,11 +264,14 @@ async function list(workspaceId, userId, { limit, cursor, unread }) {
   const where = inboxWhere(workspaceId, userId);
   if (unread) where.readAt = null;
   if (cursor) where.createdAt = { [Op.lt]: new Date(cursor) };
-  const rows = await db.MerchantNotification.findAll({ where, order: [['createdAt', 'DESC']], limit });
+  const [rows, unreadTotal] = await Promise.all([
+    db.MerchantNotification.findAll({ where, order: [['createdAt', 'DESC']], limit }),
+    unreadCount(workspaceId, userId),
+  ]);
   return {
     notifications: rows.map(serialize),
     nextCursor: rows.length === limit ? rows[rows.length - 1].createdAt.toISOString() : null,
-    unreadCount: await unreadCount(workspaceId, userId),
+    unreadCount: unreadTotal,
   };
 }
 

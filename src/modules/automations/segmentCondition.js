@@ -3,7 +3,7 @@
 const { QueryTypes } = require('sequelize');
 const db = require('../../db/models');
 const { NotFoundError } = require('../../core/errors/AppError');
-const { STATS_CTE } = require('../contacts/segmentRules');
+const { statsCteOf } = require('../contacts/segmentRules');
 
 /**
  * Segments in automations (SPEC §18.4 "used by automations"): a rule may run
@@ -16,7 +16,7 @@ const { STATS_CTE } = require('../contacts/segmentRules');
  */
 
 // The per-contact stats, worked out for this one contact only.
-const ONE_CONTACT_CTE = STATS_CTE.replace('WHERE o.workspace_id = :workspaceId', 'WHERE o.workspace_id = :workspaceId AND o.customer_id = :contactId');
+const ONE_CONTACT_CTE = statsCteOf('= :contactId');
 
 async function contactOf(subject) {
   if (subject.kind === 'order') return subject.order.customerId || null;

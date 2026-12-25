@@ -107,9 +107,9 @@ async function choose(workspaceId, key, shipping, transaction) {
   return { amount: option.amount, snapshot: { key: option.key, nameAr: option.nameAr, nameEn: option.nameEn, daysMin: option.daysMin, daysMax: option.daysMax } };
 }
 
-/** For the quote: the options with their amounts. */
-async function quoteOptions(workspaceId, shipping) {
-  const workspace = await db.Workspace.findByPk(workspaceId, { attributes: ['settings'] });
+/** For the quote: the options with their amounts. `known`: the store's row, when the caller holds it. */
+async function quoteOptions(workspaceId, shipping, known = null) {
+  const workspace = known || (await db.Workspace.findByPk(workspaceId, { attributes: ['settings'] }));
   return optionsFor(workspace && workspace.settings, shipping);
 }
 

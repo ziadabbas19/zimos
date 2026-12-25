@@ -96,6 +96,7 @@ const shippingQuote = asyncHandler(async (req, res) => {
     deliveryMethod: req.body.deliveryMethod || null,
     deliveryZoneId: req.body.deliveryZoneId || null,
     shippingOption: req.body.shippingOption || null,
+    workspace: req.publicWorkspace || null,
   });
   res.json({ quote });
 });

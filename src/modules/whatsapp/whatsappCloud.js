@@ -6,6 +6,8 @@ const { AppError } = require('../../core/errors/AppError');
  * Thin client for the WhatsApp Cloud API (Meta Graph API). The base URL can
  * be overridden with WHATSAPP_GRAPH_BASE (tests point it at a mock).
  */
+// A code at checkout waits on this call: past it the shopper gets the code by SMS instead of a page that hangs.
+const TIMEOUT_MS = 10000;
 const base = () => (process.env.WHATSAPP_GRAPH_BASE || 'https://graph.facebook.com/v21.0').replace(/\/+$/, '');
 
 async function call(path, token, { method = 'GET', body } = {}) {
@@ -15,9 +17,10 @@ async function call(path, token, { method = 'GET', body } = {}) {
       method,
       headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(TIMEOUT_MS),
     });
   } catch (err) {
-    throw new AppError('WHATSAPP_UNREACHABLE', `Could not reach WhatsApp: ${err.message}`, 502);
+    throw new AppError('WHATSAPP_UNREACHABLE', `Could not reach WhatsApp: ${err.name === 'TimeoutError' ? 'timed out' : err.message}`, 502);
   }
   let json = null;
   try {
