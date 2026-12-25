@@ -46,7 +46,7 @@ async function fetchOnce(address, maxBytes) {
       (res) => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
           res.resume();
-          return settle(resolve, { redirect: new URL(res.headers.location, url).toString() });
+          return settle(resolve, { redirect: res.headers.location });
         }
         if (res.statusCode !== 200) return req.destroy(new Error(`answered ${res.statusCode}`));
         const chunks = [];
@@ -71,7 +71,8 @@ async function fetchRemoteImage(address, maxBytes) {
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
     const { buffer, redirect } = await fetchOnce(next, maxBytes);
     if (buffer) return buffer;
-    next = redirect;
+    // Here and not in the answer's own callback, where an address that cannot be read would end the process.
+    next = new URL(redirect, next).toString();
   }
   throw new Error('too many redirects');
 }
