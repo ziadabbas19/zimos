@@ -56,6 +56,14 @@ describe('the till', () => {
     expect((await at(await main())).available).toBe(7);
   });
 
+  it('shows a branch no more than the store has free, orders being held on the whole', async () => {
+    const shop = await addLocation('Mall kiosk');
+    await place(shop, 8);
+    await variantNow().then((v) => v.update({ reservedStock: 5 }));
+    const res = await api('get', '/pos/products').query({ locationId: shop.id, q: ctx.variant.sku });
+    expect(res.body.products[0].variants[0].available).toBe(5);
+  });
+
   it('reads the stock of every product shown in one query, not one each', async () => {
     for (let i = 0; i < 2; i += 1) await createProductWithVariant(ctx.auth.accessToken, ctx.workspace.id, { stock: 5 });
     const home = await main();
@@ -175,6 +183,17 @@ describe('the till', () => {
     expect(walkIns).toHaveLength(1);
     expect(walkIns[0].phoneNormalized).toBe('pos-walk-in');
     expect(walkIns[0].totalOrders).toBe(2);
+  });
+
+  it('takes a code of one use each, or of a first order, from every walk-in', async () => {
+    const home = await main();
+    for (const rule of [{ code: 'ONCE', perCustomerLimit: 1 }, { code: 'FIRST', audience: 'new' }]) {
+      await db.Discount.create({ workspaceId: ctx.workspace.id, name: rule.code, type: 'percentage', value: 1000, status: 'active', ...rule });
+      for (let i = 0; i < 2; i += 1) {
+        const res = await ring({ locationId: home.id, items: [{ variantId: ctx.variant.id, quantity: 1 }], paymentMethod: 'card', discountCode: rule.code });
+        expect([rule.code, i, res.status, res.body.error && res.body.error.code]).toEqual([rule.code, i, 201, undefined]);
+      }
+    }
   });
 
   it('needs orders.manage, and discounts.manage for a typed price or discount', async () => {
