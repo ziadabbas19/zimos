@@ -9,6 +9,7 @@ const slugify = require('../../core/utils/slugify');
 const { validatePageTree, EMPTY_TREE } = require('./pageTree');
 const galleryPlan = require('./galleryPlan');
 const { pickPageFlags, assertPageActive } = require('./pageFlags');
+const siteCopies = require('./siteCopies');
 
 const Op = db.Sequelize.Op;
 
@@ -211,6 +212,7 @@ async function updateWebsite(workspaceId, websiteId, data, req) {
   const before = website.toJSON();
   const patch = {};
   if (data.name !== undefined) patch.name = data.name;
+  if (data.copyName !== undefined) patch.copyName = data.copyName || null;
   if (data.globalStyles !== undefined) {
     // Named styles feed the storefront's stylesheet: check them like a page tree's.
     const problems = require('./elementStyle').namedStyleProblems(data.globalStyles);
@@ -236,7 +238,10 @@ async function deleteWebsite(workspaceId, websiteId, req) {
   const website = await loadWebsite(workspaceId, websiteId);
   const before = website.toJSON();
   // pages / revisions / redirects cascade via FK.
-  await website.destroy();
+  await db.sequelize.transaction(async (transaction) => {
+    await siteCopies.keepDomains(workspaceId, websiteId, transaction);
+    await website.destroy({ transaction });
+  });
   await recordAudit({
     workspaceId,
     actorUserId: req.user.id,
@@ -438,6 +443,7 @@ async function deletePage(workspaceId, websiteId, pageId, req) {
 
 async function publishWebsite(workspaceId, websiteId, userId, note, req) {
   return db.sequelize.transaction(async (t) => {
+    if (siteCopies.copiesOn()) await siteCopies.lockStore(workspaceId, t);
     // Lock the website row: serialises concurrent publishes so they can't both
     // claim the same revision_number (unique (website_id, revision_number)).
     const website = await db.Website.findOne({
@@ -526,6 +532,7 @@ async function publishWebsite(workspaceId, websiteId, userId, note, req) {
       { transaction: t }
     );
 
+    if (siteCopies.copiesOn()) await siteCopies.takeOver(workspaceId, website, req, t);
     await website.update({ status: 'published', publishedRevisionId: revision.id }, { transaction: t });
     await require('../customCode/htmlBlocks').dropUnused(workspaceId, { transaction: t });
 
@@ -564,6 +571,7 @@ async function listRevisions(workspaceId, websiteId) {
 
 async function rollbackToRevision(workspaceId, websiteId, revisionId, userId, req) {
   return db.sequelize.transaction(async (t) => {
+    if (siteCopies.copiesOn()) await siteCopies.lockStore(workspaceId, t);
     const website = await db.Website.findOne({
       where: { id: websiteId, workspaceId },
       lock: t.LOCK.UPDATE,
@@ -590,6 +598,7 @@ async function rollbackToRevision(workspaceId, websiteId, revisionId, userId, re
       await p.update({ publishedData: sp ? sp.data : null }, { transaction: t });
     }
 
+    if (siteCopies.copiesOn()) await siteCopies.takeOver(workspaceId, website, req, t);
     await website.update({ status: 'published', publishedRevisionId: revision.id }, { transaction: t });
 
     await recordAudit({

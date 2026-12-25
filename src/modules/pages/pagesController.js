@@ -2,6 +2,7 @@
 
 const asyncHandler = require('express-async-handler');
 const service = require('./pagesService');
+const siteCopies = require('./siteCopies');
 const quickstartService = require('../quickstart/quickstartService');
 
 // --- websites ---
@@ -25,6 +26,12 @@ const updateWebsite = asyncHandler(async (req, res) => {
 
 const deleteWebsite = asyncHandler(async (req, res) => {
   res.json(await service.deleteWebsite(req.tenant.workspaceId, req.params.websiteId, req));
+});
+
+// A kept copy of the store as it is being edited (siteCopies.js).
+const copyWebsite = asyncHandler(async (req, res) => {
+  const website = await siteCopies.copySite(req.tenant.workspaceId, req.params.websiteId, req.body, req);
+  res.status(201).json({ website });
 });
 
 // --- pages ---
@@ -115,6 +122,7 @@ module.exports = {
   getWebsite,
   updateWebsite,
   deleteWebsite,
+  copyWebsite,
   createPage,
   listPages,
   getPage,
