@@ -501,6 +501,9 @@ function readExitDownsell(settings) {
   return error ? schemas.exitDownsell.validate({ enabled: false }).value : value;
 }
 
+/** For GET /store/:id: whether the popup is switched on (its coupon is checked when it is asked for). */
+const exitDownsellOn = (settings) => readExitDownsell(settings).enabled;
+
 async function getExitDownsell(workspaceId) {
   const workspace = await db.Workspace.findByPk(workspaceId, { attributes: ['id', 'settings'] });
   return readExitDownsell(workspace.settings);
@@ -584,4 +587,5 @@ module.exports = {
   getExitDownsell,
   saveExitDownsell,
   publicExitDownsell,
+  exitDownsellOn,
 };

@@ -86,6 +86,12 @@ async function saveSetting(workspaceId, key, schema, data, action, req) {
   });
 }
 
+/** For GET /store/:id: which of the two are switched on, so a storefront asks for neither where both are off. */
+const switches = (settings) => ({
+  socialProof: read(settings, SOCIAL_KEY, schemas.socialProof).enabled,
+  newsletter: read(settings, NEWSLETTER_KEY, schemas.newsletter).enabled,
+});
+
 // ------------------------------------------------------------ social proof --
 
 const socialCache = new Map(); // workspaceId → { at, items }
@@ -296,6 +302,7 @@ module.exports = {
   getNewsletter: (workspaceId) => getSetting(workspaceId, NEWSLETTER_KEY, schemas.newsletter),
   saveNewsletter,
   publicNewsletter,
+  switches,
   subscribe,
   referralStats,
 };

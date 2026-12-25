@@ -239,6 +239,7 @@ describe('the public config', () => {
       trustItems: [{ text: { ar: 'الدفع عند الاستلام', en: 'Cash on delivery' } }, { text: { ar: 'معاينة قبل الدفع', en: '' }, enabled: false }],
     });
     const res = await request(app).get(`/api/v1/store/${ctx.ws}/cart-rewards`);
+    expect((await request(app).get(`/api/v1/store/${ctx.ws}`)).body.store.offersOn.cartRewards).toBe(true);
     expect(res.status).toBe(200);
     expect(res.body.cartRewards).toEqual({
       currency: 'EGP',

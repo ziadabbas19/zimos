@@ -174,8 +174,21 @@ async function getStorefront(workspaceId) {
     // that never chose (storefront/cartSheet.js). Every store's, whatever its
     // plan, and the same for every shopper.
     cartSheet: await require('./cartSheet').publicView(w),
+    // Which of the offers with a request of their own are switched on (the
+    // newsletter form, the exit popup, the sales notifications, the cart
+    // rewards): the storefront asks for those alone. What each one shows, a
+    // coupon that may have ended included, stays its own request.
+    offersOn: await offersOn(w),
     // The browser ad-pixel IDs; the rest of settings stays private.
     ...(await publicTracking(w)),
+  };
+}
+
+async function offersOn(w) {
+  return {
+    ...require('../offers/engagement').switches(w.settings),
+    exitDownsell: require('../offers/offerRules').exitDownsellOn(w.settings),
+    cartRewards: Boolean(await require('../cartRewards/cartRewardService').activeSettings(w.id)),
   };
 }
 
