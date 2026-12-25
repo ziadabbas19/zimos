@@ -78,11 +78,17 @@ const updateWebsite = {
     globalStyles: styles.optional(),
     seo: seo.optional(),
     lookDraft: lookDraft.optional(),
+    copyName: Joi.string().trim().max(200).allow('', null).optional(),
   }).min(1),
 };
 
 const websiteIdParam = {
   params: Joi.object({ workspaceId: uuid.required(), websiteId: uuid.required() }),
+};
+
+const copyWebsite = {
+  ...websiteIdParam,
+  body: Joi.object({ name: Joi.string().trim().min(1).max(200).required() }),
 };
 
 const createPage = {
@@ -150,6 +156,7 @@ module.exports = {
   createWebsite,
   updateWebsite,
   websiteIdParam,
+  copyWebsite,
   createPage,
   updatePage,
   pageIdParam,

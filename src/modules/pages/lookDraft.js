@@ -35,7 +35,10 @@ async function editLookDraft(workspaceId, websiteId, change) {
     const live = liveLook(workspace);
     const look = JSON.parse(JSON.stringify(withDraft(live, website.lookDraft)));
     change(look);
-    await website.update({ lookDraft: same(look, live) ? null : { look, base: live } }, { transaction });
+    // A site no shopper is served keeps its look whole, whatever the live one changes to (siteCopies.js).
+    const { copiesOn, wholeLook } = require('./siteCopies');
+    const next = copiesOn() && website.status !== 'published' ? wholeLook(look) : same(look, live) ? null : { look, base: live };
+    await website.update({ lookDraft: next }, { transaction });
     return look;
   });
 }
