@@ -71,6 +71,12 @@ describe('the server', () => {
     expect((await request(app).post(`${MCP}/oauth/register`).send({})).status).toBe(404);
   });
 
+  it('its key opens no other door: the public API would show the customers', async () => {
+    const { secret } = await connected();
+    const res = await request(app).get('/api/v1/public/orders').set(bearer(secret));
+    expect(res.status).toBe(403);
+  });
+
   it('says hello, lists the tools with their schemas, and answers what it does not know', async () => {
     const { secret } = await connected();
     const hello = await rpc(secret, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'x', version: '1' } });
