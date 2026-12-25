@@ -28,7 +28,8 @@ const { calculateShippingAmount } = require('../shipping/shippingPricing');
 const { calculateTax, taxableLines } = require('../tax/taxService');
 const { completeOrderInTransaction } = require('./orderCompletion');
 const { recordAudit } = require('../audit/auditService');
-const { setConfirmationState, trackStage, nextStages } = require('./orderStateService');
+const { setConfirmationState, trackStage } = require('./orderStateService');
+const { movesFor } = require('./orderFreeStatus');
 const { STAGES, STAGE_SQL, ORDERS_WITH_STAGE_FROM, STORE_ORDERS_WITH_STAGE_FROM } = require('./orderStage');
 const { orderSort, orderByClause, afterAnchorClause, anchorValue } = require('./orderSort');
 const gateways = require('../payments/gateways');
@@ -1146,7 +1147,7 @@ async function getOrder(workspaceId, orderId) {
     paymentProvider: providers.get(order.id) || null,
     stage,
     // The stages PATCH /orders/:id/status accepts from here (orderStageChange.js).
-    nextStages: storePickup.isPickup(order) ? nextStages(stage).filter((s) => !storePickup.COURIER_STAGES.includes(s)) : nextStages(stage),
+    nextStages: (await movesFor(order, stage)).stages,
     confirmationTask: await confirmationService.taskSummaryForOrder(workspaceId, order.id),
     linkedOrders: linkedOrders.map((o) => o.toJSON()),
     linkedFromOrder: linkedFrom ? linkedFrom.toJSON() : null,
@@ -1478,15 +1479,7 @@ async function riskCounts(workspaceId, { q, from, to, riskLevel, ...filters }, l
   return risk;
 }
 
-/**
- * Merchant cancellation: releases the inventory reservation (like a COD
- * rejection), advances confirmationState to 'rejected', cancels any
- * uncollected shipment, closes open confirmation tasks and records the
- * reason. Refused once a parcel has shipped — use a return after that.
- */
-// onlyWhilePendingCod: a customer's "Cancel" tap on WhatsApp (whatsapp/quickReplyConfirmation.js) —
-// refused with 409 ORDER_NOT_PENDING once the order is no longer a COD order waiting for its confirmation.
-async function cancelOrder(workspaceId, orderId, { reason, acknowledgeManualCancel = false, notifyCustomer, onlyWhilePendingCod = false }, req) {
+async function askGatewayBeforeCancel(workspaceId, orderId) {
   // The gateway is asked about an open card or wallet attempt first (best effort, as expiry does), so a payment
   // that already went through is recorded before the cancel closes the attempt.
   const known = await db.Order.findOne({ where: { id: orderId, workspaceId }, attributes: ['id', 'cancelledAt'] });
@@ -1495,7 +1488,21 @@ async function cancelOrder(workspaceId, orderId, { reason, acknowledgeManualCanc
       .inquireOpenAttempts(known.id)
       .catch((err) => logger.warn('[orders] payment inquiry before cancel failed', { orderId, reason: err.message }));
   }
-  return db.sequelize.transaction(async (transaction) => {
+}
+
+/**
+ * Merchant cancellation: releases the inventory reservation (like a COD
+ * rejection), advances confirmationState to 'rejected', cancels any
+ * uncollected shipment, closes open confirmation tasks and records the
+ * reason. Refused once a parcel has shipped — use a return after that.
+ */
+// onlyWhilePendingCod: a customer's "Cancel" tap on WhatsApp (whatsapp/quickReplyConfirmation.js) —
+// refused with 409 ORDER_NOT_PENDING once the order is no longer a COD order waiting for its confirmation.
+// outer: the transaction of a larger move this cancel is a step of (orderStageChange.moveFreely), which has
+// asked the gateway itself.
+async function cancelOrder(workspaceId, orderId, { reason, acknowledgeManualCancel = false, notifyCustomer, onlyWhilePendingCod = false }, req, outer = null) {
+  if (!outer) await askGatewayBeforeCancel(workspaceId, orderId);
+  const run = async (transaction) => {
     const order = await db.Order.findOne({
       where: { id: orderId, workspaceId },
       transaction,
@@ -1567,7 +1574,8 @@ async function cancelOrder(workspaceId, orderId, { reason, acknowledgeManualCanc
     await wallet.reverseOrderFee(order, { reason: 'order_cancelled', actorUserId: req.user.id }, transaction);
 
     return db.Order.findByPk(order.id, { include: [{ model: db.OrderItem, as: 'items' }], transaction });
-  });
+  };
+  return outer ? run(outer) : db.sequelize.transaction(run);
 }
 
 const blank = (v) => (v === undefined || v === null ? '' : String(v));
@@ -1691,8 +1699,8 @@ async function createShipment(workspaceId, orderId, data, req) {
   });
 }
 
-async function updateShipment(workspaceId, orderId, shipmentId, data, req) {
-  return db.sequelize.transaction(async (transaction) => {
+async function updateShipment(workspaceId, orderId, shipmentId, data, req, outer = null) {
+  const run = async (transaction) => {
     const shipment = await db.Shipment.findOne({ where: { id: shipmentId, workspaceId, orderId }, transaction });
     if (!shipment) throw new NotFoundError('Shipment');
     // Cancelling a booking whose courier has no cancel API needs the
@@ -1726,10 +1734,17 @@ async function updateShipment(workspaceId, orderId, shipmentId, data, req) {
       workspaceId,
       shipment,
       { status: data.status, waybillNumber: data.waybillNumber, trackingUrl: data.trackingUrl, ...extra },
-      // A status set by hand must be a move the order may make (409 otherwise).
-      { transaction, req, actorUserId: req.user.id, enforceStageGuard: true }
+      // A status set by hand must be a move the order may make (409 otherwise);
+      // one no shipping company holds may make any (orderFreeStatus).
+      {
+        transaction,
+        req,
+        actorUserId: req.user.id,
+        enforceStageGuard: !(storeFeatureOn('free_order_status') && !carrierShipmentService.isCarrierBooked(shipment)),
+      }
     );
-  });
+  };
+  return outer ? run(outer) : db.sequelize.transaction(run);
 }
 
 module.exports = {
@@ -1747,6 +1762,7 @@ module.exports = {
   priceLine,
   couponShipsFree,
   placedDiscount,
+  askGatewayBeforeCancel,
   cancelOrder,
   updateOrderLimited,
   listShipments,

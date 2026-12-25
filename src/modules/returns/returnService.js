@@ -26,6 +26,8 @@ const REASON_CODES = [
 async function orderIsDelivered(orderId, transaction) {
   const order = await db.Order.findByPk(orderId, { transaction });
   if (!order) return { order: null, delivered: false };
+  // Cancelled after its delivery was undone: its stock came back with the cancellation.
+  if (order.cancelledAt) return { order, delivered: false };
   if (order.fulfillmentState === 'fulfilled') return { order, delivered: true };
   // A parcel delivered and then sent back still counts (its stock comes back here, not through orders/returnedStock.js).
   const deliveredShipment = await db.Shipment.count({
