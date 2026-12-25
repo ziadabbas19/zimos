@@ -93,7 +93,7 @@ const GOVERNORATE_SQL = "COALESCE(NULLIF(o.shipping_address_snapshot->>'governor
 // A store's area rates move slowly and are read on every page of orders.
 const areaCache = new Map();
 
-async function areaRates(workspaceId) {
+async function areaRates(workspaceId, transaction = null) {
   const hit = areaCache.get(workspaceId);
   if (hit && hit.at > Date.now() - AREA_TTL_MS) return hit.rates;
   const rows = await db.sequelize.query(
@@ -105,7 +105,7 @@ async function areaRates(workspaceId) {
                 AND ${countsAsSaleSql('o')}) x
       WHERE x.stage IN ('delivered', 'returned', 'cancelled')
       GROUP BY x.gov`,
-    { bind: { workspaceId }, type: QueryTypes.SELECT }
+    { bind: { workspaceId }, type: QueryTypes.SELECT, transaction }
   );
   let n = 0;
   let ok = 0;
@@ -121,7 +121,7 @@ async function areaRates(workspaceId) {
 }
 
 /** [phone_normalized => counts] over every store's closed orders. */
-async function platformCounts(phones) {
+async function platformCounts(phones, transaction = null) {
   if (!phones.length) return {};
   const rows = await db.sequelize.query(
     `SELECT x.phone,
@@ -135,13 +135,13 @@ async function platformCounts(phones) {
                 AND ${countsAsSaleSql('o')}) x
       WHERE x.stage IN ('delivered', 'returned', 'cancelled')
       GROUP BY x.phone`,
-    { bind: { phones }, type: QueryTypes.SELECT }
+    { bind: { phones }, type: QueryTypes.SELECT, transaction }
   );
   return Object.fromEntries(rows.map((r) => [r.phone, { ok: r.ok, returned: r.returned, cancelled: r.cancelled }]));
 }
 
 /** [key => counts] from the orders kept from before Zimos. */
-async function historyCounts(keys) {
+async function historyCounts(keys, transaction = null) {
   const byHash = new Map(keys.filter((k) => k.length === 10).map((k) => [historyHash(k), k]));
   if (!byHash.size) return {};
   const rows = await db.sequelize.query(
@@ -149,7 +149,7 @@ async function historyCounts(keys) {
        FROM customer_history
       WHERE phone_hash = ANY($hashes) AND outcome > 0
       GROUP BY phone_hash, outcome`,
-    { bind: { hashes: [...byHash.keys()] }, type: QueryTypes.SELECT }
+    { bind: { hashes: [...byHash.keys()] }, type: QueryTypes.SELECT, transaction }
   );
   const out = {};
   for (const r of rows) {
@@ -204,15 +204,16 @@ async function forOrders(workspaceId, orderIds) {
  * disagree), as `network: { rate, total }` for riskService.score and the
  * min_network_delivery_rate rule. null for a phone with no closed order
  * anywhere: a stranger is not a bad record, and neither acts on one.
+ *
+ * Read on the order's own connection, one after the other: a second one asked
+ * for while the order holds the first is how a rush of orders empties the pool.
  */
-async function networkFor(workspaceId, phoneNormalized, governorate = null) {
+async function networkFor(workspaceId, phoneNormalized, governorate = null, { transaction = null } = {}) {
   const key = phoneKey(phoneNormalized);
   if (!key) return null;
-  const [areas, platform, history] = await Promise.all([
-    areaRates(workspaceId),
-    platformCounts([phoneNormalized]),
-    historyCounts([key]),
-  ]);
+  const areas = await areaRates(workspaceId, transaction);
+  const platform = await platformCounts([phoneNormalized], transaction);
+  const history = await historyCounts([key], transaction);
   const own = platform[phoneNormalized] || zero();
   const old = history[key] || zero();
   const counts = { ok: own.ok + old.ok, returned: own.returned + old.returned, cancelled: own.cancelled + old.cancelled };
