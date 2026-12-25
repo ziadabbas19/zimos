@@ -171,4 +171,37 @@ describe('HTML blocks', () => {
     expect(left).toEqual(['fresh2026block', BLOCK].sort());
     expect(await db.HtmlBlockVersion.count({ where: { workspaceId: s.workspace.id, blockId: BLOCK } })).toBe(1);
   });
+
+  it('a section deleted, published without and brought back by an undo still has its code', async () => {
+    const s = await site();
+    await s.save(BLOCK, '<p>live once</p>');
+    const page = (await s.page(pageWith(BLOCK))).body.page;
+    await s.publish();
+    await s.save(BLOCK, '<p>never live</p>');
+    await s.save('other2026block', '<p>other</p>');
+    await s.patch(page.id, pageWith('other2026block'));
+    await db.sequelize.query("UPDATE html_blocks SET updated_at = NOW() - INTERVAL '2 days' WHERE workspace_id = :ws", { replacements: { ws: s.workspace.id } });
+    await s.publish();
+    expect(await db.HtmlBlock.count({ where: { workspaceId: s.workspace.id, blockId: BLOCK } })).toBe(0);
+
+    await s.patch(page.id, pageWith(BLOCK));
+    expect((await s.read(BLOCK)).body.block).toMatchObject({ html: '<p>never live</p>', live: false });
+    await s.publish();
+    expect(await s.live()).toBe('<p>never live</p>');
+    // Typed in again, it is a block like any other.
+    await s.save(BLOCK, '<p>again</p>');
+    expect((await s.read(BLOCK)).body.block.html).toBe('<p>again</p>');
+  });
+
+  it('a new page made from another has code of its own', async () => {
+    const s = await site();
+    await s.save(BLOCK, '<p>one</p>');
+    await s.page(pageWith(BLOCK));
+    await request(app)
+      .post(`/api/v1/workspaces/${s.workspace.id}/websites/${(await db.Website.findOne({ where: { workspaceId: s.workspace.id } })).id}/pages`)
+      .set(s.H)
+      .send({ path: '/copy', title: 'Copy', draftData: pageWith('copy2026block', { copyOf: BLOCK }) });
+    await s.save(BLOCK, '<p>two</p>');
+    expect((await s.read('copy2026block')).body.block.html).toBe('<p>one</p>');
+  });
 });

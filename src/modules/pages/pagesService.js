@@ -279,6 +279,8 @@ async function createPage(workspaceId, websiteId, data, req) {
     seo: data.seo || {},
     ...pickPageFlags(data),
   });
+  // A duplicated page's "HTML code" sections get code of their own (customCode/htmlBlocks.js), as a copied section's do.
+  await require('../customCode/htmlBlocks').keepCopies(workspaceId, draftData);
 
   // A freshly (re)created path must resolve to this page, not keep redirecting.
   await db.WebsitePageRedirect.destroy({ where: { websiteId, fromPath: path } });

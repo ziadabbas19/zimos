@@ -63,12 +63,19 @@ function eachBlock(value, visit) {
   }
 }
 
+/** The block's code; one dropUnused removed, as it was then: an undo or a paste can bring its section back. */
+async function codeOf(workspaceId, blockId, transaction) {
+  const row = await db.HtmlBlock.findOne({ where: { workspaceId, blockId }, transaction });
+  if (row) return { row, kept: true };
+  return { row: await db.HtmlBlockVersion.findOne({ where: { workspaceId, blockId }, order: [['createdAt', 'DESC']], transaction }), kept: false };
+}
+
 /** The block's code as it is being edited; a copy not saved yet reads the block it was copied from. */
 async function draftOf(workspaceId, blockId, copyOf, transaction) {
-  const own = await db.HtmlBlock.findOne({ where: { workspaceId, blockId }, transaction });
-  if (own || !copyOf || !BLOCK_ID_RE.test(copyOf) || copyOf === blockId) return { row: own, copied: false };
-  const source = await db.HtmlBlock.findOne({ where: { workspaceId, blockId: copyOf }, transaction });
-  return { row: source, copied: Boolean(source) };
+  const own = await codeOf(workspaceId, blockId, transaction);
+  if (own.row || !copyOf || !BLOCK_ID_RE.test(copyOf) || copyOf === blockId) return { row: own.row, copied: Boolean(own.row) && !own.kept };
+  const source = await codeOf(workspaceId, copyOf, transaction);
+  return { row: source.row, copied: Boolean(source.row) };
 }
 
 /**
@@ -88,7 +95,7 @@ async function keepCopies(workspaceId, tree, { transaction, whole = false } = {}
   });
   for (const { blockId, copyOf } of copies) {
     if (await db.HtmlBlock.findOne({ where: { workspaceId, blockId }, attributes: ['id'], transaction })) continue;
-    const source = await db.HtmlBlock.findOne({ where: { workspaceId, blockId: copyOf }, transaction });
+    const source = (await codeOf(workspaceId, blockId, transaction)).row || (await codeOf(workspaceId, copyOf, transaction)).row;
     if (!source) continue;
     if ((await db.HtmlBlock.count({ where: { workspaceId }, transaction })) >= MAX_PER_STORE) {
       if (!whole) continue;
@@ -137,13 +144,14 @@ async function stampForPublish(workspaceId, tree, { transaction } = {}) {
 /**
  * Removes the code of blocks nothing names any more: no page (draft or live),
  * funnel step, funnel map draft or saved section. Only a day after their last
- * edit, so a block typed into a page that is still being saved is kept.
+ * edit, so a block typed into a page that is still being saved is kept. The code
+ * itself stays as a version, which is where codeOf finds it again.
  */
 async function dropUnused(workspaceId, { transaction } = {}) {
   if (!storeFeatureOn('html_blocks')) return;
   const names = (sql) => `position(b.block_id IN ${sql}) > 0`;
-  await db.sequelize.query(
-    `DELETE FROM html_blocks b
+  const [unused] = await db.sequelize.query(
+    `SELECT b.id, b.block_id AS "blockId", b.html, b.css FROM html_blocks b
       WHERE b.workspace_id = :workspaceId
         AND b.updated_at < NOW() - INTERVAL '1 day'
         AND NOT EXISTS (SELECT 1 FROM website_pages p WHERE p.workspace_id = b.workspace_id
@@ -153,6 +161,14 @@ async function dropUnused(workspaceId, { transaction } = {}) {
         AND NOT EXISTS (SELECT 1 FROM saved_sections v WHERE v.workspace_id = b.workspace_id AND ${names("coalesce(v.tree::text, '')")})`,
     { replacements: { workspaceId }, transaction }
   );
+  if (unused.length === 0) return;
+  for (const { blockId, html, css } of unused.filter(hasCode)) {
+    const where = { workspaceId, blockId, version: versionOf(html, css) };
+    const [version, made] = await db.HtmlBlockVersion.findOrCreate({ where, defaults: { html, css }, transaction });
+    // The newest is what codeOf takes: this one again, when the block had gone back to code it was live with before.
+    if (!made) await db.HtmlBlockVersion.update({ createdAt: new Date() }, { where: { id: version.id }, transaction, silent: true });
+  }
+  await db.HtmlBlock.destroy({ where: { id: unused.map((b) => b.id) }, transaction });
 }
 
 const view = (blockId, row, copied) => ({
