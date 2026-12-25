@@ -20,6 +20,7 @@ router.get('/events', validate(schemas.events), controller.events);
 router.get('/settings', validate(schemas.list), controller.getSettings);
 router.put('/settings', validate(schemas.updateSettings), controller.updateSettings);
 router.post('/', validate(schemas.create), controller.create);
+router.post('/bulk', validate(schemas.createMany), controller.createMany);
 router.post('/:pixelId/test', validate(schemas.remove), controller.sendTest);
 router.patch('/:pixelId', validate(schemas.update), controller.update);
 router.delete('/:pixelId', validate(schemas.remove), controller.remove);
