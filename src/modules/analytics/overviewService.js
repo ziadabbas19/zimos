@@ -12,7 +12,8 @@ const base = require('../currencies/baseAmounts');
  * conversion funnel, the offers table and the "top" lists.
  *
  * Everything is aggregated in Postgres over indexed columns; nothing is
- * loaded into the API process. Definitions, so the numbers can be explained
+ * loaded into the API process. A day of the series also carries what its own
+ * rates are worked out from, so any KPI can be drawn day by day. Definitions, so the numbers can be explained
  * to a merchant:
  *
  *   orders            placed orders that count as a sale (a prepaid order that
@@ -101,38 +102,45 @@ async function collectWindow(workspaceId, { start, end, tz, funnelId }) {
 
   // Event numbers: whole days from analytics_daily, the edges from raw events (analyticsDaily.js).
   const events = require('./analyticsDaily').eventNumbers(workspaceId, { start, end, tz, funnelId });
-  const [[orderTotals], orderDays, [eventTotals], eventDays, lostDays, [customers], [profit]] = await Promise.all([
+  const [[orderTotals], orderDays, [eventTotals], eventDays, lostDays, customerDays, profitDays] = await Promise.all([
     run(`WITH ord AS (${ORDERS}) SELECT ${ORDER_AGG} FROM ord`),
     run(`WITH ord AS (${ORDERS}) SELECT day, ${ORDER_AGG} FROM ord GROUP BY day`),
     events.then((e) => [e.total]),
     events.then((e) => e.days),
     run(`WITH lost AS (${LOST}) SELECT day, count(*) AS lost FROM lost GROUP BY day`),
-    // New = the customer's first ever order falls inside the window.
+    // New = the customer's first ever order falls inside the window. Each buyer is
+    // counted once, on the day of their first order in it, so the days add up to the total.
     run(`
       WITH ord AS (${ORDERS}),
-           buyers AS (SELECT DISTINCT customer_id FROM ord)
-      SELECT count(*) FILTER (WHERE f.first_at >= :start) AS new_customers,
+           buyers AS (SELECT customer_id, min(created_at) AS bought_at FROM ord GROUP BY customer_id)
+      SELECT to_char(b.bought_at AT TIME ZONE :tz, 'YYYY-MM-DD') AS day,
+             count(*) FILTER (WHERE f.first_at >= :start) AS new_customers,
              count(*) FILTER (WHERE f.first_at < :start) AS returning_customers
         FROM buyers b
         JOIN LATERAL (
           SELECT min(x.created_at) AS first_at FROM orders x
            WHERE x.workspace_id = :workspaceId AND x.customer_id = b.customer_id
-        ) f ON TRUE`),
+        ) f ON TRUE
+       GROUP BY 1`),
     // Delivered item revenue − discounts − cost of goods − refunds. Replaced by
     // the full P&L (pnlService) once it is present.
     run(`
       WITH ord AS (${ORDERS})
-      SELECT coalesce(sum(i.line_total_amount), 0) AS items_revenue,
-             coalesce(sum(coalesce(i.unit_cost_amount, 0) * i.quantity), 0) AS cost,
-             (SELECT coalesce(sum(discount_amount + amount_refunded), 0) FROM ord WHERE stage = 'delivered') AS deductions
-        FROM ord JOIN order_items i ON i.order_id = ord.id
-       WHERE ord.stage = 'delivered'`),
+      SELECT ord.day, sum(coalesce(l.revenue, 0) - coalesce(l.cost, 0) - ord.discount_amount - ord.amount_refunded) AS net
+        FROM ord
+        LEFT JOIN LATERAL (
+          SELECT sum(i.line_total_amount) AS revenue, sum(coalesce(i.unit_cost_amount, 0) * i.quantity) AS cost
+            FROM order_items i WHERE i.order_id = ord.id
+        ) l ON TRUE
+       WHERE ord.stage = 'delivered'
+       GROUP BY ord.day`),
   ]);
 
   const days = new Map();
   const blank = (date) => ({
     date, visits: 0, orders: 0, sales: 0, addToCart: 0, checkouts: 0, crossSell: 0, lost: 0, leads: 0,
-    confirmed: 0, delivered: 0,
+    confirmed: 0, delivered: 0, liveOrders: 0, decided: 0, ended: 0, purchases: 0,
+    newCustomers: 0, returningCustomers: 0, netProfit: 0,
   });
   for (let t = start.getTime(); t < end.getTime(); t += DAY_MS) {
     const key = dayKey(new Date(t), tz);
@@ -150,6 +158,10 @@ async function collectWindow(workspaceId, { start, end, tz, funnelId }) {
     d.sales = toNumber(r.sales);
     d.confirmed = toNumber(r.confirmed);
     d.delivered = toNumber(r.delivered);
+    // What the day's rates and average are worked out from.
+    d.liveOrders = toNumber(r.live_orders);
+    d.decided = toNumber(r.decided);
+    d.ended = toNumber(r.ended);
   }
   for (const r of eventDays) {
     const d = at(r.day);
@@ -158,6 +170,22 @@ async function collectWindow(workspaceId, { start, end, tz, funnelId }) {
     d.checkouts = toNumber(r.checkouts);
     d.crossSell = toNumber(r.cross_sell);
     d.leads = toNumber(r.leads);
+    d.purchases = toNumber(r.purchase_sessions);
+  }
+  let newCustomers = 0;
+  let returningCustomers = 0;
+  // An order with no customer on it is nobody's first and nobody's return.
+  for (const r of customerDays) {
+    const d = at(r.day);
+    d.newCustomers = toNumber(r.new_customers);
+    d.returningCustomers = toNumber(r.returning_customers);
+    newCustomers += d.newCustomers;
+    returningCustomers += d.returningCustomers;
+  }
+  let netProfit = 0;
+  for (const r of profitDays) {
+    at(r.day).netProfit = toNumber(r.net);
+    netProfit += toNumber(r.net);
   }
   let lost = 0;
   for (const r of lostDays) {
@@ -182,9 +210,9 @@ async function collectWindow(workspaceId, { start, end, tz, funnelId }) {
       lostOrders: lost,
       conversionRate: rate(toNumber(eventTotals.purchase_sessions), visits),
       lostRate: rate(lost, visits),
-      netProfit: toNumber(profit.items_revenue) - toNumber(profit.cost) - toNumber(profit.deductions),
-      newCustomers: toNumber(customers.new_customers),
-      returningCustomers: toNumber(customers.returning_customers),
+      netProfit,
+      newCustomers,
+      returningCustomers,
       leads: toNumber(eventTotals.leads),
       confirmationRate: rate(toNumber(orderTotals.confirmed), toNumber(orderTotals.decided)),
       deliveryRate: rate(toNumber(orderTotals.delivered), toNumber(orderTotals.ended)),
@@ -332,6 +360,8 @@ async function getOverview(workspaceId, query = {}) {
       compare ? getPnl(workspaceId, { from: previousWindow.start, to: previousWindow.end }) : Promise.resolve(null),
     ]);
     current.totals.netProfit = now.totals.actual.netProfit;
+    const byDay = new Map(now.rows.map((row) => [row.key, row.actual.netProfit]));
+    for (const day of current.series) day.netProfit = byDay.get(day.date) || 0;
     if (previous && before) previous.totals.netProfit = before.totals.actual.netProfit;
   }
 
