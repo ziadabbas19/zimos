@@ -28,6 +28,11 @@ function tree(text) {
 
 const textOf = (body) => body.page.tree.sections[0].rows[0].columns[0].elements[0].props.text;
 
+function variantRow(variant) {
+  const { id: _id, createdAt: _c, updatedAt: _u, ...row } = variant.get({ plain: true });
+  return row;
+}
+
 /** An Arabic store offering English, with one product and a published home page, each translated. */
 async function setup(themeSettings) {
   const auth = await registerAndActivate();
@@ -43,7 +48,7 @@ async function setup(themeSettings) {
     expect(saved.body.workspace.themeSettings).toEqual(themeSettings);
   }
 
-  const { product } = await createProductWithVariant(auth.accessToken, workspace.id);
+  const { product, variant } = await createProductWithVariant(auth.accessToken, workspace.id);
   await db.Translation.create({ workspaceId: workspace.id, entityType: 'product', entityId: product.id, locale: 'en', field: 'name', value: 'Blue Shirt' });
 
   const base = `/api/v1/workspaces/${workspace.id}/websites`;
@@ -62,7 +67,22 @@ async function setup(themeSettings) {
     const req = request(app).get(`/api/v1/store/${workspace.id}/pages`);
     return locale ? req.set('X-Store-Locale', locale) : req;
   };
-  return { product: product$, home };
+  // What a cart holding two lines of the product names them.
+  const cartNames = async (locale) => {
+    const send = (req, token) => {
+      if (locale) req.set('X-Store-Locale', locale);
+      return token ? req.set('X-Cart-Token', token) : req;
+    };
+    const cart = `/api/v1/store/${workspace.id}/cart`;
+    const token = (await send(request(app).post(cart))).body.guestToken;
+    const second = await db.ProductVariant.create({ ...variantRow(await db.ProductVariant.findByPk(variant.id)), sku: 'SECOND-LINE' });
+    await send(request(app).post(`${cart}/items`), token).send({ variantId: variant.id, quantity: 1 }).expect(201);
+    const added = await send(request(app).post(`${cart}/items`), token).send({ variantId: second.id, quantity: 1 }).expect(201);
+    const read = await send(request(app).get(cart), token).expect(200);
+    expect(read.body.items.map((line) => line.product)).toEqual(added.body.items.map((line) => line.product));
+    return read.body.items.map((line) => line.product.name);
+  };
+  return { product: product$, home, cartNames };
 }
 
 describe("the store's default language for shoppers", () => {
@@ -95,6 +115,13 @@ describe("the store's default language for shoppers", () => {
     const arabic = await setup({ shopperDisplay: { locale: 'ar' } });
     expect((await arabic.product()).body.product.name).toBe('Test Product');
     expect(textOf((await arabic.home()).body)).toBe('أهلاً بيك');
+  });
+
+  it("names every line of the cart in the shopper's language, as the product page does", async () => {
+    const store = await setup();
+    expect(await store.cartNames()).toEqual(['Test Product', 'Test Product']);
+    const other = await setup();
+    expect(await other.cartNames('en')).toEqual(['Blue Shirt', 'Blue Shirt']);
   });
 
   it('ignores a default the store does not offer, or one that is not a language', async () => {

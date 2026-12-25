@@ -83,6 +83,22 @@ describe('Guest cart', () => {
     expect(getRes.body.subtotal).toBe(30000);
   });
 
+  it('names and pictures each line itself: the variant\'s picture, else the product\'s first, never a video', async () => {
+    const { workspace, product, variant } = await setupWorkspaceWithProduct();
+    const row = await db.Product.findByPk(product.id);
+    await row.update({
+      media: [{ url: 'https://cdn.example.com/clip.mp4', mimeType: 'video/mp4' }, { url: '/relative.webp' }, { url: 'https://cdn.example.com/first.webp', mimeType: 'image/webp' }],
+    });
+    const token = (await request(app).post(`/api/v1/store/${workspace.id}/cart`)).body.guestToken;
+    const add = await request(app).post(`/api/v1/store/${workspace.id}/cart/items`).set('X-Cart-Token', token).send({ variantId: variant.id, quantity: 1 });
+    const named = { id: product.id, name: row.name, slug: row.slug };
+    expect(add.body.items[0].product).toEqual({ ...named, imageUrl: 'https://cdn.example.com/first.webp' });
+
+    await db.ProductVariant.update({ imageUrl: 'https://cdn.example.com/red.webp' }, { where: { id: variant.id } });
+    const read = await request(app).get(`/api/v1/store/${workspace.id}/cart`).set('X-Cart-Token', token);
+    expect(read.body.items[0].product).toEqual({ ...named, imageUrl: 'https://cdn.example.com/red.webp' });
+  });
+
   it('a guest token from workspace A does not resolve to a cart in workspace B', async () => {
     const A = await setupWorkspaceWithProduct();
     const B = await setupWorkspaceWithProduct();

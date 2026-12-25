@@ -5,7 +5,7 @@ const { effectiveVariantPrice } = require('../catalog/productPage');
 const crypto = require('crypto');
 const db = require('../../db/models');
 const { NotFoundError, AppError } = require('../../core/errors/AppError');
-const { toPublicVariant } = require('../storefront/storefrontService');
+const { toPublicVariant, toLineProduct } = require('../storefront/publicProduct');
 const { resolveCustomizations, sameCustomizations, snapshotToInput, bindUploadsToCart } = require('../catalog/customFields');
 const { customFieldsDelta } = require('../catalog/customFieldPricing');
 const productTests = require('../catalog/productTests');
@@ -38,8 +38,8 @@ async function getCart(workspaceId, cartId) {
         model: db.CartItem,
         as: 'items',
         include: [
-          // The product rides along for its countdown offer (catalog/productPage.js).
-          { model: db.ProductVariant, as: 'variant', include: [{ model: db.Product, as: 'product', attributes: ['id', 'pageSettings', 'customFields'] }] },
+          // The product rides along for its countdown offer (catalog/productPage.js) and to name and picture its line.
+          { model: db.ProductVariant, as: 'variant', include: [{ model: db.Product, as: 'product', attributes: ['id', 'name', 'slug', 'media', 'pageSettings', 'customFields'] }] },
           { model: db.Offer, as: 'offer' },
         ],
       },
@@ -139,6 +139,8 @@ function withComputedTotals(cart, testPrices = new Map(), optionIndex = new Map(
       priceChanged: Number(currentUnitPrice) !== Number(item.unitPriceSnapshot),
       lineTotal: Number(currentUnitPrice) * item.quantity,
       variant: item.variant ? toPublicVariant(item.variant) : null,
+      // So no page reads the catalogue to name what the cart holds.
+      product: item.variant && item.variant.product ? toLineProduct(item.variant.product, item.variant) : null,
       isOrderBump: item.isOrderBump,
       // The shopper's answers, labels included; photos by upload id only.
       customizations: item.customizations || null,

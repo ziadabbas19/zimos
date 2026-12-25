@@ -28,6 +28,23 @@ function toPublicVariant(variant, product) {
   };
 }
 
+/** The first picture of a product's media, by the storefront's own rule (its lib/product productImages): a full address, never a video. */
+function firstPicture(media) {
+  const list = Array.isArray(media) ? media : media && Array.isArray(media.images) ? media.images : [];
+  for (const entry of list) {
+    const mime = entry && typeof entry.mimeType === 'string' ? entry.mimeType : '';
+    if (mime && !mime.startsWith('image/')) continue;
+    const url = entry && typeof entry === 'object' ? entry.url || entry.src : entry;
+    if (typeof url === 'string' && /^https?:\/\//i.test(url.trim())) return url.trim();
+  }
+  return null;
+}
+
+/** What a cart line shows of its product: its name, its page and the line's picture (the variant's own first). */
+function toLineProduct(product, variant) {
+  return { id: product.id, name: product.name, slug: product.slug, imageUrl: (variant && variant.imageUrl) || firstPicture(product.media) };
+}
+
 function toPublicOffer(offer) {
   return {
     id: offer.id,
@@ -111,4 +128,4 @@ async function loadPublicProducts(workspaceId, ids) {
   return ids.map((id) => byId.get(id)).filter(Boolean).map(toPublicProduct);
 }
 
-module.exports = { toPublicVariant, toPublicOffer, toPublicProduct, publicAttributes, publicInclude, loadPublicProducts };
+module.exports = { toPublicVariant, toLineProduct, toPublicOffer, toPublicProduct, publicAttributes, publicInclude, loadPublicProducts };
