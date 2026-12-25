@@ -33,7 +33,7 @@ describe('HTML blocks', () => {
 
     const fresh = await request(app).get(`${base}/${BLOCK}`).set(H);
     expect(fresh.status).toBe(200);
-    expect(fresh.body.block).toEqual({ blockId: BLOCK, html: '', css: '', updatedAt: null, live: false });
+    expect(fresh.body.block).toEqual({ blockId: BLOCK, html: '', css: '', updatedAt: null, live: false, version: expect.stringMatching(/^[0-9a-f]{16}$/) });
     expect((await request(app).get(shop)).status).toBe(404);
 
     expect((await request(app).put(`${base}/Not-A-Block!`).set(H).send({ html: '<p>x</p>' })).status).toBe(422);
@@ -55,6 +55,25 @@ describe('HTML blocks', () => {
     await request(app).put(`${base}/${BLOCK}`).set(H).send({ html: '<p>تاني</p>', css: '' });
     expect(await db.HtmlBlock.count({ where: { workspaceId: workspace.id } })).toBe(1);
     expect(await db.AuditLog.count({ where: { workspaceId: workspace.id, action: 'website.html_block_update' } })).toBe(0);
+  });
+
+  it('code changed since it was read is not written over, unless the save names no version', async () => {
+    env.storeFeatures.push('html_blocks');
+    const { auth, workspace } = await setupWorkspaceWithProduct();
+    const url = `/api/v1/workspaces/${workspace.id}/html-blocks/${BLOCK}`;
+    const H = { Authorization: `Bearer ${auth.accessToken}` };
+    const put = (body) => request(app).put(url).set(H).send(body);
+    const read = (await request(app).get(url).set(H)).body.block.version;
+    const first = await put({ html: '<p>one</p>', version: read });
+    expect(first.status).toBe(200);
+    const late = await put({ html: '<p>two</p>', version: read });
+    expect(late.status).toBe(409);
+    expect(late.body.error.code).toBe('HTML_BLOCK_CHANGED');
+    expect((await request(app).get(url).set(H)).body.block.html).toBe('<p>one</p>');
+    // The same code again takes nothing away; a save over what is there now goes in.
+    expect((await put({ html: '<p>one</p>', version: read })).status).toBe(200);
+    expect((await put({ html: '<p>two</p>', version: first.body.block.version })).status).toBe(200);
+    expect((await put({ html: '<p>three</p>' })).status).toBe(200);
   });
 
   it('a store keeps so many blocks: past that a new one is refused, the ones it has still save', async () => {

@@ -73,7 +73,7 @@ const publishWebsite = asyncHandler(async (req, res) => {
     req
   );
   res.status(201).json({
-    website,
+    website: service.withLookVersion(website),
     revision: { id: revision.id, revisionNumber: revision.revisionNumber, note: revision.note, createdAt: revision.createdAt },
   });
 });
@@ -91,7 +91,7 @@ const rollback = asyncHandler(async (req, res) => {
     req
   );
   res.json({
-    website,
+    website: service.withLookVersion(website),
     rolledBackTo: { id: revision.id, revisionNumber: revision.revisionNumber },
   });
 });

@@ -71,6 +71,9 @@ const lookDraft = Joi.object({ look: lookPart.required(), base: lookPart.require
     value && JSON.stringify(value).length > LOOK_DRAFT_MAX_CHARS ? helpers.message('"lookDraft" is too large') : value
   );
 
+// The version of the draft the save was made over (draftVersion.js); without it the save is not checked.
+const heldVersion = Joi.string().hex().length(16);
+
 const updateWebsite = {
   params: Joi.object({ workspaceId: uuid.required(), websiteId: uuid.required() }),
   body: Joi.object({
@@ -78,6 +81,7 @@ const updateWebsite = {
     globalStyles: styles.optional(),
     seo: seo.optional(),
     lookDraft: lookDraft.optional(),
+    lookDraftVersion: heldVersion.optional(),
     copyName: Joi.string().trim().max(200).allow('', null).optional(),
   }).min(1),
 };
@@ -110,6 +114,7 @@ const updatePage = {
     title: Joi.string().min(1).max(200).optional(),
     pageType: pageTypeEnum.optional(),
     draftData: treeData.optional(),
+    draftVersion: heldVersion.optional(),
     seo: seo.optional(),
     ...pageFlagKeys,
   }).min(1),
