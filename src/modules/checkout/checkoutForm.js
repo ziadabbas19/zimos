@@ -51,6 +51,8 @@ const FIXED_KEYS = [
 ];
 const LOCKED_KEYS = ['full_name', 'phone'];
 const CUSTOM_KEY = /^custom_[1-5]$/;
+// Says where the parcel goes, but is kept with the extra answers: a pickup order is not asked for it.
+const ADDRESS_EXTRA = 'sa_national_address';
 const EXTRA_KEY = /^(sa_national_address|custom_[1-5])$/;
 const LAYOUTS = ['one_step', 'inline_on_product'];
 // A note the shopper is never shown cannot be demanded of them.
@@ -262,6 +264,7 @@ function assertCheckoutForm(workspace, body) {
     // An order with no address at all is taken as before (the checkout never
     // required one); the form's address rules apply once an address is sent.
     if (!body.shippingAddress && String(field).startsWith('shippingAddress.')) continue;
+    if (body.deliveryMethod === 'pickup' && f.key === ADDRESS_EXTRA) continue;
     if (f.required && isBlank(value)) {
       problems.push({ field, message: `"${name}" is required` });
     } else if (f.custom && f.type === 'choice' && !isBlank(value) && !f.options.includes(String(value).trim())) {
