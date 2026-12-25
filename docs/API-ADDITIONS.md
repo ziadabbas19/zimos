@@ -776,6 +776,23 @@ Up to 40,000 characters, opaque here: publishing sends the look through
 `PATCH /workspaces/:id`, which checks it as before, then empties the draft. A
 save of the draft alone writes no audit row. `website.edit`.
 
+### A draft is not saved over a newer one — `draftVersion`, `lookDraftVersion`, `version`
+
+The editor saves whole drafts by itself, so one open in two tabs, or while an
+assistant edits the same page, put its old copy back over the newer one. Each
+draft is read with its version, 16 hex characters of its content, and the save
+gives back the one it was made over:
+
+| Save | Version | Over a newer one |
+|---|---|---|
+| `PATCH /websites/:websiteId/pages/:pageId` `{ draftData }` | `page.draftVersion` | 409 `PAGE_CHANGED` |
+| `PATCH /websites/:websiteId` `{ lookDraft }` | `website.lookDraftVersion` | 409 `LOOK_DRAFT_CHANGED` |
+| `PUT /html-blocks/:blockId` `{ html, css }` | `block.version` | 409 `HTML_BLOCK_CHANGED` |
+
+Optional: without it the save is not checked, as before. A page's name, menus
+or a publish do not change its version, and saving what is stored already is
+never refused. No migration.
+
 ## Changes to existing files
 
 Kept as small as possible — nothing was restyled or refactored.

@@ -58,6 +58,22 @@ describe("the store look's draft", () => {
     expect((await request(app).patch(url).set(H).send({ lookDraft: { look: huge, base: part('#e8415b') } })).status).toBe(422);
   });
 
+  it('is not saved over one changed since it was read', async () => {
+    const { H, url } = await siteOf();
+    const save = (colour, lookDraftVersion) => request(app).patch(url).set(H).send({ lookDraft: colour && { look: part(colour), base: part('#e8415b') }, lookDraftVersion });
+    const read = (await request(app).get(url).set(H)).body.website.lookDraftVersion;
+    const first = await save('#112233', read);
+    expect(first.status).toBe(200);
+    const late = await save('#445566', read);
+    expect(late.status).toBe(409);
+    expect(late.body.error.code).toBe('LOOK_DRAFT_CHANGED');
+    expect((await request(app).get(url).set(H)).body.website.lookDraft.look.themeSettings.primaryColor).toBe('#112233');
+    // A change of name is no newer draft, and a client that sends no version is not checked.
+    await request(app).patch(url).set(H).send({ name: 'New name' });
+    expect((await save('#445566', first.body.website.lookDraftVersion)).status).toBe(200);
+    expect((await save(null)).status).toBe(200);
+  });
+
   it('is closed to another store', async () => {
     const { url } = await siteOf();
     const other = await siteOf();

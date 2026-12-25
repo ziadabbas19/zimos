@@ -12,7 +12,7 @@ const { resolvePublicWorkspace } = require('../../core/middleware/publicWorkspac
 const { requireAnyPermission } = require('../../core/middleware/rbac');
 const { PERMISSIONS } = require('../../core/security/permissions');
 const { isStorePreviewRequest } = require('../../core/security/storePreview');
-const { AppError, NotFoundError, ValidationError } = require('../../core/errors/AppError');
+const { AppError, ConflictError, NotFoundError, ValidationError } = require('../../core/errors/AppError');
 const { cached } = require('../storefront/storefrontCache');
 const { requireStoreFeature, storeFeatureOn } = require('../../core/middleware/storeFeatures');
 
@@ -178,6 +178,8 @@ const view = (blockId, row, copied) => ({
   updatedAt: row && !copied ? row.updatedAt || null : null,
   // Whether what is being edited is what shoppers see.
   live: Boolean(row && !copied && row.publishedVersion && row.publishedVersion === versionOf(row.html, row.css)),
+  // Given back with the next save, which is refused over code changed since (as a page's draft, pages/draftVersion.js).
+  version: versionOf(row ? row.html : '', row ? row.css : ''),
 });
 
 // Mounted at /api/v1/workspaces/:workspaceId/html-blocks. Website and funnel editors alike.
@@ -203,14 +205,25 @@ staff.get(
 staff.put(
   '/:blockId',
   EDIT,
-  validate({ params, body: Joi.object({ html: Joi.string().allow('').max(MAX_HTML).required(), css: Joi.string().allow('').max(MAX_CSS).default('') }) }),
+  validate({
+    params,
+    body: Joi.object({
+      html: Joi.string().allow('').max(MAX_HTML).required(),
+      css: Joi.string().allow('').max(MAX_CSS).default(''),
+      version: Joi.string().pattern(VERSION_RE).optional(),
+    }),
+  }),
   asyncHandler(async (req, res) => {
     const workspaceId = req.tenant.workspaceId;
     const { blockId } = req.params;
-    const { html, css } = req.body;
+    const { html, css, version } = req.body;
     const existing = await db.HtmlBlock.findOne({ where: { workspaceId, blockId } });
     if (!existing && (await db.HtmlBlock.count({ where: { workspaceId } })) >= MAX_PER_STORE) {
       throw new ValidationError([{ field: 'blockId', message: `A store may keep ${MAX_PER_STORE} HTML blocks` }]);
+    }
+    const now = existing && versionOf(existing.html, existing.css);
+    if (existing && version && now !== version && now !== versionOf(html, css)) {
+      throw new ConflictError('The code was changed somewhere else', 'HTML_BLOCK_CHANGED');
     }
     const b = existing
       ? await existing.update({ html, css, updatedBy: req.user.id })
