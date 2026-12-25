@@ -112,6 +112,15 @@ describe('an order no shipping company holds', () => {
     expect((await move(ctx, id, 'awaiting_payment')).body.order.stage).toBe('awaiting_payment');
   });
 
+  it('is not cancelled later for an online payment that never came', async () => {
+    const ctx = await setup();
+    const id = await place(ctx);
+    await db.Order.update({ paymentMethod: 'card', paymentExpiresAt: new Date(Date.now() - 1000) }, { where: { id } });
+    expect((await move(ctx, id, 'delivered')).status).toBe(200);
+    expect(await require('../../src/modules/payments/onlinePaymentService').expireOrder(id)).toBe('not_due');
+    expect(await reserved(ctx)).toBe(2);
+  });
+
   it('moves many at once', async () => {
     const ctx = await setup();
     const ids = [await place(ctx), await place(ctx)];
@@ -142,6 +151,15 @@ describe('where the stage table still stands', () => {
     const id = await place(ctx);
     await move(ctx, id, 'delivered');
     await db.ReturnRequest.create({ workspaceId: ctx.ws, orderId: id, reason: 'other', status: 'refunded', restockedAt: new Date() });
+    expect((await ctx.api('get', `/orders/${id}`)).body.order.nextStages).toEqual(['returned']);
+    expect((await move(ctx, id, 'cancelled')).status).toBe(409);
+  });
+
+  it('a sale of the till, whose units left the shelf as it was rung up', async () => {
+    const ctx = await setup();
+    const id = await place(ctx);
+    await move(ctx, id, 'delivered');
+    await db.Order.update({ source: 'pos' }, { where: { id } });
     expect((await ctx.api('get', `/orders/${id}`)).body.order.nextStages).toEqual(['returned']);
     expect((await move(ctx, id, 'cancelled')).status).toBe(409);
   });

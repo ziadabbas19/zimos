@@ -269,6 +269,8 @@ async function moveFreely(workspaceId, orderId, from, to, data, reason, req) {
         if (from !== 'cancelled') await backToQueue(workspaceId, orderId, { reason }, req, transaction);
       } else if (to !== 'awaiting_payment') {
         await confirmByHand(workspaceId, orderId, { reason }, req, transaction);
+        // The merchant took it on: it is not cancelled any more for an online payment that never came (payments/onlinePaymentService.expireOrder).
+        if (order.paymentExpiresAt) await order.update({ paymentExpiresAt: null }, { transaction });
         if (SHIPMENT_STATUS_FOR[to]) await moveShipment(workspaceId, orderId, from, to, data, req, transaction);
         // The other shipment statuses say it themselves (shipmentLifecycle.SHIPMENT_FULFILLMENT).
         if (to === 'delivery_failed') await setFulfillmentState(workspaceId, orderId, 'partially_fulfilled', req, transaction);
@@ -290,7 +292,7 @@ async function moveFreely(workspaceId, orderId, from, to, data, reason, req) {
 async function changeStage(workspaceId, orderId, data, req) {
   const order = await db.Order.findOne({
     where: { id: orderId, workspaceId },
-    attributes: ['id', 'deliveryMethod', 'paymentMethod', 'financialState'],
+    attributes: ['id', 'source', 'deliveryMethod', 'paymentMethod', 'financialState'],
   });
   if (!order) throw new NotFoundError('Order');
 

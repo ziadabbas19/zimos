@@ -32,6 +32,8 @@ function stagesBeforeShipping(order) {
 /** Whether the order's status is the merchant's alone. */
 async function isFree(order, transaction = null) {
   if (!storeFeatureOn(FEATURE)) return false;
+  // A till sale left the shelf as it was rung up: cancelling has no units to give back, a return has.
+  if (order.source === require('../pos/posService').SOURCE) return false;
   // Required here: carrierShipmentService loads the orders module.
   const { isCarrierBooked } = require('../shipping/carrierShipmentService');
   const shipments = await db.Shipment.findAll({ where: { orderId: order.id }, transaction });

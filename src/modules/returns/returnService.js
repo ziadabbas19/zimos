@@ -167,6 +167,11 @@ async function restockReturn(workspaceId, returnId, req) {
       throw new AppError('RETURN_NOT_APPROVED', 'Only an approved return can be restocked', 409);
     }
     if (ret.restockedAt) throw new AppError('RETURN_ALREADY_RESTOCKED', 'This return has already been restocked', 409);
+    // Locked, so a cancel at the same moment waits: cancelling gave the units back, and one piece comes back once.
+    const order = await db.Order.findOne({ where: { id: ret.orderId, workspaceId }, attributes: ['id', 'cancelledAt'], transaction, lock: transaction.LOCK.UPDATE });
+    if (order && order.cancelledAt) {
+      throw new AppError('RETURN_ORDER_CANCELLED', 'This order was cancelled, and its units are back in stock already', 409);
+    }
 
     const orderItems = await db.OrderItem.findAll({ where: { orderId: ret.orderId }, transaction });
     const byId = new Map(orderItems.map((oi) => [oi.id, oi]));
