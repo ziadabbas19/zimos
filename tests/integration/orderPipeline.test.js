@@ -574,6 +574,10 @@ describe('order search', () => {
     // Instants, as the assistant's tools send them: that `from`, and the store's day `to` falls in.
     const instants = await listOrders(token, workspace.id, '?from=2026-03-09T21:59:59.500Z&to=2026-03-10T20:59:59.999Z');
     expect(instants.body.orders.map((o) => o.id)).toEqual([onTheDay.id]);
+
+    // Midnight written as a time is that instant (the public API's created_from), not the store's day.
+    const midnight = await listOrders(token, workspace.id, '?from=2026-03-10T00:00:00Z');
+    expect(midnight.body.orders.map((o) => o.id).sort()).toEqual([lateOnTheDay.id, after.id].sort());
   });
 
   it('never matches or counts another workspace\'s orders', async () => {

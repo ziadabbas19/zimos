@@ -23,8 +23,9 @@ const carrierIdUnlessPathOrNames = () =>
 // the length check — two spaces are not a two-character search.
 const search = {
   q: Joi.string().trim().min(2).max(100).optional(),
-  from: Joi.date().iso().optional(),
-  to: Joi.date().iso().optional(),
+  // As they were written: a bare day is the store's, the same midnight with a time is that instant (orderService.applySearchAndDates).
+  from: Joi.date().iso().raw().optional(),
+  to: Joi.date().iso().raw().optional(),
   // SPEC §4.3 filters (orderFilters.js). Archived orders are left out unless asked for.
   archived: Joi.string().valid('exclude', 'only', 'include').optional(),
   tag: Joi.string().trim().min(1).max(40).optional(),

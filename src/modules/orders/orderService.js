@@ -1171,11 +1171,8 @@ const escapeLike = (value) => value.replace(/[\\%_]/g, (char) => `\\${char}`);
 // The store's clock, for the days a date filter names.
 const STORE_CLOCK = '(SELECT w.timezone FROM workspaces w WHERE w.id = $workspaceId)';
 
-/** YYYY-MM-DD when the value is a bare day (parsed as UTC midnight), else null. */
-function bareDay(value) {
-  const iso = new Date(value).toISOString();
-  return iso.endsWith('T00:00:00.000Z') ? iso.slice(0, 10) : null;
-}
+/** The value when it is a bare day (YYYY-MM-DD), else null: a midnight that was sent as a time is a time. */
+const bareDay = (value) => (/^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null);
 
 /**
  * The search box and the date range, as SQL conditions.
