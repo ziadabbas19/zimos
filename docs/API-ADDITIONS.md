@@ -793,6 +793,15 @@ Optional: without it the save is not checked, as before. A page's name, menus
 or a publish do not change its version, and saving what is stored already is
 never refused. No migration.
 
+### Any number of ad pixels — `POST /tracking-pixels/bulk`
+
+`{ pixels: [{ platform, pixelId, label, … }] }`, up to 50, each as for
+`POST /tracking-pixels`: one per ad account, with the merchant's name for it.
+All are added or none; a 422 names the one that is wrong
+(`pixels.1.pixelId`), an ID the store already has included. A store keeps up to
+200 pixels (30 before), and a server event goes to five of them at a time. No
+migration.
+
 ## Changes to existing files
 
 Kept as small as possible — nothing was restyled or refactored.

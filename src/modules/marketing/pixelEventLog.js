@@ -32,11 +32,13 @@ async function record({ pixel, eventName, eventId = null, orderId = null, ok, er
   }
 }
 
-const serialize = (row) => ({
+const serialize = (row, names) => ({
   id: row.id,
   trackingPixelId: row.trackingPixelId,
   platform: row.platform,
   pixelId: row.pixelId,
+  // What the merchant calls the pixel now: with several on one platform its ID alone says little.
+  label: names.get(row.trackingPixelId) || null,
   eventName: row.eventName,
   eventId: row.eventId,
   orderId: row.orderId,
@@ -52,8 +54,11 @@ async function list(workspaceId, { limit, cursor, status, trackingPixelId }) {
   if (trackingPixelId) where.trackingPixelId = trackingPixelId;
   if (cursor) where.createdAt = { [Op.lt]: new Date(cursor) };
   const rows = await db.PixelEventLog.findAll({ where, order: [['createdAt', 'DESC']], limit });
+  const ids = [...new Set(rows.map((row) => row.trackingPixelId).filter(Boolean))];
+  const pixels = ids.length ? await db.TrackingPixel.findAll({ where: { workspaceId, id: ids }, attributes: ['id', 'label'] }) : [];
+  const names = new Map(pixels.map((pixel) => [pixel.id, pixel.label]));
   return {
-    events: rows.map(serialize),
+    events: rows.map((row) => serialize(row, names)),
     nextCursor: rows.length === limit ? rows[rows.length - 1].createdAt.toISOString() : null,
     keep: KEEP_PER_WORKSPACE,
   };
