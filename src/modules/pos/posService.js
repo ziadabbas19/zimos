@@ -10,6 +10,7 @@ const inventoryService = require('../inventory/inventoryService');
 const { effectiveVariantPrice } = require('../catalog/productPage');
 const { ensureDefault, findLocation } = require('../stockLocations/locationService');
 const { freeOfDefault } = require('../stockLocations/locationStock');
+const { WALK_IN_PHONE } = require('../customers/walkIn');
 
 /*
  * The till: a sale rung up in the dashboard, at one of the store's stock
@@ -46,7 +47,6 @@ const SOURCE = 'pos';
 // Stamped like createOrder's own reservations so the order's hold reads zero once
 // committed (inventory/orderStock.js): a later cancel or release gives back nothing twice.
 const REFERENCE = 'order_pending';
-const WALK_IN_PHONE = 'pos-walk-in';
 
 const num = (v) => (v === null || v === undefined ? null : Number(v));
 const isArabic = (locale) => String(locale || '').toLowerCase().startsWith('ar');
@@ -75,8 +75,9 @@ async function availableAt(location, variants) {
   if (location.isDefault) return freeOfDefault(variants, null);
   const out = new Map();
   const rows = variants.length ? await db.LocationStock.findAll({ where: { locationId: location.id, variantId: variants.map((v) => v.id) } }) : [];
-  for (const v of variants) out.set(v.id, 0);
-  for (const r of rows) out.set(r.variantId, r.quantity);
+  const there = new Map(rows.map((r) => [r.variantId, r.quantity]));
+  // Orders hold units of the store as a whole: with the rest spoken for, a branch cannot sell all it has.
+  for (const v of variants) out.set(v.id, Math.min(there.get(v.id) || 0, v.allowOverselling ? Infinity : v.stockOnHand - v.reservedStock));
   return out;
 }
 

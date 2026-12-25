@@ -3,6 +3,7 @@
 const { QueryTypes } = require('sequelize');
 const db = require('../../db/models');
 const { AppError } = require('../../core/errors/AppError');
+const { isWalkIn } = require('../customers/walkIn');
 const { zonedParts } = require('../../core/utils/zonedMonth');
 
 /*
@@ -175,12 +176,18 @@ async function assertCustomer(discount, who, { exceptOrderId = null, transaction
       throw refuse('DISCOUNT_NOT_ELIGIBLE', 'Discount code is not available to this customer');
     }
   }
+  const hasLimit = discount.perCustomerLimit !== null && discount.perCustomerLimit !== undefined;
+  // Each walk-in at the till is somebody else: the last one's use or order says nothing of this one.
+  if ((hasLimit || discount.audience === 'new' || discount.audience === 'existing') && (await isWalkIn(customerId, transaction))) {
+    if (discount.audience === 'existing') throw refuse('DISCOUNT_RETURNING_ONLY', 'Discount code is for returning customers only');
+    return;
+  }
   if (discount.audience === 'new' || discount.audience === 'existing') {
     const earlier = await hasEarlierOrder(discount.workspaceId, { customerId, deviceId, strict: discount.strictCustomerLimit === true }, exceptOrderId, transaction);
     if (discount.audience === 'new' && earlier) throw refuse('DISCOUNT_FIRST_ORDER_ONLY', 'Discount code is for a first order only');
     if (discount.audience === 'existing' && !earlier) throw refuse('DISCOUNT_RETURNING_ONLY', 'Discount code is for returning customers only');
   }
-  if (discount.perCustomerLimit !== null && discount.perCustomerLimit !== undefined) {
+  if (hasLimit) {
     const used = await usesBy(discount, { customerId, email, deviceId }, exceptOrderId, transaction);
     if (used >= discount.perCustomerLimit) {
       throw refuse('DISCOUNT_PER_CUSTOMER_LIMIT_REACHED', 'You have already used this discount code');
