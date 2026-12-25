@@ -1167,6 +1167,15 @@ async function getOrderRef(workspaceId, orderId) {
 // one needs no ESCAPE clause.
 const escapeLike = (value) => value.replace(/[\\%_]/g, (char) => `\\${char}`);
 
+// The store's clock, for the days a date filter names.
+const STORE_CLOCK = '(SELECT w.timezone FROM workspaces w WHERE w.id = $workspaceId)';
+
+/** YYYY-MM-DD when the value is a bare day (parsed as UTC midnight), else null. */
+function bareDay(value) {
+  const iso = new Date(value).toISOString();
+  return iso.endsWith('T00:00:00.000Z') ? iso.slice(0, 10) : null;
+}
+
 /**
  * The search box and the date range, as SQL conditions.
  *
@@ -1193,12 +1202,12 @@ const escapeLike = (value) => value.replace(/[\\%_]/g, (char) => `\\${char}`);
  * compare — normalizePhone turns anything shorter into a country code with a
  * stub behind it, which would match arbitrary orders.
  *
- * Dates filter on created_at, and `to` is inclusive of the whole UTC day it
+ * Dates filter on created_at, and `to` is inclusive of the whole day it
  * names: a merchant picking "1 Jan to 31 Jan" means the end of the 31st, not
- * its first instant. UTC, not the workspace's timezone — `Workspace.timezone`
- * exists but nothing in the codebase reads it, and every other date bucket
- * here (see platformAdmin/overviewMetricsService) is UTC. Making this one
- * endpoint local time would be the odd one out, not the fix.
+ * its first instant. The days are the store's (Workspace.timezone), as the
+ * reports and exports count them: an order placed at 1 a.m. in Cairo is that
+ * day's, not the day before's. A `from` with a time in it is that instant, and
+ * a `to` with one covers the store's day it falls in.
  */
 function applySearchAndDates(conditions, bind, { q, from, to }, lockCtx = null) {
   if (q) {
@@ -1234,15 +1243,15 @@ function applySearchAndDates(conditions, bind, { q, from, to }, lockCtx = null) 
   }
 
   if (from) {
-    conditions.push('o.created_at >= $from::timestamptz');
-    bind.from = new Date(from).toISOString();
+    const day = bareDay(from);
+    conditions.push(day ? `o.created_at >= ($from::date)::timestamp AT TIME ZONE ${STORE_CLOCK}` : 'o.created_at >= $from::timestamptz');
+    bind.from = day || new Date(from).toISOString();
   }
   if (to) {
-    const day = new Date(to);
-    conditions.push('o.created_at < $toExclusive::timestamptz');
-    bind.toExclusive = new Date(
-      Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate() + 1)
-    ).toISOString();
+    const day = bareDay(to);
+    const lastDay = day ? '$to::date' : `($to::timestamptz AT TIME ZONE ${STORE_CLOCK})::date`;
+    conditions.push(`o.created_at < (${lastDay} + 1)::timestamp AT TIME ZONE ${STORE_CLOCK}`);
+    bind.to = day || new Date(to).toISOString();
   }
 }
 
