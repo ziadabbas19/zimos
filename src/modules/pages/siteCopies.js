@@ -60,6 +60,16 @@ function liveSite(workspaceId, options = {}) {
   });
 }
 
+/**
+ * The site a page made outside the editor goes to (AI, the quick start): the
+ * live one, never a copy kept aside. `order` picks it as before while no store
+ * keeps copies, and until something is published.
+ */
+async function storeSite(workspaceId, order) {
+  const live = copiesOn() ? await liveSite(workspaceId) : null;
+  return live || db.Website.findOne({ where: { workspaceId, ...(copiesOn() ? { copyName: null } : {}) }, order });
+}
+
 /** Gives every "HTML code" section of a copied tree a block of its own (customCode/htmlBlocks.js keepCopies). */
 function ownBlocks(tree) {
   require('../customCode/htmlBlocks').eachBlock(tree, (props) => {
@@ -117,7 +127,7 @@ async function copySite(workspaceId, websiteId, { name }, req) {
         { transaction }
       );
       pageIds.set(page.id, made.id);
-      await require('../customCode/htmlBlocks').keepCopies(workspaceId, draftData, { transaction });
+      await require('../customCode/htmlBlocks').keepCopies(workspaceId, draftData, { transaction, whole: true });
       // The page's words in the store's other languages are kept under its id (translations/contentTranslations.js).
       await db.sequelize.query(
         `INSERT INTO translations (id, workspace_id, entity_type, entity_id, locale, field, value, updated_by, created_at, updated_at)
@@ -189,15 +199,18 @@ async function takeOver(workspaceId, website, req, transaction) {
     await db.WebsitePage.update({ publishedData: null }, { where: { workspaceId, websiteId: live.id }, transaction });
     await db.Domain.update({ websiteId: website.id }, { where: { workspaceId, websiteId: live.id }, transaction });
   }
-  if (website.lookDraft) {
-    // The workspace's own checks refuse a look that cannot be shown, and the publish with it.
-    await require('../workspaces/workspaceService').updateWorkspace(
-      { workspaceId, patch: withDraft(look, website.lookDraft) },
-      req,
-      { transaction }
-    );
-    await website.update({ lookDraft: null }, { transaction });
-  }
+  await publishLook(workspaceId, website, look, req, transaction);
+}
+
+/** The look waiting with `website` goes live with its pages: the workspace's own checks refuse one that cannot be shown, and the publish with it. */
+async function publishLook(workspaceId, website, look, req, transaction) {
+  if (!website.lookDraft) return;
+  await require('../workspaces/workspaceService').updateWorkspace(
+    { workspaceId, patch: withDraft(look || liveLook(await db.Workspace.findByPk(workspaceId, { transaction })), website.lookDraft) },
+    req,
+    { transaction }
+  );
+  await website.update({ lookDraft: null }, { transaction });
 }
 
 /** A domain is the store's: deleting a site that is not live leaves it on the one that is. */
@@ -206,4 +219,4 @@ async function keepDomains(workspaceId, websiteId, transaction) {
   if (live && live.id !== websiteId) await db.Domain.update({ websiteId: live.id }, { where: { workspaceId, websiteId }, transaction });
 }
 
-module.exports = { FEATURE, MAX_SITES, LOOK_KEYS, copiesOn, wholeLook, copySite, lockStore, takeOver, keepDomains };
+module.exports = { FEATURE, MAX_SITES, LOOK_KEYS, copiesOn, wholeLook, copySite, lockStore, takeOver, publishLook, storeSite, keepDomains };

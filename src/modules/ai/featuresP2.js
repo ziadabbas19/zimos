@@ -288,7 +288,7 @@ function checkOutput(feature, value, context) {
  * policies are switched on by the merchant from the result.
  */
 async function applyStore(workspaceId, job, body, req) {
-  const website = await db.Website.findOne({ where: { workspaceId }, order: [['updatedAt', 'DESC']] });
+  const website = await require('../pages/siteCopies').storeSite(workspaceId, [['updatedAt', 'DESC']]);
   if (!website) throw new AppError('WEBSITE_REQUIRED', 'Create your store website first, then add the page to it', 409);
   const pages = require('../pages/pagesService');
   const catalog = require('../catalog/catalogService');

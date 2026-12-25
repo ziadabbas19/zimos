@@ -240,6 +240,16 @@ describe('the store', () => {
     expect(website).toMatchObject({ published: true, pages: [{ path: '/', live: true, unpublishedChanges: false }] });
   });
 
+  it('a look that is refused keeps the pages from going live too', async () => {
+    const setup = await connected();
+    const { websiteId, homeId } = await withWebsite(setup);
+    const look = { logoUrl: null, themeSettings: { footer: { text: 'x'.repeat(6000) } } };
+    await db.Website.update({ lookDraft: { look, base: { logoUrl: '', themeSettings: {} } } }, { where: { id: websiteId } });
+    expect((await call(setup.secret, 'publish_store')).failed).toBe(true);
+    expect((await db.Website.findByPk(websiteId)).publishedRevisionId).toBeNull();
+    expect((await db.WebsitePage.findByPk(homeId)).publishedData).toBeNull();
+  });
+
   it('adds a page', async () => {
     const setup = await connected();
     await withWebsite(setup);

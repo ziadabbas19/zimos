@@ -205,7 +205,8 @@ async function updateWebsite(workspaceId, websiteId, data, req) {
   const website = await loadWebsite(workspaceId, websiteId);
   // The look's draft saves by itself while the merchant edits and shows nowhere:
   // the audit log has the publish that puts it live, not every pause in between.
-  if (data.lookDraft !== undefined) await website.update({ lookDraft: data.lookDraft });
+  // Silent: of two published sites shoppers get the one edited last, and a draft is no edit they should notice.
+  if (data.lookDraft !== undefined) await website.update({ lookDraft: data.lookDraft }, { silent: true });
   const { lookDraft: _draft, ...rest } = data;
   if (Object.keys(rest).length === 0) return website;
 
@@ -441,7 +442,8 @@ async function deletePage(workspaceId, websiteId, pageId, req) {
 
 // --- publish / revisions / rollback --------------------------------------
 
-async function publishWebsite(workspaceId, websiteId, userId, note, req) {
+/** `withLook`: the look waiting with the site goes live in the same step (the editor publishes its own). */
+async function publishWebsite(workspaceId, websiteId, userId, note, req, { withLook = false } = {}) {
   return db.sequelize.transaction(async (t) => {
     if (siteCopies.copiesOn()) await siteCopies.lockStore(workspaceId, t);
     // Lock the website row: serialises concurrent publishes so they can't both
@@ -533,6 +535,7 @@ async function publishWebsite(workspaceId, websiteId, userId, note, req) {
     );
 
     if (siteCopies.copiesOn()) await siteCopies.takeOver(workspaceId, website, req, t);
+    if (withLook) await siteCopies.publishLook(workspaceId, website, null, req, t);
     await website.update({ status: 'published', publishedRevisionId: revision.id }, { transaction: t });
     await require('../customCode/htmlBlocks').dropUnused(workspaceId, { transaction: t });
 
