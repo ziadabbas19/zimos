@@ -66,6 +66,7 @@ function tierErrors(tiers) {
   return errors;
 }
 
+/** A store's amounts are hundredths in every currency; `digits` is only how many its currency is written with. */
 function majorUnits(amount, currency) {
   const digits = (() => {
     try {
@@ -74,7 +75,7 @@ function majorUnits(amount, currency) {
       return 2;
     }
   })();
-  return { value: Number(amount) / 10 ** digits, digits };
+  return { value: Number(amount) / 100, digits };
 }
 
 /** "EGP 50" / "50 ج.م" — whole amounts without decimals. */

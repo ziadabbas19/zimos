@@ -159,8 +159,8 @@ describe('names', () => {
     expect(plain(rules.autoLabel({ type: 'fixed', value: 5000 }, 'EGP').en)).toBe('EGP 50 off');
     expect(plain(rules.autoLabel({ type: 'fixed', value: 5050 }, 'EGP').en)).toBe('EGP 50.50 off');
     // A currency with no minor digits, and one with three.
-    expect(rules.autoLabel({ type: 'fixed', value: 500 }, 'JPY').en).toContain('500');
-    expect(plain(rules.autoLabel({ type: 'fixed', value: 1500 }, 'KWD').en)).toBe('KWD 1.500 off');
+    expect(rules.autoLabel({ type: 'fixed', value: 50000 }, 'JPY').en).toContain('500');
+    expect(plain(rules.autoLabel({ type: 'fixed', value: 150 }, 'KWD').en)).toBe('KWD 1.500 off');
   });
 
   it("the merchant's own name wins, per language", () => {
