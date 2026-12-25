@@ -2,6 +2,7 @@
 
 const crypto = require('crypto');
 const { AppError } = require('../../../core/errors/AppError');
+const { adFetch } = require('./adFetch');
 const { normalizePhone } = require('../../../core/utils/phone');
 const logger = require('../../../core/utils/logger');
 
@@ -58,7 +59,7 @@ async function call(pixelId, token, body) {
   }
   let res;
   try {
-    res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: authorization }, body: JSON.stringify(body) });
+    res = await adFetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: authorization }, body: JSON.stringify(body) });
   } catch (err) {
     throw new AppError('X_CAPI_UNREACHABLE', `Could not reach X: ${err.message}`, 502);
   }
