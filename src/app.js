@@ -312,6 +312,8 @@ v1.use('/workspaces/:workspaceId/api-keys', apiKeyRoutes);
 // Connecting an AI assistant to the store (modules/mcp, MCP_ENABLED).
 v1.use('/workspaces/:workspaceId/mcp', require('./modules/mcp/mcpRoutes').staff);
 v1.use('/workspaces/:workspaceId/webhooks', webhookRoutes);
+// The app library: what the store is connected to, and the features it removed (STORE_FEATURES apps).
+v1.use('/workspaces/:workspaceId/apps', require('./modules/apps').router);
 v1.use('/workspaces/:workspaceId/notifications', merchantNotificationRoutes);
 // The store as an app for shoppers: its home-screen name, icon and colour (website.publish).
 v1.use('/workspaces/:workspaceId/store-app', require('./modules/storefront/storeApp').router);

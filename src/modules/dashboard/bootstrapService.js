@@ -12,6 +12,7 @@ const confirmationService = require('../cod/confirmationService');
 const inboxService = require('../whatsapp/inboxService');
 const homeShortcuts = require('./homeShortcuts');
 const { homePanelsFor } = require('./homePanels');
+const { appsFor } = require('../apps');
 
 /**
  * GET /workspaces/:workspaceId/bootstrap — what the dashboard's frame reads on
@@ -30,6 +31,7 @@ const { homePanelsFor } = require('./homePanels');
  *   homeShortcuts       GET /workspaces/:id/home-shortcuts .homeShortcuts
  *   mobileNav           GET /workspaces/:id/mobile-nav   .mobileNav
  *   homePanels          GET /workspaces/:id/home-panels  .homePanels
+ *   apps                GET /workspaces/:id/apps         .apps (null while STORE_FEATURES has no apps)
  *   confirmationCounts GET /workspaces/:id/confirmation-tasks/counts .counts
  *   inboxUnread         GET /workspaces/:id/inbox/conversations?status=open&unread=true&limit=1
  *
@@ -67,7 +69,7 @@ async function bootstrap(req) {
   const { workspaceId } = tenant;
 
   // Independent reads, side by side: each takes its own connection from the pool.
-  const [me, uiPreferences, workspaces, access, planFeatures, notifications, confirmationCounts, inboxUnread] =
+  const [me, uiPreferences, workspaces, access, planFeatures, notifications, apps, confirmationCounts, inboxUnread] =
     await Promise.all([
       meBody(user),
       uiPreferencesService.read(user.id),
@@ -75,6 +77,7 @@ async function bootstrap(req) {
       accessBody(workspaceId),
       planFeaturesFor(workspaceId),
       notificationService.summary(workspaceId, user.id),
+      appsFor(workspaceId),
       allowedAny(tenant, PERMISSIONS.ORDERS_CONFIRM, PERMISSIONS.ORDERS_MANAGE)
         ? badge('confirmationCounts', workspaceId, () => confirmationService.queueCounts(workspaceId, req))
         : null,
@@ -95,6 +98,7 @@ async function bootstrap(req) {
     homeShortcuts: homeShortcuts.forMember(tenant, planFeatures),
     mobileNav: homeShortcuts.mobileNavFor(tenant, planFeatures),
     homePanels: homePanelsFor(tenant),
+    apps,
     confirmationCounts,
     inboxUnread,
   };
