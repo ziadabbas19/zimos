@@ -30,6 +30,18 @@ describe('notification preferences: the channels offered', () => {
     expect(res.body.channels).toEqual(['inApp', 'email', 'whatsapp']);
   });
 
+  it('offers the bell alone for Zimos announcements: nothing sends them anywhere else', async () => {
+    const { auth, workspace, H, url } = await owner();
+    expect(row((await request(app).get(url).set(H)).body, 'announcement')).toMatchObject({ only: ['inApp'], inApp: true, email: false, whatsapp: false });
+
+    const put = await request(app).put(url).set(H).send({ types: [{ type: 'announcement', inApp: false, email: true }] });
+    expect(put.status).toBe(200);
+    expect(row(put.body, 'announcement')).toMatchObject({ inApp: false, email: false });
+    expect((await stored(workspace.id, auth.userId)).announcement).toEqual({ inApp: false });
+    // The others keep every channel.
+    expect(row(put.body, 'order.new')).not.toHaveProperty('only');
+  });
+
   it('keeps a push choice saved before, through later saves of the other channels', async () => {
     const { auth, workspace, H, url } = await owner();
     // A tab opened before the column went away may still send it.
