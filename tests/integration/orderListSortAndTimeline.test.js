@@ -258,3 +258,46 @@ describe('payment method on the list', () => {
     expect(detail.paymentProvider).toBe('paymob');
   });
 });
+
+describe('GET /orders?view=list', () => {
+  it('leaves out what only the order page reads, and keeps what a row and the quick look draw', async () => {
+    const ctx = await setup();
+    const placed = await staffOrder(ctx, 2);
+
+    const short = await ctx.api('get', '/orders?view=list');
+    const full = await ctx.api('get', '/orders');
+    expect(short.status).toBe(200);
+    expect(short.body.nextCursor).toBe(full.body.nextCursor);
+    const [row] = short.body.orders;
+    const [whole] = full.body.orders;
+    expect(row.id).toBe(placed.id);
+
+    // Everything there is, is as the full answer has it.
+    for (const key of Object.keys(row).filter((k) => k !== 'items')) expect([key, row[key]]).toEqual([key, whole[key]]);
+    for (const key of [
+      'orderNumber', 'stage', 'createdAt', 'updatedAt', 'contactSnapshot', 'shippingAddressSnapshot', 'deliveryMethod', 'paymentMethod',
+      'paymentProvider', 'financialState', 'currency', 'totalAmount', 'riskFlags', 'source', 'tags', 'isSeen', 'isTest', 'archivedAt',
+      'ipCountry', 'dataQuality', 'shipment',
+    ]) {
+      expect(row).toHaveProperty(key);
+    }
+    for (const key of ['id', 'productId', 'productNameSnapshot', 'variantOptionsSnapshot', 'offerNameSnapshot', 'quantity', 'lineTotalAmount']) {
+      expect([key, row.items[0][key]]).toEqual([key, whole.items[0][key]]);
+    }
+
+    // The shopper's device and the pricing are the order page's.
+    for (const key of ['userAgent', 'ipAddress', 'deviceId', 'attribution', 'shippingSnapshot', 'idempotencyKey']) {
+      expect(whole).toHaveProperty(key);
+      expect(row).not.toHaveProperty(key);
+    }
+    expect(row.items[0]).not.toHaveProperty('unitCostAmount');
+    // The order's own page still has everything.
+    const own = await ctx.api('get', `/orders/${placed.id}`);
+    expect(own.body.order).toHaveProperty('shippingSnapshot');
+  });
+
+  it('answers no other view', async () => {
+    const ctx = await setup();
+    expect((await ctx.api('get', '/orders?view=short')).status).toBe(422);
+  });
+});

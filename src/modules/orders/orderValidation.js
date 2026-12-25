@@ -355,6 +355,8 @@ module.exports = {
       sort: Joi.string()
         .valid(...ORDER_SORT_KEYS)
         .default(DEFAULT_ORDER_SORT),
+      // `list`: each order without what only its own page reads (orderListView.js).
+      view: Joi.string().valid('list').optional(),
       confirmationState: Joi.string().valid('pending', 'confirmed', 'rejected', 'unreachable', 'postponed').optional(),
       financialState: Joi.string().valid('pending', 'partially_paid', 'paid', 'failed', 'refunded', 'partially_refunded').optional(),
       fulfillmentState: Joi.string().valid('unfulfilled', 'partially_fulfilled', 'fulfilled', 'returned').optional(),
