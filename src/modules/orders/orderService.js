@@ -401,7 +401,8 @@ async function createOrder(workspaceId, payload, req, options = {}) {
         ? await deliveryOdds.networkFor(
             workspaceId,
             customer.phoneNormalized,
-            shippingAddress ? shippingAddress.governorate || shippingAddress.province || null : null
+            shippingAddress ? shippingAddress.governorate || shippingAddress.province || null : null,
+            { transaction }
           )
         : null;
     const risk = evaluateFraudRules
