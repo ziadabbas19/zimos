@@ -30,8 +30,12 @@ const aadFor = (workspaceId, carrierCode) => `${workspaceId}:${carrierCode}`;
 /** Read on every call so tests can swap it. */
 const credentialsKey = () => cipher.parseKey(env.carriers.credentialsKey, 'CARRIER_CREDENTIALS_KEY');
 
+function isConfigured() {
+  return credentialsKey() !== null;
+}
+
 function assertConfigured() {
-  if (!credentialsKey()) {
+  if (!isConfigured()) {
     logger.error('Carrier request refused: CARRIER_CREDENTIALS_KEY is not configured');
     throw new AppError(
       'CARRIERS_NOT_CONFIGURED',
@@ -212,7 +216,7 @@ async function listCarriers(workspaceId) {
   // Settles "why doesn't this store see carrier X?" from the logs alone.
   logger.info('Carriers listed', { workspaceId, slug, inBeta, carriers: adapters.map((adapter) => adapter.code) });
   return {
-    configured: credentialsKey() !== null,
+    configured: isConfigured(),
     carriers: adapters.map((adapter) => ({
       ...describeAdapter(adapter),
       connection: describeConnection(
@@ -492,6 +496,7 @@ async function getCities(workspaceId, code, { cityId } = {}) {
 }
 
 module.exports = {
+  isConfigured,
   listCarriers,
   connect,
   disconnect,
