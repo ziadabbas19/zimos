@@ -193,21 +193,24 @@ async function getSummary(workspaceId, query = {}) {
   const workspace = await db.Workspace.findByPk(workspaceId, { attributes: ['defaultCurrency', 'timezone'] });
   const timeZone = (workspace && workspace.timezone) || 'UTC';
 
-  const orders = await db.Order.findAll({
-    where: { workspaceId, createdAt: { [Op.gte]: start, [Op.lt]: end } },
-    attributes: [
-      'id', 'createdAt', 'currency', 'confirmationState', 'fulfillmentState', 'financialState', 'cancelledAt', 'paymentMethod',
-      'subtotalAmount', 'discountAmount', 'shippingAmount', 'totalAmount', 'amountPaid', 'amountRefunded',
-    ],
-    include: [
-      {
-        model: db.OrderItem,
-        as: 'items',
-        attributes: ['productId', 'productNameSnapshot', 'quantity', 'unitCostAmount', 'lineTotalAmount'],
-      },
-    ],
-    order: [['createdAt', 'ASC']],
-  });
+  const [orders, newCustomers] = await Promise.all([
+    db.Order.findAll({
+      where: { workspaceId, createdAt: { [Op.gte]: start, [Op.lt]: end } },
+      attributes: [
+        'id', 'createdAt', 'currency', 'confirmationState', 'fulfillmentState', 'financialState', 'cancelledAt', 'paymentMethod',
+        'subtotalAmount', 'discountAmount', 'shippingAmount', 'totalAmount', 'amountPaid', 'amountRefunded',
+      ],
+      include: [
+        {
+          model: db.OrderItem,
+          as: 'items',
+          attributes: ['productId', 'productNameSnapshot', 'quantity', 'unitCostAmount', 'lineTotalAmount'],
+        },
+      ],
+      order: [['createdAt', 'ASC']],
+    }),
+    db.Customer.count({ where: { workspaceId, createdAt: { [Op.gte]: start, [Op.lt]: end } } }),
+  ]);
 
   const counts = { placed: 0, pending: 0, confirmed: 0, rejected: 0, unreachable: 0, postponed: 0, cancelled: 0, delivered: 0, returned: 0 };
   const revenue = { gross: 0, delivered: 0, collected: 0, refunded: 0, shippingCharged: 0, discounts: 0 };
@@ -299,7 +302,7 @@ async function getSummary(workspaceId, query = {}) {
     },
     series: Array.from(series.values()),
     topProducts: Array.from(products.values()).sort((a, b) => b.quantity - a.quantity || b.revenue - a.revenue).slice(0, 5),
-    newCustomers: await db.Customer.count({ where: { workspaceId, createdAt: { [Op.gte]: start, [Op.lt]: end } } }),
+    newCustomers,
     traffic,
   };
 }
