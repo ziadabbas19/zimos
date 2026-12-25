@@ -75,7 +75,7 @@ describe('kept copies of the store', () => {
   it('publishing a copy swaps it with the live site, and publishing that one goes back', async () => {
     env.storeFeatures.push('store_copies');
     const s = await store();
-    await s.setLook({ primaryColor: '#111111', footer: { text: 'old' }, unrelated: 1 });
+    await s.setLook({ primaryColor: '#111111', footer: { text: 'old' }, xsLook: '05', unrelated: 1 });
     expect((await s.publish(s.site.id)).status).toBe(201);
     const domain = await db.Domain.create({ workspaceId: s.workspace.id, websiteId: s.site.id, hostname: 'nile-copies.com', verificationToken: 't', status: 'active' });
     const address = (await db.Website.findByPk(s.site.id)).subdomain;
@@ -85,12 +85,13 @@ describe('kept copies of the store', () => {
     await request(app).patch(`${s.list}/${copy.id}/pages/${copyPage.id}`).set(s.H).send({ draftData: words('Eid offers') });
     expect(await s.shown()).toContain('Summer');
     // The store changes colour and gains a header after the copy was taken: the copy keeps the look it had.
-    await s.setLook({ primaryColor: '#222222', header: { style: 'x' }, unrelated: 2 });
+    await s.setLook({ primaryColor: '#222222', header: { style: 'x' }, xsLook: '12', unrelated: 2 });
 
     expect((await s.publish(copy.id)).status).toBe(201);
     expect(await s.shown()).toContain('Eid offers');
     expect((await live(s.workspace.id)).map((w) => w.id)).toEqual([copy.id]);
-    expect(await s.themeOf()).toEqual({ primaryColor: '#111111', footer: { text: 'old' }, unrelated: 2 });
+    // The template it wears with them: its pages in another one's header and footer are not the store that was kept.
+    expect(await s.themeOf()).toEqual({ primaryColor: '#111111', footer: { text: 'old' }, xsLook: '05', unrelated: 2 });
     expect((await domain.reload()).websiteId).toBe(copy.id);
     expect((await db.Website.findByPk(copy.id)).subdomain).toBe(address);
 
@@ -102,7 +103,7 @@ describe('kept copies of the store', () => {
 
     expect((await s.publish(s.site.id)).status).toBe(201);
     expect(await s.shown()).toContain('Summer');
-    expect(await s.themeOf()).toEqual({ primaryColor: '#222222', header: { style: 'x' }, unrelated: 2 });
+    expect(await s.themeOf()).toEqual({ primaryColor: '#222222', header: { style: 'x' }, xsLook: '12', unrelated: 2 });
 
     // Deleting the copy leaves the store's domain where it is.
     await db.Domain.update({ websiteId: copy.id }, { where: { id: domain.id } });
