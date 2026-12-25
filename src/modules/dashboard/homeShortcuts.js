@@ -54,6 +54,7 @@ const HOME_SHORTCUT_CATALOG = Object.freeze(
     { id: 'ai_studio', requires: [P.PRODUCTS_MANAGE, P.WEBSITE_EDIT, P.FUNNELS_MANAGE, P.ORDERS_CONFIRM], on: aiEnabled },
 
     { id: 'website', requires: [P.WEBSITE_EDIT] },
+    { id: 'store_pages', requires: [P.WEBSITE_EDIT] },
     { id: 'collections', requires: [P.PRODUCTS_MANAGE] },
     { id: 'blog', requires: [P.WEBSITE_EDIT], on: anyStoreFeature('blog') },
     { id: 'funnels', requires: [P.FUNNELS_MANAGE] },
