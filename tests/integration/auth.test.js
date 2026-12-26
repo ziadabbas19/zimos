@@ -116,6 +116,20 @@ describe('Authentication', () => {
       expect(reuseRes.body.error.code).toBe('REFRESH_TOKEN_REUSE_DETECTED');
     });
 
+    it('does not wait for the disk, for its own transaction alone', async () => {
+      const auth = await registerAndActivate();
+      const query = jest.spyOn(db.sequelize, 'query');
+      const create = jest.spyOn(db.Session, 'create');
+      const res = await request(app).post('/api/v1/auth/refresh').send({ refreshToken: auth.refreshToken });
+      const asked = query.mock.calls.filter(([sql]) => /synchronous_commit/.test(String(sql)));
+      const { transaction } = create.mock.calls[0][1];
+      query.mockRestore();
+      create.mockRestore();
+      expect(res.status).toBe(200);
+      // LOCAL, and in the transaction that writes the new session: it ends with it, so no pooled connection keeps it.
+      expect(asked).toEqual([['SET LOCAL synchronous_commit TO OFF', { transaction }]]);
+    });
+
     it('reuse-detection revokes the whole session chain, including the newly rotated token', async () => {
       const auth = await registerAndActivate();
       const refreshRes = await request(app).post('/api/v1/auth/refresh').send({ refreshToken: auth.refreshToken });

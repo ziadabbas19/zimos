@@ -358,4 +358,30 @@ describe('GET /analytics/summary traffic', () => {
     const sessionsOn = (date) => series.find((d) => d.date === date)?.sessions;
     expect([sessionsOn('2026-10-20'), sessionsOn('2026-10-21'), sessionsOn('2026-10-22')]).toEqual([1, 1, 1]);
   });
+
+  it("gives a session's orders to where it came from, each order once a source", async () => {
+    const ctx = await setup();
+    const { id: one } = await ctx.placeOrder();
+    const { id: two } = await ctx.placeOrder();
+    const row = (sessionId, second, over) => ({
+      workspaceId: ctx.workspace.id, visitorId: `v-${sessionId}`, sessionId, eventName: 'purchase',
+      createdAt: new Date(`2026-10-20T10:00:0${second}.000Z`), ...over,
+    });
+    await db.AnalyticsEvent.bulkCreate([
+      // Two orders in one session that began on tiktok, one of them told twice.
+      row('s1', 0, { eventName: 'page_view', source: 'tiktok' }),
+      row('s1', 1, { source: 'google', orderId: one }),
+      row('s1', 2, { source: 'google', orderId: two }),
+      row('s1', 3, { source: 'google', orderId: two }),
+      // The same order seen again from a second tiktok session, and a google one with none.
+      row('s2', 4, { source: 'tiktok', orderId: two }),
+      row('s3', 5, { eventName: 'page_view', source: 'google' }),
+    ]);
+    const { traffic } = (await ctx.summary({ from: '2026-10-15T00:00:00.000Z', to: '2026-10-25T00:00:00.000Z' })).body.summary;
+    expect(traffic).toMatchObject({ sessions: 3, purchases: 2 });
+    expect(traffic.bySource).toEqual([
+      { source: 'tiktok', medium: null, sessions: 2, orders: 2 },
+      { source: 'google', medium: null, sessions: 1, orders: 0 },
+    ]);
+  });
 });

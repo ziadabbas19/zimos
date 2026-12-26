@@ -19,8 +19,8 @@ const { storeFeatureOn } = require('../../core/middleware/storeFeatures');
  *   captcha.provider                the challenge verifier (CAPTCHA_PROVIDER), or null:
  *                                   without one, bot_captcha is skipped
  *   visitorGate.enabled             whether visit blocks act at all (VISITOR_GATE_ENABLED)
- *   networkDeliveryRate.available   whether the platform-wide delivery rate is computed
- *                                   (STORE_FEATURES delivery_odds, risk/deliveryOdds); without
+ *   networkDeliveryRate.available   whether the platform-wide delivery rate judges new orders
+ *                                   (STORE_FEATURES delivery_odds_rules, risk/deliveryOdds); without
  *                                   it, min_network_delivery_rate never fires
  *   checkoutOtp                     whether WhatsApp and SMS codes can be delivered, and
  *                                   whether the delivery guard is on (risk/checkoutOtp)
@@ -33,7 +33,7 @@ function protectionCapabilities() {
     ipIntel: { provider: ipIntel.providerName() },
     captcha: { provider: captcha.providerName() },
     visitorGate: { enabled: env.visitorGate.enabled },
-    networkDeliveryRate: { available: storeFeatureOn('delivery_odds') },
+    networkDeliveryRate: { available: storeFeatureOn('delivery_odds_rules') },
     checkoutOtp: checkoutOtp.deliveryStatus(),
   };
 }
