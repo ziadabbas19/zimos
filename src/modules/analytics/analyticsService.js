@@ -182,9 +182,27 @@ async function getTraffic(workspaceId, { start, end, timeZone, series }) {
 }
 
 /**
+ * From total sales down to net sales, as SQL over rows with `live` and `stage`
+ * (orders/orderStage). Each order is taken off once, for the first reason it
+ * has: one that came back and was paid back is a returned order, not a refund
+ * too. So on any split: sales - cancelled - returned - refunds = net.
+ */
+const salesDownToNetSql = (total, refunded) => {
+  const back = "stage IN ('returned', 'delivery_failed')";
+  const kept = `live AND NOT (${back})`;
+  return `
+           coalesce(sum(${total}), 0) AS sales,
+           coalesce(sum(${total}) FILTER (WHERE NOT live), 0) AS cancelled_sales,
+           coalesce(sum(${total}) FILTER (WHERE live AND ${back}), 0) AS returned_sales,
+           coalesce(sum(${refunded}) FILTER (WHERE ${kept}), 0) AS refunds,
+           coalesce(sum(${total} - ${refunded}) FILTER (WHERE ${kept}), 0) AS net_sales`;
+};
+
+/**
  * Store performance for a date range, computed only from real orders.
  *
- * - "Placed" excludes nothing; "active" excludes cancelled and rejected orders.
+ * - "Placed" excludes nothing, and gross revenue is what they come to; "active"
+ *   excludes cancelled and rejected orders, for the products sold.
  * - Delivered revenue counts orders whose fulfillmentState is `fulfilled`.
  * - Profit uses the cost snapshot stored on each order item; `costCoverage`
  *   tells the merchant how much of the delivered quantity had a cost set, so
@@ -250,9 +268,9 @@ async function getSummary(workspaceId, query = {}) {
     const day = series.get(key) || { date: key, orders: 0, revenue: 0, delivered: 0, sessions: 0 };
     day.orders += 1;
 
+    revenue.gross += total;
+    day.revenue += total;
     if (active) {
-      revenue.gross += total;
-      day.revenue += total;
       for (const item of o.items || []) {
         const id = item.productId || item.productNameSnapshot;
         const p = products.get(id) || { productId: item.productId, name: item.productNameSnapshot, quantity: 0, revenue: 0 };
@@ -279,7 +297,6 @@ async function getSummary(workspaceId, query = {}) {
     series.set(key, day);
   }
 
-  const activeCount = counts.placed - counts.cancelled - counts.rejected;
   const grossProfit = profit.deliveredItemsRevenue - revenue.discounts - profit.productCost - revenue.refunded;
 
   // Mutates `series` (adds per-day sessions), so it runs before the array is built.
@@ -294,7 +311,7 @@ async function getSummary(workspaceId, query = {}) {
       delivery: rate(counts.delivered, counts.delivered + counts.returned),
       return: rate(counts.returned, counts.delivered + counts.returned),
     },
-    revenue: { ...revenue, averageOrderValue: activeCount > 0 ? Math.round(revenue.gross / activeCount) : 0 },
+    revenue: { ...revenue, averageOrderValue: counts.placed > 0 ? Math.round(revenue.gross / counts.placed) : 0 },
     profit: {
       deliveredItemsRevenue: profit.deliveredItemsRevenue,
       discounts: revenue.discounts,
@@ -310,4 +327,4 @@ async function getSummary(workspaceId, query = {}) {
   };
 }
 
-module.exports = { getSummary, getTraffic, resolveRange, dayKey, rate, toNumber, DAY_MS };
+module.exports = { getSummary, getTraffic, resolveRange, dayKey, rate, toNumber, salesDownToNetSql, DAY_MS };

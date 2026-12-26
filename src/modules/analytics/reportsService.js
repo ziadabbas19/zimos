@@ -3,7 +3,7 @@
 const db = require('../../db/models');
 const { ValidationError } = require('../../core/errors/AppError');
 const { STAGE_SQL, countsAsSaleSql } = require('../orders/orderStage');
-const { rate, toNumber, DAY_MS } = require('./analyticsService');
+const { rate, toNumber, salesDownToNetSql, DAY_MS } = require('./analyticsService');
 const orderLock = require('../orders/orderLock');
 
 /**
@@ -16,9 +16,11 @@ const orderLock = require('../orders/orderLock');
  *   order             a placed order that counts as a sale (a prepaid order
  *                     never paid is an abandoned payment), test orders excluded
  *   live order        an order that is neither cancelled nor rejected
- *   gross sales       items subtotal of live orders, before discounts
- *   net sales         gross sales − discounts − refunds
- *   total sales       what the customers were asked to pay (net + shipping + tax)
+ *   gross sales       items subtotal of the orders, before discounts
+ *   total sales       what the customers were asked to pay (gross − discounts +
+ *                     shipping + tax) on every order, the cancelled ones too
+ *   net sales         total sales − cancelled orders − orders that came back − refunds
+ *   average order     total sales ÷ orders
  *   delivered sales   total of the orders that reached the customer — on cash
  *                     on delivery this is the money that actually comes in
  *   conversion rate   orders ÷ sessions
@@ -26,6 +28,9 @@ const orderLock = require('../orders/orderLock');
  *   delivery rate     delivered ÷ orders that left with a courier
  *   orders fulfilled  the orders of the range that left with a courier
  *   return rate       returned or failed ÷ orders that left with a courier
+ *
+ * Every split of total sales adds up to it, so it counts every order as well.
+ * What a product or a customer brought in counts live orders only.
  *
  * Rates are percentages with one decimal (`rate()` of analyticsService).
  *
@@ -154,11 +159,11 @@ function windowSql(workspaceId, { start, end }, tz) {
       FROM ev
       LEFT JOIN analytics_sessions s ON s.id = ev.session_id AND s.workspace_id = :workspaceId
      ORDER BY ev.sid, ev.created_at, ev.id`;
-  // The live orders a session ended in.
+  // The orders a session ended in.
   const BOUGHT = `
     SELECT DISTINCT ev.sid, ord.id AS order_id, ord.total
       FROM ev JOIN ord ON ord.id = ev.order_id
-     WHERE ev.event_name = 'purchase' AND ord.live`;
+     WHERE ev.event_name = 'purchase'`;
   return { run, ORDERS, EVENTS, FIRSTS, BOUGHT };
 }
 
@@ -189,7 +194,7 @@ const DELIVERY_AGG = `
       count(*) FILTER (WHERE stage IN ${SHIPPED_STAGES}) AS shipped,
       count(*) FILTER (WHERE stage = 'delivered') AS delivered,
       count(*) FILTER (WHERE stage IN ('returned', 'delivery_failed')) AS returned,
-      coalesce(sum(total) FILTER (WHERE live), 0) AS sales,
+      ${salesDownToNetSql('total', 'refunded')},
       coalesce(sum(total) FILTER (WHERE stage = 'delivered'), 0) AS delivered_sales`;
 
 /** Every headline number of one window. */
@@ -199,12 +204,10 @@ async function salesTotals(sql) {
     run(`
       WITH ord AS (${ORDERS})
       SELECT ${DELIVERY_AGG},
-             count(*) FILTER (WHERE live) AS live_orders,
-             coalesce(sum(subtotal) FILTER (WHERE live), 0) AS gross,
-             coalesce(sum(discount) FILTER (WHERE live), 0) AS discounts,
-             coalesce(sum(refunded) FILTER (WHERE live), 0) AS refunds,
-             coalesce(sum(shipping) FILTER (WHERE live), 0) AS shipping,
-             coalesce(sum(tax) FILTER (WHERE live), 0) AS taxes
+             coalesce(sum(subtotal), 0) AS gross,
+             coalesce(sum(discount), 0) AS discounts,
+             coalesce(sum(shipping), 0) AS shipping,
+             coalesce(sum(tax), 0) AS taxes
         FROM ord`),
     run(`
       WITH ev AS (${EVENTS})
@@ -230,7 +233,7 @@ async function salesTotals(sql) {
     // New = the customer's first ever order falls inside the window.
     run(`
       WITH ord AS (${ORDERS}),
-           buyers AS (SELECT customer_id, sum(total) FILTER (WHERE live) AS spent FROM ord WHERE customer_id IS NOT NULL GROUP BY 1)
+           buyers AS (SELECT customer_id, sum(total) AS spent FROM ord WHERE customer_id IS NOT NULL GROUP BY 1)
       SELECT count(*) FILTER (WHERE f.first_at >= :start) AS new_customers,
              count(*) FILTER (WHERE f.first_at < :start) AS returning_customers,
              coalesce(sum(b.spent) FILTER (WHERE f.first_at >= :start), 0) AS new_sales,
@@ -243,10 +246,8 @@ async function salesTotals(sql) {
   ]);
 
   const d = delivery(o);
-  const liveOrders = toNumber(o.live_orders);
   const gross = toNumber(o.gross);
   const discounts = toNumber(o.discounts);
-  const refunds = toNumber(o.refunds);
   const shipping = toNumber(o.shipping);
   const taxes = toNumber(o.taxes);
   const sessions = toNumber(e.sessions);
@@ -257,14 +258,17 @@ async function salesTotals(sql) {
     kpis: {
       totalSales: d.sales,
       orders: d.orders,
-      averageOrderValue: liveOrders > 0 ? Math.round(d.sales / liveOrders) : 0,
+      averageOrderValue: d.orders > 0 ? Math.round(d.sales / d.orders) : 0,
       sessions,
       // Visits that ended in an order; one taken by phone or at the till had no visit.
       conversionRate: rate(toNumber(e.purchase_sessions), sessions),
       grossSales: gross,
       discounts,
-      refunds,
-      netSales: gross - discounts - refunds,
+      cancelledSales: toNumber(o.cancelled_sales),
+      returnedSales: toNumber(o.returned_sales),
+      // Paid back on orders that were kept: one that came back is in returnedSales whole.
+      refunds: toNumber(o.refunds),
+      netSales: toNumber(o.net_sales),
       shipping,
       taxes,
       // What the order's own columns do not name: a cash-on-delivery fee, gift wrapping.
@@ -311,9 +315,8 @@ async function salesSeries(sql, unit) {
          o AS (
            SELECT date_trunc(:unit, created_at AT TIME ZONE :tz) AS b,
                   count(*) AS orders,
-                  count(*) FILTER (WHERE live) AS live_orders,
-                  coalesce(sum(total) FILTER (WHERE live), 0) AS sales,
-                  coalesce(sum(subtotal) FILTER (WHERE live), 0) AS gross,
+                  ${salesDownToNetSql('total', 'refunded')},
+                  coalesce(sum(subtotal), 0) AS gross,
                   count(*) FILTER (WHERE stage IN ${SHIPPED_STAGES}) AS shipped,
                   coalesce(sum(total) FILTER (WHERE stage = 'delivered'), 0) AS delivered_sales
              FROM ord GROUP BY 1),
@@ -332,8 +335,8 @@ async function salesSeries(sql, unit) {
              ) f ON TRUE
             GROUP BY 1)
     SELECT to_char(buckets.b, 'YYYY-MM-DD"T"HH24:MI') AS bucket,
-           coalesce(o.orders, 0) AS orders, coalesce(o.live_orders, 0) AS live_orders,
-           coalesce(o.sales, 0) AS sales, coalesce(o.delivered_sales, 0) AS delivered_sales,
+           coalesce(o.orders, 0) AS orders,
+           coalesce(o.sales, 0) AS sales, coalesce(o.net_sales, 0) AS net_sales, coalesce(o.delivered_sales, 0) AS delivered_sales,
            coalesce(o.gross, 0) AS gross, coalesce(o.shipped, 0) AS shipped,
            coalesce(e.sessions, 0) AS sessions, coalesce(e.purchase_sessions, 0) AS purchase_sessions,
            coalesce(c.buyers, 0) AS buyers, coalesce(c.returning_buyers, 0) AS returning_buyers
@@ -346,18 +349,18 @@ async function salesSeries(sql, unit) {
   );
   return rows.map((r) => {
     const orders = toNumber(r.orders);
-    const liveOrders = toNumber(r.live_orders);
     const sales = toNumber(r.sales);
     const sessions = toNumber(r.sessions);
     return {
       bucket: r.bucket,
       sales,
+      netSales: toNumber(r.net_sales),
       grossSales: toNumber(r.gross),
       deliveredSales: toNumber(r.delivered_sales),
       orders,
       ordersFulfilled: toNumber(r.shipped),
       sessions,
-      averageOrderValue: liveOrders > 0 ? Math.round(sales / liveOrders) : 0,
+      averageOrderValue: orders > 0 ? Math.round(sales / orders) : 0,
       conversionRate: rate(toNumber(r.purchase_sessions), sessions),
       returningCustomerRate: rate(toNumber(r.returning_buyers), toNumber(r.buyers)),
     };
@@ -385,7 +388,7 @@ async function salesBreakdowns(sql) {
     run(`
       WITH ord AS (${ORDERS})
       SELECT payment_method, count(*) AS orders, coalesce(sum(total), 0) AS sales
-        FROM ord WHERE live GROUP BY 1 ORDER BY sales DESC, orders DESC`),
+        FROM ord GROUP BY 1 ORDER BY sales DESC, orders DESC`),
     // When orders come in: weekday (0 = Sunday) by hour, store time.
     run(`
       WITH ord AS (${ORDERS})
@@ -658,7 +661,7 @@ async function getCustomersReport(workspaceId, query = {}) {
     customerCohorts(run, COHORT_MONTHS),
     run(`
       WITH ord AS (${ORDERS}),
-           buyers AS (SELECT customer_id, count(*) AS orders, sum(total) FILTER (WHERE live) AS spent
+           buyers AS (SELECT customer_id, count(*) AS orders, sum(total) AS spent
                         FROM ord WHERE customer_id IS NOT NULL GROUP BY 1)
       SELECT count(*) FILTER (WHERE f.first_at >= :start) AS new_customers,
              count(*) FILTER (WHERE f.first_at < :start) AS returning_customers,
@@ -875,6 +878,7 @@ const EXPORTS = {
     columns: [
       ['bucket', 'Period'],
       ['sales', 'Total sales', major],
+      ['netSales', 'Net sales', major],
       ['deliveredSales', 'Delivered sales', major],
       ['orders', 'Orders'],
       ['averageOrderValue', 'Average order value', major],

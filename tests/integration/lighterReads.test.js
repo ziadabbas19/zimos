@@ -120,15 +120,18 @@ describe('the sales totals', () => {
   it('are the sums of their days', async () => {
     const ctx = await storeWithContacts();
     const { metrics, series } = await getOverview(ctx.workspace.id, {});
-    expect(metrics).toMatchObject({ orders: { value: 3, previous: 0 }, sales: { value: 4000 }, averageOrderValue: { value: 2000 } });
+    expect(metrics).toMatchObject({ orders: { value: 3, previous: 0 }, sales: { value: 5000 }, averageOrderValue: { value: 1667 } });
     expect(series.reduce((sum, d) => sum + d.orders, 0)).toBe(3);
-    expect(series.reduce((sum, d) => sum + d.sales, 0)).toBe(4000);
+    // The cancelled one is in total sales, and off net sales.
+    expect(metrics).toMatchObject({ cancelledSales: { value: 1000 }, returnedSales: { value: 0 }, refunds: { value: 0 }, netSales: { value: 4000 } });
+    expect(series.reduce((sum, d) => sum + d.sales, 0)).toBe(5000);
+    expect(series.reduce((sum, d) => sum + d.netSales, 0)).toBe(4000);
   });
 
   it('are zeros for a store with no orders', async () => {
     const ctx = await setupWorkspaceWithProduct();
     const { metrics } = await getOverview(ctx.workspace.id, {});
-    for (const key of ['orders', 'sales', 'newOrders', 'averageOrderValue']) expect(metrics[key]).toEqual({ value: 0, previous: 0 });
+    for (const key of ['orders', 'sales', 'netSales', 'newOrders', 'averageOrderValue']) expect(metrics[key]).toEqual({ value: 0, previous: 0 });
   });
 });
 

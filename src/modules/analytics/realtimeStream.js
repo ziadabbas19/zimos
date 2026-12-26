@@ -92,7 +92,7 @@ async function liveBlock(workspaceId, funnelId) {
       replacements
     ),
     select(
-      `SELECT count(*) AS orders, coalesce(sum(o.total_amount) FILTER (WHERE o.cancelled_at IS NULL AND o.confirmation_state <> 'rejected'), 0) AS sales
+      `SELECT count(*) AS orders, coalesce(sum(o.total_amount), 0) AS sales
          FROM orders o
         WHERE o.workspace_id = :workspaceId AND o.created_at >= ${DAY_START} AND ${countsAsSaleSql('o')} ${orderFunnel}`,
       replacements
