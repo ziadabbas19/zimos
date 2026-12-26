@@ -49,9 +49,10 @@ const OFFERED = { isPublic: true, isActive: true, perOrderFeeAmount: 0 };
 /**
  * The pay-per-order plan as the pricing page shows it: the fee for one order
  * in minor units, the orders a store places free before any fee
- * (plans.wallet_free_orders), and when the fee is taken — at confirmation
- * while ORDERS_LOCK_ENABLED is on (billing/confirmFeeService), otherwise when
- * the order is placed (walletService.chargeOrderFee).
+ * (plans.wallet_free_orders), when the fee is taken — as the order comes in —
+ * and whether an order cancelled before shipping gets it back: not while
+ * ORDERS_LOCK_ENABLED is on (billing/confirmFeeService), otherwise yes
+ * (walletService.reverseOrderFee).
  */
 function serializePayPerOrderPlan(plan) {
   return {
@@ -60,7 +61,8 @@ function serializePayPerOrderPlan(plan) {
     currency: plan.currency,
     feePerOrder: Number(plan.perOrderFeeAmount),
     freeOrders: Number(plan.walletFreeOrders || 0),
-    feeChargedAt: env.ordersLock.enabled === true ? 'confirmation' : 'placement',
+    feeChargedAt: 'placement',
+    feeGivenBack: env.ordersLock.enabled !== true,
   };
 }
 

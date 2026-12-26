@@ -4,6 +4,7 @@ const PDFDocument = require('pdfkit');
 const db = require('../../db/models');
 const { AppError, NotFoundError } = require('../../core/errors/AppError');
 const { registerFonts, drawText, hasArabic } = require('../../core/pdf/bidiText');
+const { dayWindow } = require('../../core/utils/zonedMonth');
 
 /**
  * GET /orders/:id/invoice.pdf — the order's invoice as a printable A4 page.
@@ -15,6 +16,9 @@ const { registerFonts, drawText, hasArabic } = require('../../core/pdf/bidiText'
  * has no invoice, and says so (409 INVOICE_NOT_ISSUED).
  */
 const money = (minor, currency) => `${(Number(minor) / 100).toFixed(2)} ${currency || ''}`.trim();
+
+/** The day the invoice was issued on the store's clock (account settings), as YYYY-MM-DD. */
+const issuedDay = (invoice, workspace) => dayWindow(new Date(invoice.issuedAt), (workspace && workspace.timezone) || 'UTC').day;
 
 async function invoicePdf(workspaceId, orderId) {
   const order = await db.Order.findOne({ where: { id: orderId, workspaceId }, include: [{ model: db.OrderItem, as: 'items' }] });
@@ -57,13 +61,13 @@ function drawInvoice(doc, { order, invoice, workspace }) {
   // The business on the invoice (account settings: workspaces/accountSettings.js).
   const legal = workspace ? require('../workspaces/accountSettings').accountOf(workspace).legal : null;
   if (legal) {
-    const lines = [legal.company || legal.name, legal.address, [legal.phone, legal.country].filter(Boolean).join(' · ')].filter(Boolean);
+    const lines = [legal.company, legal.name, legal.address, [legal.phone, legal.country].filter(Boolean).join(' · ')].filter(Boolean);
     for (const line of lines) y = drawText(doc, line, { x: left, y, width: width / 2, size: 9, align: 'left' });
   }
   doc.font('Helvetica-Bold').fontSize(20).fillColor('#222').text('INVOICE', left + width / 2, 40, { width: width / 2, align: 'right', lineBreak: false });
   doc.font('Helvetica').fontSize(9).fillColor('#555');
   doc.text(`No. ${invoice.invoiceNumber}`, left + width / 2, 66, { width: width / 2, align: 'right', lineBreak: false });
-  doc.text(`Date: ${new Date(invoice.issuedAt).toISOString().slice(0, 10)}`, left + width / 2, 79, { width: width / 2, align: 'right', lineBreak: false });
+  doc.text(`Date: ${issuedDay(invoice, workspace)}`, left + width / 2, 79, { width: width / 2, align: 'right', lineBreak: false });
   doc.text(`Order: ${order.orderNumber}`, left + width / 2, 92, { width: width / 2, align: 'right', lineBreak: false });
   doc.fillColor('#000');
   y = Math.max(y, 108) + 8;
@@ -153,7 +157,7 @@ function drawInvoice(doc, { order, invoice, workspace }) {
 
   y += 8;
   doc.font('Helvetica').fontSize(9).fillColor('#555');
-  const method = { cod: 'Cash on delivery', card: 'Card', wallet: 'Wallet', bank_transfer: 'Bank transfer' }[order.paymentMethod] || order.paymentMethod;
+  const method = { cod: 'Cash on delivery', card: 'Card', wallet: 'Wallet', bank_transfer: 'Bank transfer', cash: 'Cash' }[order.paymentMethod] || order.paymentMethod;
   doc.text(`Payment method: ${method}`, left, y, { lineBreak: false });
   doc.fillColor('#000');
 }

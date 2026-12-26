@@ -181,6 +181,17 @@ async function processMerchantImage(buffer, detected, { maxDimension, quality } 
   throw unreadable();
 }
 
+const THUMBNAIL_EDGE = 480;
+
+/** A small WebP of a library picture for its tile; null for an icon or a GIF, which is drawn as it is. */
+async function makeThumbnail(buffer, mime) {
+  if (mime === 'image/gif') return null;
+  const open = () => requireSharp()(buffer, { failOn: 'error', limitInputPixels: MAX_INPUT_PIXELS });
+  const { width = 0, height = 0 } = await open().metadata();
+  if (Math.max(width, height) <= SMALL_IMAGE_EDGE) return null;
+  return open().rotate().resize({ width: THUMBNAIL_EDGE, height: THUMBNAIL_EDGE, fit: 'inside' }).webp({ quality: 75 }).toBuffer();
+}
+
 // ---------------------------------------------------------------------------
 // Shopper photos (customer uploads)
 // ---------------------------------------------------------------------------
@@ -237,6 +248,7 @@ module.exports = {
   imageProcessingStatus,
   processMerchantImage,
   processCustomerImage,
+  makeThumbnail,
   stripGifMetadata,
   CUSTOMER_MAX_DIMENSION,
   CUSTOMER_MAX_OUTPUT_BYTES,

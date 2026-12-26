@@ -11,6 +11,9 @@ const notificationService = require('../notifications/merchantNotificationServic
 const confirmationService = require('../cod/confirmationService');
 const inboxService = require('../whatsapp/inboxService');
 const homeShortcuts = require('./homeShortcuts');
+const { homePanelsFor } = require('./homePanels');
+const { appsFor } = require('../apps');
+const reviewService = require('../reviews/reviewService');
 
 /**
  * GET /workspaces/:workspaceId/bootstrap — what the dashboard's frame reads on
@@ -28,11 +31,14 @@ const homeShortcuts = require('./homeShortcuts');
  *   shortcuts           GET /workspaces/:id/shortcuts    .shortcuts
  *   homeShortcuts       GET /workspaces/:id/home-shortcuts .homeShortcuts
  *   mobileNav           GET /workspaces/:id/mobile-nav   .mobileNav
+ *   homePanels          GET /workspaces/:id/home-panels  .homePanels
+ *   apps                GET /workspaces/:id/apps         .apps (null while STORE_FEATURES has no apps)
  *   confirmationCounts GET /workspaces/:id/confirmation-tasks/counts .counts
+ *   reviewCounts        GET /workspaces/:id/reviews/summary .counts
  *   inboxUnread         GET /workspaces/:id/inbox/conversations?status=open&unread=true&limit=1
  *
- * The last two are null for a role its own endpoint refuses (that endpoint
- * still answers 403 when asked). No lists beyond what the frame shows: the
+ * The last three are null for a role its own endpoint refuses, the reviews for
+ * a plan without them too (that endpoint still answers 403 when asked). No lists beyond what the frame shows: the
  * inbox part is the one-row read the menu's unread badge makes.
  *
  * Not here: the order pipeline behind the menu's "to ship" badge. It counts
@@ -65,7 +71,7 @@ async function bootstrap(req) {
   const { workspaceId } = tenant;
 
   // Independent reads, side by side: each takes its own connection from the pool.
-  const [me, uiPreferences, workspaces, access, planFeatures, notifications, confirmationCounts, inboxUnread] =
+  const [me, uiPreferences, workspaces, access, planFeatures, notifications, apps, confirmationCounts, reviewCounts, inboxUnread] =
     await Promise.all([
       meBody(user),
       uiPreferencesService.read(user.id),
@@ -73,9 +79,11 @@ async function bootstrap(req) {
       accessBody(workspaceId),
       planFeaturesFor(workspaceId),
       notificationService.summary(workspaceId, user.id),
+      appsFor(workspaceId),
       allowedAny(tenant, PERMISSIONS.ORDERS_CONFIRM, PERMISSIONS.ORDERS_MANAGE)
         ? badge('confirmationCounts', workspaceId, () => confirmationService.queueCounts(workspaceId, req))
         : null,
+      allowedAny(tenant, PERMISSIONS.PRODUCTS_MANAGE) ? badge('reviewCounts', workspaceId, () => reviewService.countsByStatus(workspaceId)) : null,
       allowedAny(tenant, PERMISSIONS.ORDERS_CONFIRM)
         ? badge('inboxUnread', workspaceId, () => inboxService.listConversations(workspaceId, user.id, { ...INBOX_UNREAD_QUERY }))
         : null,
@@ -92,7 +100,10 @@ async function bootstrap(req) {
     // Worked out from what is read above: no query of its own.
     homeShortcuts: homeShortcuts.forMember(tenant, planFeatures),
     mobileNav: homeShortcuts.mobileNavFor(tenant, planFeatures),
+    homePanels: homePanelsFor(tenant),
+    apps,
     confirmationCounts,
+    reviewCounts: planFeatures.growthEnforced && !planFeatures.features.includes('reviews') ? null : reviewCounts,
     inboxUnread,
   };
 }

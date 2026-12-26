@@ -145,7 +145,7 @@ async function updateBranding(workspaceId, patch, req) {
 async function regenerateStorePage(workspaceId, req) {
   const workspace = await db.Workspace.findByPk(workspaceId);
 
-  let website = await db.Website.findOne({ where: { workspaceId }, order: [['createdAt', 'ASC']] });
+  let website = await require('../pages/siteCopies').storeSite(workspaceId, [['createdAt', 'ASC']]);
   if (!website) ({ website } = await pagesService.createWebsite(workspaceId, { name: workspace.name }, req));
 
   const tree = storeHomeTree(workspace.name);

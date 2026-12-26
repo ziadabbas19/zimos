@@ -396,6 +396,7 @@ describe('Funnel engine — public runtime', () => {
     const toUpsell = await ctx.advance(funnel.id, sid, { type: 'completed_checkout', orderId: original.id });
     expect(toUpsell.body.step.key).toBe('upsell');
     expect(toUpsell.body.offer.id).toBe(offer.id);
+    expect(toUpsell.body.offer.productId).toBe(offer.productId);
     const originalAfter = await db.Order.findByPk(original.id);
     expect(originalAfter.funnelId).toBe(funnel.id);
 

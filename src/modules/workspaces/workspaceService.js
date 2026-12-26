@@ -261,8 +261,8 @@ function applyMerchantSettings(current, patch) {
 // name is the workspace name; logoUrl / tagline / themeSettings are storefront
 // branding (themeSettings is an opaque blob owned by the frontend, stored
 // as-is); settings carries the merchant-tunable shipping/tax knobs.
-async function updateWorkspace({ workspaceId, patch }, req) {
-  const workspace = await db.Workspace.findByPk(workspaceId);
+async function updateWorkspace({ workspaceId, patch }, req, { transaction } = {}) {
+  const workspace = await db.Workspace.findByPk(workspaceId, { transaction });
   if (!workspace) throw new NotFoundError('Workspace');
 
   // Fraud rules decide which storefront orders get held or refused, so they
@@ -389,7 +389,7 @@ async function updateWorkspace({ workspaceId, patch }, req) {
   }
 
   try {
-    await workspace.update(next);
+    await workspace.update(next, { transaction });
   } catch (err) {
     // Two merchants claiming the same address at once: only the unique index
     // sees the loser, and it reads as the same 409 as losing the pre-check.
@@ -416,6 +416,7 @@ async function updateWorkspace({ workspaceId, patch }, req) {
       settings: workspace.settings,
     },
     req,
+    transaction,
   });
 
   return workspace;

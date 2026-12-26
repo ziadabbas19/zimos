@@ -31,7 +31,7 @@ async function placeOrder(token, workspaceId, variantId) {
 
 /** Every part next to the body of the endpoint it stands for. */
 async function separateReads(token, ws) {
-  const [me, ui, list, access, plan, summary, shortcuts, counts, pipeline, inbox] = await Promise.all([
+  const [me, ui, list, access, plan, summary, shortcuts, counts, pipeline, inbox, reviews] = await Promise.all([
     get(token, '/auth/me'),
     get(token, '/auth/me/ui-preferences'),
     get(token, '/workspaces'),
@@ -42,8 +42,9 @@ async function separateReads(token, ws) {
     get(token, `/workspaces/${ws}/confirmation-tasks/counts`),
     get(token, `/workspaces/${ws}/orders/pipeline`),
     get(token, `/workspaces/${ws}/inbox/conversations?status=open&unread=true&limit=1`),
+    get(token, `/workspaces/${ws}/reviews/summary`),
   ]);
-  return { me, ui, list, access, plan, summary, shortcuts, counts, pipeline, inbox };
+  return { me, ui, list, access, plan, summary, shortcuts, counts, pipeline, inbox, reviews };
 }
 
 describe('GET /workspaces/:id/bootstrap', () => {
@@ -80,6 +81,8 @@ describe('GET /workspaces/:id/bootstrap', () => {
     expect(boot.shortcuts).toEqual(['/orders', '/catalog']);
     expect(boot.confirmationCounts).toEqual(own.counts.body.counts);
     expect(boot.inboxUnread).toEqual(own.inbox.body);
+    expect(boot.reviewCounts).toEqual(own.reviews.body.counts);
+    expect(boot.reviewCounts).toEqual({ pending: 0, approved: 0, rejected: 0 });
     // The pipeline is left to its own request (it counts every order of the store).
     expect(boot).not.toHaveProperty('orderPipeline');
     // The order placed above is in the counts, so the parity is not between two empty answers.
@@ -115,6 +118,15 @@ describe('GET /workspaces/:id/bootstrap', () => {
     const own = await separateReads(agent.accessToken, ws);
     expect(boot.confirmationCounts).toEqual(own.counts.body.counts);
     expect(boot.inboxUnread).toEqual(own.inbox.body);
+  });
+
+  it('leaves the reviews out for a role that may not read them, as their endpoint does', async () => {
+    const ws = ctx.workspace.id;
+    const agent = await addMemberWithRole(ctx.auth.accessToken, ws, 'confirmation_agent', 'Con Firm');
+    const boot = (await get(agent.accessToken, `/workspaces/${ws}/bootstrap`)).body.bootstrap;
+    const own = await separateReads(agent.accessToken, ws);
+    expect(own.reviews.status).toBe(403);
+    expect(boot.reviewCounts).toBeNull();
   });
 
   it('refuses a store the account is not a member of, the same way as every store route', async () => {

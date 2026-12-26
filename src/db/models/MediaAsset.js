@@ -12,6 +12,9 @@ module.exports = (sequelize, DataTypes) => {
       uploadedByUserId: { type: DataTypes.UUID, allowNull: true, field: 'uploaded_by_user_id' },
       url: { type: DataTypes.STRING(1000), allowNull: false },
       path: { type: DataTypes.STRING(1000), allowNull: false },
+      // A small copy for the library's tiles (modules/media/mediaThumbnails.js); null until it is made.
+      thumbnailUrl: { type: DataTypes.STRING(1000), allowNull: true, field: 'thumbnail_url' },
+      thumbnailPath: { type: DataTypes.STRING(1000), allowNull: true, field: 'thumbnail_path' },
       mimeType: { type: DataTypes.STRING(100), allowNull: false, field: 'mime_type' },
       sizeBytes: { type: DataTypes.INTEGER, allowNull: false, field: 'size_bytes' },
     },

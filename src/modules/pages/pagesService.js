@@ -9,6 +9,8 @@ const slugify = require('../../core/utils/slugify');
 const { validatePageTree, EMPTY_TREE } = require('./pageTree');
 const galleryPlan = require('./galleryPlan');
 const { pickPageFlags, assertPageActive } = require('./pageFlags');
+const siteCopies = require('./siteCopies');
+const { versionOf, assertNotNewer } = require('./draftVersion');
 
 const Op = db.Sequelize.Op;
 
@@ -78,10 +80,11 @@ async function loadWebsite(workspaceId, websiteId, transaction) {
   return scoped(db.Website, workspaceId).findByPkOrThrow(websiteId, transaction ? { transaction } : {});
 }
 
-async function loadPage(workspaceId, websiteId, pageId, transaction) {
+async function loadPage(workspaceId, websiteId, pageId, transaction, lock) {
   const page = await db.WebsitePage.findOne({
     where: { id: pageId, websiteId, workspaceId },
     ...(transaction ? { transaction } : {}),
+    ...(lock ? { lock } : {}),
   });
   if (!page) throw new NotFoundError('Page');
   return page;
@@ -172,7 +175,8 @@ async function createWebsite(workspaceId, data, req) {
 }
 
 async function listWebsites(workspaceId) {
-  return db.Website.findAll({ where: { workspaceId }, order: [['createdAt', 'ASC']] });
+  // The look's draft is for the editor, which opens one site.
+  return db.Website.findAll({ where: { workspaceId }, attributes: { exclude: ['lookDraft'] }, order: [['createdAt', 'ASC']] });
 }
 
 async function getWebsite(workspaceId, websiteId) {
@@ -190,20 +194,42 @@ async function getWebsite(workspaceId, websiteId) {
     if (rev) publishedRevision = rev;
   }
   return {
-    website,
+    website: withLookVersion(website),
     pages: pages.map((p) => ({
       ...p.toJSON(),
       isLive: p.publishedData != null,
+      draftVersion: versionOf(p.draftData),
     })),
     publishedRevision,
   };
 }
 
+/** The site with which look draft it holds (draftVersion.js), for the editor to give back with its next save. */
+const withLookVersion = (website) => ({ ...website.toJSON(), lookDraftVersion: versionOf(website.lookDraft) });
+
+/** Locked, so of two saves made over the same draft the second is refused. */
+const saveLookDraft = (workspaceId, websiteId, { lookDraft, lookDraftVersion }) =>
+  db.sequelize.transaction(async (transaction) => {
+    const website = await db.Website.findOne({ where: { id: websiteId, workspaceId }, transaction, lock: transaction.LOCK.UPDATE });
+    if (!website) throw new NotFoundError('Website');
+    assertNotNewer(lookDraftVersion, website.lookDraft, lookDraft, 'The store look was changed somewhere else', 'LOOK_DRAFT_CHANGED');
+    // Silent: of two published sites shoppers get the one edited last, and a draft is no edit they should notice.
+    await website.update({ lookDraft }, { transaction, silent: true });
+    return website;
+  });
+
 async function updateWebsite(workspaceId, websiteId, data, req) {
-  const website = await loadWebsite(workspaceId, websiteId);
+  // The look's draft saves by itself while the merchant edits and shows nowhere:
+  // the audit log has the publish that puts it live, not every pause in between.
+  const website =
+    data.lookDraft === undefined ? await loadWebsite(workspaceId, websiteId) : await saveLookDraft(workspaceId, websiteId, data);
+  const { lookDraft: _draft, lookDraftVersion: _held, ...rest } = data;
+  if (Object.keys(rest).length === 0) return withLookVersion(website);
+
   const before = website.toJSON();
   const patch = {};
   if (data.name !== undefined) patch.name = data.name;
+  if (data.copyName !== undefined) patch.copyName = data.copyName || null;
   if (data.globalStyles !== undefined) {
     // Named styles feed the storefront's stylesheet: check them like a page tree's.
     const problems = require('./elementStyle').namedStyleProblems(data.globalStyles);
@@ -222,14 +248,17 @@ async function updateWebsite(workspaceId, websiteId, data, req) {
     after: website.toJSON(),
     req,
   });
-  return website;
+  return withLookVersion(website);
 }
 
 async function deleteWebsite(workspaceId, websiteId, req) {
   const website = await loadWebsite(workspaceId, websiteId);
   const before = website.toJSON();
   // pages / revisions / redirects cascade via FK.
-  await website.destroy();
+  await db.sequelize.transaction(async (transaction) => {
+    await siteCopies.keepDomains(workspaceId, websiteId, transaction);
+    await website.destroy({ transaction });
+  });
   await recordAudit({
     workspaceId,
     actorUserId: req.user.id,
@@ -266,6 +295,8 @@ async function createPage(workspaceId, websiteId, data, req) {
     seo: data.seo || {},
     ...pickPageFlags(data),
   });
+  // A duplicated page's "HTML code" sections get code of their own (customCode/htmlBlocks.js), as a copied section's do.
+  await require('../customCode/htmlBlocks').keepCopies(workspaceId, draftData);
 
   // A freshly (re)created path must resolve to this page, not keep redirecting.
   await db.WebsitePageRedirect.destroy({ where: { websiteId, fromPath: path } });
@@ -279,7 +310,7 @@ async function createPage(workspaceId, websiteId, data, req) {
     after: page.toJSON(),
     req,
   });
-  return page;
+  return { ...page.toJSON(), draftVersion: versionOf(page.draftData) };
 }
 
 async function listPages(workspaceId, websiteId) {
@@ -288,7 +319,7 @@ async function listPages(workspaceId, websiteId) {
     where: { workspaceId, websiteId },
     order: [['path', 'ASC']],
   });
-  return pages.map((p) => ({ ...p.toJSON(), isLive: p.publishedData != null }));
+  return pages.map((p) => ({ ...p.toJSON(), isLive: p.publishedData != null, draftVersion: versionOf(p.draftData) }));
 }
 
 async function getPage(workspaceId, websiteId, pageId) {
@@ -297,13 +328,14 @@ async function getPage(workspaceId, websiteId, pageId) {
     where: { websiteId, [Op.or]: [{ pageId }, { toPath: page.path }] },
     attributes: ['fromPath', 'toPath', 'statusCode'],
   });
-  return { ...page.toJSON(), isLive: page.publishedData != null, incomingRedirects: redirects };
+  return { ...page.toJSON(), isLive: page.publishedData != null, draftVersion: versionOf(page.draftData), incomingRedirects: redirects };
 }
 
 async function updatePage(workspaceId, websiteId, pageId, data, req) {
   return db.sequelize.transaction(async (t) => {
     await scoped(db.Website, workspaceId).findByPkOrThrow(websiteId, { transaction: t });
-    const page = await loadPage(workspaceId, websiteId, pageId, t);
+    // A draft is saved over the one it was made from (draftVersion.js): of two at once, the second waits and is checked.
+    const page = await loadPage(workspaceId, websiteId, pageId, t, data.draftData !== undefined && t.LOCK.UPDATE);
     const before = page.toJSON();
 
     const patch = { ...pickPageFlags(data) };
@@ -311,9 +343,12 @@ async function updatePage(workspaceId, websiteId, pageId, data, req) {
     if (data.pageType !== undefined) patch.pageType = data.pageType;
     if (data.seo !== undefined) patch.seo = data.seo;
     if (data.draftData !== undefined) {
+      assertNotNewer(data.draftVersion, before.draftData, data.draftData, 'The page was changed somewhere else', 'PAGE_CHANGED');
       validatePageTree(data.draftData, { label: `page "${page.path}"` });
       await galleryPlan.assertGalleriesKept(workspaceId, before.draftData, data.draftData, { transaction: t });
       patch.draftData = data.draftData;
+      // A copied "HTML code" section gets its own copy of the code (customCode/htmlBlocks.js).
+      await require('../customCode/htmlBlocks').keepCopies(workspaceId, data.draftData, { transaction: t });
     }
 
     let redirect = null;
@@ -371,7 +406,37 @@ async function updatePage(workspaceId, websiteId, pageId, data, req) {
       transaction: t,
     });
 
-    return { ...page.toJSON(), isLive: page.publishedData != null, redirectCreated: redirect ? redirect.toJSON() : null };
+    return { ...page.toJSON(), isLive: page.publishedData != null, draftVersion: versionOf(page.draftData), redirectCreated: redirect ? redirect.toJSON() : null };
+  });
+}
+
+/**
+ * A change to part of a page's draft: `change(tree)` gets a copy of it and
+ * edits it in place. The page is locked from the read to the write, so two
+ * changes sent at once (an assistant's, modules/mcp) both stay.
+ */
+async function editPageTree(workspaceId, websiteId, pageId, change, req) {
+  return db.sequelize.transaction(async (t) => {
+    const page = await db.WebsitePage.findOne({ where: { id: pageId, websiteId, workspaceId }, transaction: t, lock: t.LOCK.UPDATE });
+    if (!page) throw new NotFoundError('Page');
+    const before = page.toJSON();
+    const tree = deepClone(page.draftData || EMPTY_TREE);
+    const result = await change(tree);
+    validatePageTree(tree, { label: `page "${page.path}"` });
+    await galleryPlan.assertGalleriesKept(workspaceId, before.draftData, tree, { transaction: t });
+    await page.update({ draftData: tree }, { transaction: t });
+    await recordAudit({
+      workspaceId,
+      actorUserId: req.user.id,
+      action: 'page.update',
+      entityType: 'WebsitePage',
+      entityId: page.id,
+      before,
+      after: page.toJSON(),
+      req,
+      transaction: t,
+    });
+    return result;
   });
 }
 
@@ -397,8 +462,10 @@ async function deletePage(workspaceId, websiteId, pageId, req) {
 
 // --- publish / revisions / rollback --------------------------------------
 
-async function publishWebsite(workspaceId, websiteId, userId, note, req) {
+/** `withLook`: the look waiting with the site goes live in the same step (the editor publishes its own). */
+async function publishWebsite(workspaceId, websiteId, userId, note, req, { withLook = false } = {}) {
   return db.sequelize.transaction(async (t) => {
+    if (siteCopies.copiesOn()) await siteCopies.lockStore(workspaceId, t);
     // Lock the website row: serialises concurrent publishes so they can't both
     // claim the same revision_number (unique (website_id, revision_number)).
     const website = await db.Website.findOne({
@@ -455,11 +522,16 @@ async function publishWebsite(workspaceId, websiteId, userId, note, req) {
         path: p.path,
         title: p.title,
         pageType: p.pageType,
-        // Linked sections are frozen with the saved section's current content.
-        data: await require('../savedSections/savedSectionsService').resolveLinkedSections(workspaceId, p.draftData, {
-          transaction: t,
-          stampCountdowns: true,
-        }),
+        // Linked sections are frozen with the saved section's current content, and
+        // each "HTML code" section with the code it goes live with (customCode/htmlBlocks.js).
+        data: await require('../customCode/htmlBlocks').stampForPublish(
+          workspaceId,
+          await require('../savedSections/savedSectionsService').resolveLinkedSections(workspaceId, p.draftData, {
+            transaction: t,
+            stampCountdowns: true,
+          }),
+          { transaction: t }
+        ),
         seo: p.seo,
       });
     }
@@ -482,7 +554,10 @@ async function publishWebsite(workspaceId, websiteId, userId, note, req) {
       { transaction: t }
     );
 
+    if (siteCopies.copiesOn()) await siteCopies.takeOver(workspaceId, website, req, t);
+    if (withLook) await siteCopies.publishLook(workspaceId, website, null, req, t);
     await website.update({ status: 'published', publishedRevisionId: revision.id }, { transaction: t });
+    await require('../customCode/htmlBlocks').dropUnused(workspaceId, { transaction: t });
 
     await recordAudit({
       workspaceId,
@@ -519,6 +594,7 @@ async function listRevisions(workspaceId, websiteId) {
 
 async function rollbackToRevision(workspaceId, websiteId, revisionId, userId, req) {
   return db.sequelize.transaction(async (t) => {
+    if (siteCopies.copiesOn()) await siteCopies.lockStore(workspaceId, t);
     const website = await db.Website.findOne({
       where: { id: websiteId, workspaceId },
       lock: t.LOCK.UPDATE,
@@ -545,6 +621,7 @@ async function rollbackToRevision(workspaceId, websiteId, revisionId, userId, re
       await p.update({ publishedData: sp ? sp.data : null }, { transaction: t });
     }
 
+    if (siteCopies.copiesOn()) await siteCopies.takeOver(workspaceId, website, req, t);
     await website.update({ status: 'published', publishedRevisionId: revision.id }, { transaction: t });
 
     await recordAudit({
@@ -661,6 +738,8 @@ module.exports = {
   listPages,
   getPage,
   updatePage,
+  withLookVersion,
+  editPageTree,
   deletePage,
   publishWebsite,
   listRevisions,

@@ -10,7 +10,8 @@ const { storeFeatureOn } = require('../../core/middleware/storeFeatures');
 /**
  * Tracking pixels (SPEC §13.1, §13.5): the store's ad and analytics tags.
  *
- * A store may have several pixels per platform. Each has a scope — the whole
+ * A store may have any number of pixels per platform, usually one per ad
+ * account, each with the name the merchant gave it (label). Each has a scope — the whole
  * store, some funnels or some products — and, on the platforms with a
  * server-side API, its own Conversions-API token and test event code.
  *
@@ -66,7 +67,10 @@ function serverModeOf(platform) {
   return SANDBOXED[platform] ? require(`./pixelProviders/${SANDBOXED[platform]}`).mode() : 'live';
 }
 const SCOPE_TYPES = ['all', 'funnels', 'products'];
-const MAX_PIXELS = 30;
+// Not a number a store reaches by itself: a stop for a script gone wrong, as every pixel is loaded on every page.
+const MAX_PIXELS = 200;
+// How many pixels are sent an event at once.
+const SEND_AT_ONCE = 5;
 
 /** GA4's Measurement Protocol only takes a "G-" id; Ads ("AW-") has no server API here. */
 const supportsCapi = (platform, pixelId) =>
@@ -137,47 +141,71 @@ function assertTokenShape(platform, token) {
   }
 }
 
-async function create(workspaceId, body, req) {
+/** Adds one pixel inside the caller's transaction. */
+async function addPixel(workspaceId, body, req, transaction) {
   if (!platformOn(body.platform)) throw fieldError('platform', `"${body.platform}" is not available`);
   assertPixelId(body.platform, body.pixelId);
-  return db.sequelize.transaction(async (transaction) => {
-    if ((await db.TrackingPixel.count({ where: { workspaceId }, transaction })) >= MAX_PIXELS) {
-      throw new ConflictError(`A store can have at most ${MAX_PIXELS} pixels`, 'TRACKING_PIXEL_LIMIT');
-    }
-    if (await db.TrackingPixel.findOne({ where: { workspaceId, platform: body.platform, pixelId: body.pixelId }, transaction })) {
-      throw new ConflictError('This pixel is already added to the store', 'TRACKING_PIXEL_EXISTS');
-    }
-    const capable = supportsCapi(body.platform, body.pixelId);
-    const scope = await cleanScope(workspaceId, body.scope, transaction);
-    if (body.capiEnabled && capable && !body.capiToken) throw fieldError('capiToken', 'A token is needed to turn the Conversions API on');
-    assertTokenShape(body.platform, body.capiToken);
-    assertAdAccount(body.platform, body.capiEnabled, body.config);
-    const pixel = await db.TrackingPixel.create(
-      {
-        workspaceId,
-        platform: body.platform,
-        pixelId: body.pixelId,
-        label: body.label || null,
-        capiEnabled: Boolean(body.capiEnabled && capable),
-        capiTokenSealed: capable && body.capiToken ? secretBox.seal(body.capiToken) : null,
-        testEventCode: PLATFORMS[body.platform].testEventCode ? body.testEventCode || null : null,
-        ...scope,
-        config: body.config || {},
-        isActive: body.isActive !== false,
-      },
-      { transaction }
-    );
-    await recordAudit({
+  if ((await db.TrackingPixel.count({ where: { workspaceId }, transaction })) >= MAX_PIXELS) {
+    throw new ConflictError(`A store can have at most ${MAX_PIXELS} pixels`, 'TRACKING_PIXEL_LIMIT');
+  }
+  if (await db.TrackingPixel.findOne({ where: { workspaceId, platform: body.platform, pixelId: body.pixelId }, transaction })) {
+    throw new ConflictError('This pixel is already added to the store', 'TRACKING_PIXEL_EXISTS');
+  }
+  const capable = supportsCapi(body.platform, body.pixelId);
+  const scope = await cleanScope(workspaceId, body.scope, transaction);
+  if (body.capiEnabled && capable && !body.capiToken) throw fieldError('capiToken', 'A token is needed to turn the Conversions API on');
+  assertTokenShape(body.platform, body.capiToken);
+  assertAdAccount(body.platform, body.capiEnabled, body.config);
+  const pixel = await db.TrackingPixel.create(
+    {
       workspaceId,
-      actorUserId: req.user.id,
-      action: 'tracking_pixel.create',
-      entityType: 'TrackingPixel',
-      entityId: pixel.id,
-      req,
-      after: { platform: pixel.platform, pixelId: pixel.pixelId, capiEnabled: pixel.capiEnabled, scope: body.scope || { type: 'all' } },
-      transaction,
-    });
-    return serialize(pixel);
+      platform: body.platform,
+      pixelId: body.pixelId,
+      label: body.label || null,
+      capiEnabled: Boolean(body.capiEnabled && capable),
+      capiTokenSealed: capable && body.capiToken ? secretBox.seal(body.capiToken) : null,
+      testEventCode: PLATFORMS[body.platform].testEventCode ? body.testEventCode || null : null,
+      ...scope,
+      config: body.config || {},
+      isActive: body.isActive !== false,
+    },
+    { transaction }
+  );
+  await recordAudit({
+    workspaceId,
+    actorUserId: req.user.id,
+    action: 'tracking_pixel.create',
+    entityType: 'TrackingPixel',
+    entityId: pixel.id,
+    req,
+    after: { platform: pixel.platform, pixelId: pixel.pixelId, capiEnabled: pixel.capiEnabled, scope: body.scope || { type: 'all' } },
+    transaction,
+  });
+  return serialize(pixel);
+}
+
+const create = (workspaceId, body, req) => db.sequelize.transaction((transaction) => addPixel(workspaceId, body, req, transaction));
+
+/**
+ * Several pixels in one request (one per ad account): all of them, or none and
+ * what is wrong with which ("pixels.1.pixelId"), so nothing is half added.
+ */
+async function createMany(workspaceId, bodies, req) {
+  const refusals = [];
+  const at = (index, field, message) => refusals.push({ field: `pixels.${index}.${field}`, message });
+  return db.sequelize.transaction(async (transaction) => {
+    const added = [];
+    for (const [index, body] of bodies.entries()) {
+      try {
+        added.push(await addPixel(workspaceId, body, req, transaction));
+      } catch (err) {
+        if (err instanceof ValidationError) err.details.forEach((d) => at(index, d.field, d.message));
+        else if (err.code === 'TRACKING_PIXEL_EXISTS') at(index, 'pixelId', err.message);
+        else throw err;
+      }
+    }
+    if (refusals.length > 0) throw new ValidationError(refusals, 'Invalid body');
+    return added;
   });
 }
 
@@ -285,6 +313,15 @@ function serverTargetOf(pixel) {
   return { pixel, token: secretBox.open(pixel.capiTokenSealed) };
 }
 
+/** Runs `send` for every target, a few at a time, so one slow platform does not hold back the rest. Results in the targets' order. */
+async function sendToAll(targets, send) {
+  const results = [];
+  for (let i = 0; i < targets.length; i += SEND_AT_ONCE) {
+    results.push(...(await Promise.all(targets.slice(i, i + SEND_AT_ONCE).map(send))));
+  }
+  return results;
+}
+
 async function recordSendResult(pixel, { ok, error }) {
   await pixel.update(ok ? { lastSentAt: new Date(), lastError: null } : { lastError: String(error).slice(0, 500) });
 }
@@ -297,11 +334,13 @@ module.exports = {
   supportsCapi,
   list,
   create,
+  createMany,
   update,
   remove,
   publicPixels,
   scopeCovers,
   serverPixelsFor,
   serverTargetOf,
+  sendToAll,
   recordSendResult,
 };

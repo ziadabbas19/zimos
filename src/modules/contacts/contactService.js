@@ -6,7 +6,7 @@ const { scoped } = require('../../core/utils/scopedRepository');
 const { normalizePhone } = require('../../core/utils/phone');
 const { AppError, NotFoundError, ConflictError } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
-const { rulesSchema, STATS_CTE, DELIVERY_RATE_SQL, toSql } = require('./segmentRules');
+const { rulesSchema, STATS_CTE, statsCteOf, DELIVERY_RATE_SQL, toSql } = require('./segmentRules');
 
 /**
  * Contacts (SPEC §18.4): the customers table read as "everyone the store
@@ -69,7 +69,11 @@ async function loadSegmentRules(workspaceId, segmentId) {
   return value;
 }
 
-/** WHERE clause + replacements shared by the list, the count and the export. */
+/**
+ * WHERE clause + replacements shared by the list, the count and the export.
+ * `onOrders`: a condition looks at the order facts (`stats s`), so they are
+ * needed for every contact and not only for the ones shown.
+ */
 async function buildFilter(workspaceId, { q, type, tag, consent, segmentId, rules } = {}) {
   const conditions = ['c.workspace_id = :workspaceId'];
   const replacements = { workspaceId };
@@ -97,7 +101,7 @@ async function buildFilter(workspaceId, { q, type, tag, consent, segmentId, rule
     const visible = orderLock.customerVisibleSql(await orderLock.contextFor(workspaceId), 'c');
     conditions.push(visible === 'TRUE' ? `(${parts.join(' OR ')})` : `(${parts.join(' OR ')}) AND ${visible}`);
   }
-  return { where: conditions.join('\n       AND '), replacements };
+  return { where: conditions.join('\n       AND '), replacements, onOrders: conditions.some((c) => /\bs\./.test(c)) };
 }
 
 const SELECT_SQL = `SELECT c.id, c.full_name, c.phone_normalized, c.phone_raw, c.email, c.tags, c.source,
@@ -109,7 +113,7 @@ const SELECT_SQL = `SELECT c.id, c.full_name, c.phone_normalized, c.phone_raw, c
 
 async function listContacts(workspaceId, params = {}) {
   const limit = params.limit || 50;
-  const { where, replacements } = await buildFilter(workspaceId, params);
+  const { where, replacements, onOrders } = await buildFilter(workspaceId, params);
 
   let page = '';
   if (params.cursor) {
@@ -118,12 +122,23 @@ async function listContacts(workspaceId, params = {}) {
     Object.assign(replacements, { cursorAt: at, cursorId: id });
   }
 
+  // The page's contacts first and then their orders alone, unless the filter itself asks about the orders.
   const rows = await db.sequelize.query(
-    `WITH ${STATS_CTE}
+    onOrders
+      ? `WITH ${STATS_CTE}
      ${SELECT_SQL}
      WHERE ${where} ${page}
      ORDER BY c.created_at DESC, c.id DESC
-     LIMIT :limit`,
+     LIMIT :limit`
+      : `WITH page AS (
+       SELECT c.id FROM customers c
+        WHERE ${where} ${page}
+        ORDER BY c.created_at DESC, c.id DESC
+        LIMIT :limit
+     ), ${statsCteOf('IN (SELECT id FROM page)')}
+     ${SELECT_SQL}
+     WHERE c.id IN (SELECT id FROM page)
+     ORDER BY c.created_at DESC, c.id DESC`,
     { replacements: { ...replacements, limit: limit + 1 }, type: QueryTypes.SELECT }
   );
   const hasMore = rows.length > limit;
@@ -138,9 +153,13 @@ async function listContacts(workspaceId, params = {}) {
 }
 
 async function countContacts(workspaceId, params = {}) {
-  const { where, replacements } = await buildFilter(workspaceId, params);
+  const { where, replacements, onOrders } = await buildFilter(workspaceId, params);
+  // Who ordered at all is enough to tell a lead from a customer when nothing else about the orders is asked.
+  const stats = onOrders
+    ? STATS_CTE
+    : 'stats AS (SELECT o.customer_id, 1 AS orders_count FROM orders o WHERE o.workspace_id = :workspaceId GROUP BY o.customer_id)';
   const [row] = await db.sequelize.query(
-    `WITH ${STATS_CTE}
+    `WITH ${stats}
      SELECT COUNT(*)::int AS total,
             (COUNT(*) FILTER (WHERE COALESCE(s.orders_count, 0) = 0))::int AS leads,
             (COUNT(*) FILTER (WHERE c.marketing_consent))::int AS consenting
@@ -206,7 +225,7 @@ async function exportContacts(workspaceId, params, req) {
 /** One contact with its order facts, latest form submissions and inbox thread. */
 async function getContact(workspaceId, customerId) {
   const [row] = await db.sequelize.query(
-    `WITH ${STATS_CTE}
+    `WITH ${statsCteOf('= :customerId')}
      ${SELECT_SQL}
      WHERE c.workspace_id = :workspaceId AND c.id = :customerId`,
     { replacements: { workspaceId, customerId }, type: QueryTypes.SELECT }

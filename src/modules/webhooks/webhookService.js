@@ -130,6 +130,7 @@ async function listEndpoints(workspaceId) {
 }
 
 async function createEndpoint(workspaceId, { url, events, isActive = true, filter = null, customHeaders = [] }, req) {
+  assertHeadersOn(customHeaders);
   const cleanUrl = checkUrl(url);
   return db.sequelize.transaction(async (transaction) => {
     const count = await db.WebhookEndpoint.count({ where: { workspaceId }, transaction });
@@ -172,7 +173,15 @@ async function createEndpoint(workspaceId, { url, events, isActive = true, filte
   });
 }
 
+/** Headers that would never be sent are refused, not dropped: the receiver turns every delivery away without them. */
+function assertHeadersOn(customHeaders) {
+  if (customHeaders && customHeaders.length && !require('./customHeaders').on()) {
+    throw new AppError('FEATURE_UNAVAILABLE', 'Custom webhook headers are not available', 404);
+  }
+}
+
 async function updateEndpoint(workspaceId, endpointId, changes, req) {
+  assertHeadersOn(changes.customHeaders);
   return db.sequelize.transaction(async (transaction) => {
     const endpoint = await findEndpoint(workspaceId, endpointId, transaction);
     const before = { url: auditUrl(endpoint.url), events: endpoint.events, isActive: endpoint.isActive };

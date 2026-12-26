@@ -16,6 +16,21 @@ describe('Public storefront browsing', () => {
     expect(res.body.products[0].variants[0].inStock).toBe(true);
   });
 
+  it('says which offers are switched on, so a storefront asks for no other', async () => {
+    const { auth, workspace } = await setupWorkspaceWithProduct();
+    const offersOn = async () => (await request(app).get(`/api/v1/store/${workspace.id}`)).body.store.offersOn;
+    expect(await offersOn()).toEqual({ newsletter: false, exitDownsell: false, socialProof: false, cartRewards: false });
+
+    const put = (path, body) =>
+      request(app).put(`/api/v1/workspaces/${workspace.id}/offers/${path}`).set('Authorization', `Bearer ${auth.accessToken}`).send(body);
+    expect((await put('newsletter', { enabled: true })).status).toBe(200);
+    expect((await put('exit-downsell', { enabled: true, title: 'Before you go', message: 'A word' })).status).toBe(200);
+    expect((await put('social-proof', { enabled: true })).status).toBe(200);
+    // On, though the store has too few orders to show yet: that is said by the notifications' own request.
+    expect(await offersOn()).toEqual({ newsletter: true, exitDownsell: true, socialProof: true, cartRewards: false });
+    expect((await request(app).get(`/api/v1/store/${workspace.id}/social-proof`)).body.socialProof).toBeNull();
+  });
+
   it('does not list draft products', async () => {
     const { auth, workspace } = await setupWorkspaceWithProduct();
     await request(app)
@@ -66,6 +81,22 @@ describe('Guest cart', () => {
     expect(getRes.status).toBe(200);
     expect(getRes.body.items.length).toBe(1);
     expect(getRes.body.subtotal).toBe(30000);
+  });
+
+  it('names and pictures each line itself: the variant\'s picture, else the product\'s first, never a video', async () => {
+    const { workspace, product, variant } = await setupWorkspaceWithProduct();
+    const row = await db.Product.findByPk(product.id);
+    await row.update({
+      media: [{ url: 'https://cdn.example.com/clip.mp4', mimeType: 'video/mp4' }, { url: '/relative.webp' }, { url: 'https://cdn.example.com/first.webp', mimeType: 'image/webp' }],
+    });
+    const token = (await request(app).post(`/api/v1/store/${workspace.id}/cart`)).body.guestToken;
+    const add = await request(app).post(`/api/v1/store/${workspace.id}/cart/items`).set('X-Cart-Token', token).send({ variantId: variant.id, quantity: 1 });
+    const named = { id: product.id, name: row.name, slug: row.slug };
+    expect(add.body.items[0].product).toEqual({ ...named, imageUrl: 'https://cdn.example.com/first.webp' });
+
+    await db.ProductVariant.update({ imageUrl: 'https://cdn.example.com/red.webp' }, { where: { id: variant.id } });
+    const read = await request(app).get(`/api/v1/store/${workspace.id}/cart`).set('X-Cart-Token', token);
+    expect(read.body.items[0].product).toEqual({ ...named, imageUrl: 'https://cdn.example.com/red.webp' });
   });
 
   it('a guest token from workspace A does not resolve to a cart in workspace B', async () => {

@@ -63,6 +63,10 @@ const realtimeStream = require('./realtimeStream');
 const live = asyncHandler(async (req, res) => {
   res.json(await realtimeStream.snapshot(req.tenant.workspaceId, { funnelId: req.query.funnelId }));
 });
+// What Home keeps on screen all day, how many are here and from where: one query, not the snapshot's fifteen.
+const liveCount = asyncHandler(async (req, res) => {
+  res.json(await web.activeVisitors(req.tenant.workspaceId));
+});
 const liveTicket = asyncHandler(async (req, res) => {
   res.status(201).json({
     ticket: realtimeStream.issueTicket(req.tenant.workspaceId, req.user.id, req.authTokenPayload && req.authTokenPayload.sid),
@@ -70,4 +74,4 @@ const liveTicket = asyncHandler(async (req, res) => {
   });
 });
 
-Object.assign(module.exports, { live, liveTicket });
+Object.assign(module.exports, { live, liveCount, liveTicket });

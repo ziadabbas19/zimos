@@ -49,7 +49,9 @@ const get = asyncHandler(async (req, res) => {
 });
 
 const list = asyncHandler(async (req, res) => {
-  const result = await service.listOrders(req.tenant.workspaceId, req.query);
+  const { view, ...query } = req.query;
+  const result = await service.listOrders(req.tenant.workspaceId, query);
+  if (view === 'list') result.orders = result.orders.map(require('./orderListView').forList);
   // Phones in the list are masked for roles without customers.reveal_sensitive.
   res.json(require('../../core/utils/phoneMask').forViewer(req, result));
 });

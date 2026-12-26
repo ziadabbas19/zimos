@@ -36,6 +36,9 @@ module.exports = (sequelize, DataTypes) => {
       // workspaces/businessTypes.js). Optional; the text only with "other".
       businessType: { type: DataTypes.STRING(32), allowNull: true, field: 'business_type' },
       businessTypeOther: { type: DataTypes.STRING(80), allowNull: true, field: 'business_type_other' },
+      // Monthly targets on the Analytics page (migration 757, analytics/board/targets.js);
+      // read there only, behind analytics.view (toJSON below).
+      analyticsTargets: { type: DataTypes.JSONB, allowNull: true, field: 'analytics_targets' },
     },
     {
       tableName: 'workspaces',
@@ -52,6 +55,7 @@ module.exports = (sequelize, DataTypes) => {
     const json = baseToJSON.call(this);
     delete json.suspensionReason;
     delete json.suspendedByUserId;
+    delete json.analyticsTargets;
     return json;
   };
 

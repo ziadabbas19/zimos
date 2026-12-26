@@ -27,6 +27,7 @@ const bool = (v) => (typeof v === 'boolean' ? null : 'must be true or false');
 const STYLE_RULES = {
   // Style tab
   color: colour,
+  buttonColor: colour, // the words on a template band's buttons, which `color` leaves alone
   background: colour,
   fontSize: int(8, 160),
   fontWeight: oneOf(300, 400, 500, 600, 700, 800, 900),

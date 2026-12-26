@@ -28,6 +28,8 @@ router.post('/products', validate(schemas.product), canManage, requireCreationAl
 router.get('/products', validate(schemas.productList), canView, controller.listProducts);
 router.get('/products/:productId', validate(schemas.productGet), canView, controller.getProduct);
 router.patch('/products/:productId', validate(schemas.productUpdate), canManage, controller.updateProduct);
+// An option's name and values in other words, on the product and all its variants (optionRename.js).
+router.post('/products/:productId/options/rename', validate(schemas.optionRename), canManage, controller.renameOption);
 router.delete('/products/:productId', validate(schemas.productDelete), canManage, controller.deleteProduct);
 router.post('/products/:productId/restore', validate(schemas.productRestore), canManage, controller.restoreProduct);
 router.delete(

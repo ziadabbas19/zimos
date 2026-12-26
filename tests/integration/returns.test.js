@@ -165,6 +165,20 @@ describe('moderation + separate restock', () => {
     expect(twice.body.error.code).toBe('RETURN_ALREADY_RESTOCKED');
   });
 
+  it('a cancelled order gave its units back: its return is not restocked too', async () => {
+    const { auth, workspace, variant } = await setupWorkspaceWithProduct({ stock: 10 });
+    const order = await placeOrder(auth.accessToken, workspace.id, variant.id, 3);
+    await markDelivered(auth.accessToken, workspace.id, order.id);
+    const ret = (await openReturn(auth.accessToken, workspace.id, order.id)).body.return;
+    await db.ReturnRequest.update({ status: 'approved' }, { where: { id: ret.id } });
+    await db.Order.update({ cancelledAt: new Date() }, { where: { id: order.id } });
+    const before = (await db.ProductVariant.findByPk(variant.id)).stockOnHand;
+    const res = await request(app).post(`/api/v1/workspaces/${workspace.id}/returns/${ret.id}/restock`).set(bearer(auth.accessToken));
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('RETURN_ORDER_CANCELLED');
+    expect((await db.ProductVariant.findByPk(variant.id)).stockOnHand).toBe(before);
+  });
+
   it('a rejected return cannot be restocked', async () => {
     const { auth, workspace, variant } = await setupWorkspaceWithProduct({ stock: 10 });
     const order = await placeOrder(auth.accessToken, workspace.id, variant.id);

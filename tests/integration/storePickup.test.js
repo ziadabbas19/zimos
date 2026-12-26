@@ -47,6 +47,23 @@ describe('store pickup', () => {
     expect(Number(normal.body.order.shippingAmount)).toBe(3000);
   });
 
+  it('is taken when the form requires the postal code and the national address, which a delivery still needs', async () => {
+    const ctx = await setup();
+    await ctx.api('patch', '/shipping/settings').send({ storePickup: PICKUP });
+    const saved = await ctx.api('patch', '').send({
+      settings: { checkout_settings: { fields: [{ key: 'postal_code', enabled: true, required: true }, { key: 'sa_national_address', enabled: true, required: true }] } },
+    });
+    expect(saved.status).toBe(200);
+
+    expect((await checkout(ctx, { deliveryMethod: 'pickup' })).status).toBe(201);
+    const delivery = await checkout(ctx, { shippingAddress: { country: 'EG', province: 'Cairo', city: 'Cairo', addressLine: '1 St' } });
+    expect(delivery.status).toBe(422);
+    expect(delivery.body.error.details.map((d) => d.field)).toEqual(['shippingAddress.postalCode']);
+    const withPostal = await checkout(ctx, { shippingAddress: { country: 'EG', province: 'Cairo', city: 'Cairo', addressLine: '1 St', postalCode: '11511' } });
+    expect(withPostal.status).toBe(422);
+    expect(withPostal.body.error.details.map((d) => d.field)).toEqual(['formFields.sa_national_address']);
+  });
+
   it('takes a pickup order with no address and no fee, even with an address sent and areas limited', async () => {
     const ctx = await setup();
     const saved = await ctx.api('patch', '/shipping/settings').send({ storePickup: PICKUP, servedGovernorates: ['cairo'] });

@@ -120,25 +120,23 @@ async function run(workspaceId, trigger, orderId) {
       require('./pixelProviders/xCapi').sendPurchase({ pixelId: pixel.pixelId, token, xEventId: ((pixel.config || {}).eventIds || {}).purchase || null, order, eventId, matching, twclid: clickOf('twclid') }),
   };
 
-  const results = [];
-  for (const target of targets) {
+  const known = targets.filter(({ pixel }) => SENDERS[pixel.platform]);
+  return trackingPixelService.sendToAll(known, async (target) => {
     const { pixel } = target;
     const platform = pixel.platform;
-    if (!SENDERS[platform]) continue;
     try {
       const result = await SENDERS[platform](target);
       logger.info(`[pixelEvents] ${platform} purchase sent`, { workspaceId, orderId, platform, pixelId: pixel.pixelId, eventId });
       await trackingPixelService.recordSendResult(pixel, { ok: true });
       await pixelEventLog.record({ pixel, eventName: 'purchase', eventId, orderId, ok: true });
-      results.push({ platform, pixelId: pixel.pixelId, ok: true, result });
+      return { platform, pixelId: pixel.pixelId, ok: true, result };
     } catch (err) {
       logger.error(`[pixelEvents] ${platform} purchase failed: ${err.message}`, { workspaceId, orderId, platform, pixelId: pixel.pixelId, eventId, code: err.code });
       await trackingPixelService.recordSendResult(pixel, { ok: false, error: err.message });
       await pixelEventLog.record({ pixel, eventName: 'purchase', eventId, orderId, ok: false, error: err.message });
-      results.push({ platform, pixelId: pixel.pixelId, ok: false, error: err.message });
+      return { platform, pixelId: pixel.pixelId, ok: false, error: err.message };
     }
-  }
-  return results;
+  });
 }
 
 /**

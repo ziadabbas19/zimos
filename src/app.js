@@ -10,7 +10,7 @@ const env = require('./config/env');
 const requestId = require('./core/middleware/requestId');
 const { resolveClientIp, clientIp } = require('./core/middleware/clientIp');
 const { corsPolicy } = require('./core/middleware/cors');
-const { generalLimiter, storefrontLimiter, carrierWebhookLimiter, paymentWebhookLimiter, deliveryWebhookLimiter } = require('./core/middleware/rateLimiters');
+const { generalLimiter, storefrontLimiter, carrierWebhookLimiter, paymentWebhookLimiter, deliveryWebhookLimiter, mcpLimiter } = require('./core/middleware/rateLimiters');
 const { errorHandler, notFoundHandler } = require('./core/middleware/errorHandler');
 const { whenAiEnabled } = require('./modules/ai/aiGate');
 const { hostResolver } = require('./core/middleware/hostResolver');
@@ -145,6 +145,8 @@ app.use(`/api/${env.apiVersion}/webhooks/carriers`, carrierWebhookLimiter);
 app.use(`/api/${env.apiVersion}/webhooks/payments`, paymentWebhookLimiter);
 // Email and SMS delivery status webhooks: per provider, not per IP (rateLimiters.js).
 app.use([`/api/${env.apiVersion}/webhooks/email`, `/api/${env.apiVersion}/webhooks/sms`], deliveryWebhookLimiter);
+// AI assistants: per key, not per IP (rateLimiters.js).
+app.use(`/api/${env.apiVersion}/mcp`, mcpLimiter);
 app.use(generalLimiter);
 
 // --- Health / readiness -----------------------------------------------
@@ -220,6 +222,8 @@ v1.use('/workspaces/:workspaceId/shipping/options', require('./modules/shipping/
 v1.use('/workspaces/:workspaceId/shipping', shippingRoutes);
 v1.use('/workspaces/:workspaceId/tax-rates', taxRoutes);
 v1.use('/workspaces/:workspaceId/websites', pagesRoutes);
+// Where a pasted Facebook / Instagram / TikTok share link leads (modules/pages/videoLinks.js).
+v1.use('/workspaces/:workspaceId/video-link', require('./modules/pages/videoLinks').router);
 v1.use('/workspaces/:workspaceId/funnels', funnelsRoutes);
 v1.use('/workspaces/:workspaceId/domains', domainsRoutes);
 // The theme catalog for this store (themes/themesCatalog.js).
@@ -234,6 +238,8 @@ v1.use('/workspaces/:workspaceId/translations', require('./modules/translations/
 // The AI features and the WhatsApp bot's staff routes: there only while AI_ENABLED is "true" (modules/ai/aiGate.js).
 v1.use('/workspaces/:workspaceId/ai', whenAiEnabled(require('./modules/ai/aiRoutes')));
 v1.use('/workspaces/:workspaceId/wa-bot', whenAiEnabled(require('./modules/whatsapp/bot/botService').router));
+// The dashboard's assistant: a member's question answered from the guides and the store itself (modules/assistant, ASSISTANT_ENABLED).
+v1.use('/workspaces/:workspaceId/assistant', require('./modules/assistant/assistantRoutes'));
 v1.use('/workspaces/:workspaceId/media', mediaRoutes);
 v1.use('/workspaces/:workspaceId/reviews', reviewRoutes);
 // Combos: different products sold together at one price (modules/combos, PRODUCT_COMBOS_ENABLED).
@@ -254,6 +260,8 @@ v1.use('/workspaces/:workspaceId/carriers', carrierRoutes);
 v1.use('/workspaces/:workspaceId/shipment-batches', require('./modules/shipping/bulkShipRoutes'));
 v1.use('/workspaces/:workspaceId/payments', onlinePaymentRoutes);
 v1.use('/workspaces/:workspaceId/manual-payments', require('./modules/manualPayments/manualPaymentRoutes'));
+// Chargebacks on online payments, as the merchant records them (modules/paymentDisputes, STORE_FEATURES payment_disputes).
+v1.use('/workspaces/:workspaceId/payment-disputes', require('./modules/paymentDisputes/disputeRoutes'));
 v1.use('/workspaces/:workspaceId/analytics', analyticsRoutes);
 v1.use('/workspaces/:workspaceId/audit-logs', auditRoutes);
 v1.use('/workspaces/:workspaceId/invoices', invoiceRoutes);
@@ -276,6 +284,8 @@ v1.use('/workspaces/:workspaceId/shopper-returns', require('./modules/returns/sh
 v1.use('/workspaces/:workspaceId/rfm', require('./modules/rfm').router);
 v1.use('/workspaces/:workspaceId/store-reports', require('./modules/storeReports').router);
 v1.use('/workspaces/:workspaceId/scheduled-reports', require('./modules/scheduledReports').router);
+// The store's own exchange rates, for reading its analytics in another currency (modules/currencies, STORE_FEATURES report_currencies).
+v1.use('/workspaces/:workspaceId/exchange-rates', require('./modules/currencies/exchangeRateRoutes').router);
 v1.use('/workspaces/:workspaceId/shopper-accounts', require('./modules/shopperAccounts').staff);
 v1.use('/workspaces/:workspaceId/wishlists', require('./modules/shopperAccounts/wishlist').staff);
 v1.use('/workspaces/:workspaceId/blog', require('./modules/blog').staff);
@@ -284,15 +294,26 @@ v1.use('/workspaces/:workspaceId/gift-options', require('./modules/giftOptions')
 v1.use('/workspaces/:workspaceId/purchase-limits', require('./modules/catalog/purchaseLimits').router);
 v1.use('/workspaces/:workspaceId/product-specs', require('./modules/productSpecs').staff);
 v1.use('/workspaces/:workspaceId/redirects', require('./modules/urlRedirects').staff);
+// The merchant's own HTML and CSS behind an html_block element (STORE_FEATURES html_blocks).
+v1.use('/workspaces/:workspaceId/html-blocks', require('./modules/customCode/htmlBlocks').staff);
 v1.use('/workspaces/:workspaceId/holiday-mode', require('./modules/holidayMode').router);
 v1.use('/workspaces/:workspaceId/preorders', require('./modules/preorders').router);
 v1.use('/workspaces/:workspaceId/stock-alerts', require('./modules/stockAlerts').staff);
+// Where the stock is, and transfers between places (STORE_FEATURES stock_locations).
+v1.use('/workspaces/:workspaceId/stock-locations', require('./modules/stockLocations').locationRouter);
+v1.use('/workspaces/:workspaceId/stock-transfers', require('./modules/stockLocations').transferRouter);
+// The till: sales rung up in the dashboard at a stock location (modules/pos, STORE_FEATURES pos).
+v1.use('/workspaces/:workspaceId/pos', require('./modules/pos').router);
 v1.use('/workspaces/:workspaceId/product-questions', require('./modules/productQuestions').staff);
 v1.use('/workspaces/:workspaceId/size-charts', require('./modules/sizeCharts').staff);
 v1.use('/workspaces/:workspaceId/profit', profitRoutes);
 v1.use('/workspaces/:workspaceId/server-pixels', serverPixelsRoutes.staff);
 v1.use('/workspaces/:workspaceId/api-keys', apiKeyRoutes);
+// Connecting an AI assistant to the store (modules/mcp, MCP_ENABLED).
+v1.use('/workspaces/:workspaceId/mcp', require('./modules/mcp/mcpRoutes').staff);
 v1.use('/workspaces/:workspaceId/webhooks', webhookRoutes);
+// The app library: what the store is connected to, and the features it removed (STORE_FEATURES apps).
+v1.use('/workspaces/:workspaceId/apps', require('./modules/apps').router);
 v1.use('/workspaces/:workspaceId/notifications', merchantNotificationRoutes);
 // The store as an app for shoppers: its home-screen name, icon and colour (website.publish).
 v1.use('/workspaces/:workspaceId/store-app', require('./modules/storefront/storeApp').router);
@@ -335,6 +356,10 @@ v1.use('/admin', platformAdminRoutes);
 v1.use('/public', publicApiRoutes);
 // The same API under the path the spec and other platforms' docs use.
 app.use('/api/public/v1', publicApiRoutes);
+// AI assistants (Claude, ChatGPT…) over the Model Context Protocol, with a key
+// of their own; and where they find how to ask for one. Docs: docs/mcp.md.
+v1.use('/mcp', require('./modules/mcp/mcpRoutes').server);
+app.use('/.well-known', require('./modules/mcp/mcpRoutes').wellKnown);
 
 // --- Public storefront (no staff auth) ------------------------------------
 // Which store a custom domain belongs to — before the :workspaceId routes,
@@ -352,6 +377,7 @@ v1.use('/store/:workspaceId/size-chart', require('./modules/sizeCharts').store);
 v1.use('/store/:workspaceId/products/:productId/questions', require('./modules/productQuestions').store);
 v1.use('/store/:workspaceId/stock-alerts', require('./modules/stockAlerts').store);
 v1.use('/store/:workspaceId/redirects', require('./modules/urlRedirects').store);
+v1.use('/store/:workspaceId/html-blocks', require('./modules/customCode/htmlBlocks').store);
 v1.use('/store/:workspaceId/specs', require('./modules/productSpecs').store);
 v1.use('/store/:workspaceId/gift-cards', require('./modules/giftCards').store);
 v1.use('/store/:workspaceId/blog', require('./modules/blog').store);

@@ -206,6 +206,13 @@ function filterConditions(b, filters, skip = new Set()) {
                 WHERE fpc.product_id = p.id AND fpc.collection_id = ANY(${b.add(filters.collectionIds, 'c')}::uuid[]))`
     );
   }
+  if (filters.onOffer) {
+    conditions.push(
+      `(EXISTS (SELECT 1 FROM bundles ob WHERE ob.id = p.bundle_id AND ob.is_active)
+        OR EXISTS (SELECT 1 FROM product_combos oc JOIN product_combo_items oi ON oi.combo_id = oc.id
+                    WHERE oc.workspace_id = p.workspace_id AND oc.status = 'active' AND oi.product_id = p.id))`
+    );
+  }
   if (filters.tags && filters.tags.length > 0 && !skip.has('tags')) {
     conditions.push(`p.tags && ${b.add(filters.tags, 't')}::varchar[]`);
   }
@@ -295,6 +302,7 @@ function readFilters(workspaceId, query, tree) {
     .map((t) => String(t).trim())
     .filter(Boolean);
   if (tags.length > 0) filters.tags = [...new Set(tags)];
+  if (query.onOffer) filters.onOffer = true;
   if (query.minPrice !== undefined) filters.minPrice = query.minPrice;
   if (query.maxPrice !== undefined) filters.maxPrice = query.maxPrice;
   if (query.options && Object.keys(query.options).length > 0) filters.options = query.options;
@@ -497,6 +505,9 @@ async function searchProducts(workspaceId, query) {
     workspaceId,
     rows.map((row) => row.id)
   );
+
+  // eslint-disable-next-line global-require
+  if (filters.onOffer) await require('../bundles/bundlePricing').addBundleSavings(workspaceId, products);
 
   const result = {
     products,

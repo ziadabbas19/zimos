@@ -76,9 +76,10 @@ async function createSession(user, req, { id = null, transaction = null } = {}) 
 /**
  * The account row, with its username. A chosen username that someone else
  * holds — checked here, and again by the unique index for two sign-ups racing
- * for it — is 409 USERNAME_TAKEN. With none given (a client from before
- * usernames: the dashboard deployed before this API asks for one) the account
- * gets one made from the email, as existing accounts did (migration 124).
+ * for it — is 409 USERNAME_TAKEN. With none given (the sign-up form does not
+ * ask for one, and Google sends none) the account gets one made from the
+ * email, as existing accounts did (migration 124); its owner can change it in
+ * the account settings.
  */
 async function createAccount({ email, passwordHash, fullName, phone, username, extra = {} }) {
   if (username) {
@@ -406,15 +407,17 @@ async function loginWithGoogle(code, req) {
       user = byEmail;
       action = 'user.link.google';
     } else {
-      user = await db.User.create({
+      user = await createAccount({
         email: profile.email,
-        googleId: profile.googleId,
-        fullName: profile.fullName,
         passwordHash: null,
-        status: 'active',
-        emailVerifiedAt: new Date(),
-        // While a plan is required at sign-up, it picks one after signing in.
-        ...(await signupPolicy.googleAccountFields(profile.email)),
+        fullName: profile.fullName,
+        extra: {
+          googleId: profile.googleId,
+          status: 'active',
+          emailVerifiedAt: new Date(),
+          // While a plan is required at sign-up, it picks one after signing in.
+          ...(await signupPolicy.googleAccountFields(profile.email)),
+        },
       });
       action = 'user.register.google';
     }

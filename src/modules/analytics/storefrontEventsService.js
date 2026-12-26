@@ -9,6 +9,7 @@ const suspicion = require('./traffic/suspicion');
 const trafficCounters = require('./traffic/trafficCounters');
 const { hashIp } = require('./traffic/ipHash');
 const details = require('./traffic/visitorDetails');
+const measures = require('./storefrontMeasures');
 
 const HOUR_MS = 60 * 60 * 1000;
 const FUTURE_TOLERANCE_MS = HOUR_MS;
@@ -178,16 +179,28 @@ async function loadSession(workspaceId, body, client, firstEventAt, websiteId, e
  * Returns the number of events accepted (written or deduped), and
  * `excluded: true` when the batch belonged to a flagged session.
  */
-async function ingest(workspaceId, body, { userAgent, getHeader, guard = null } = {}) {
+async function ingest(workspaceId, batch, { userAgent, getHeader, guard = null } = {}) {
   if (isBot(userAgent)) return { accepted: 0, bot: true };
 
   const now = new Date();
   const client = getClientInfo({
     userAgent,
-    screen: body.screen,
+    screen: batch.screen,
     getHeader: getHeader || (() => undefined),
     trustedGeo: env.analytics.geoHeaders,
   });
+  // Page speed and search results are no events (storefrontMeasures.js): the rest of this never sees them.
+  const measured = batch.events.filter(measures.isMeasure);
+  const body = measured.length ? { ...batch, events: batch.events.filter((e) => !measures.isMeasure(e)) } : batch;
+  if (measured.length) {
+    // Rows of the store like any other: they count in its daily cap, and past it they are not kept.
+    const room = guard ? await trafficCounters.storable(workspaceId, measured.length) : measured.length;
+    const kept = batch.automation === true || room === 0
+      ? 0
+      : await measures.store(workspaceId, batch.sessionId, measured.slice(0, room), { device: client.device, at: (iso) => resolveOccurredAt(iso, now) });
+    if (guard) trafficCounters.addStored(workspaceId, kept);
+    if (body.events.length === 0) return { accepted: kept };
+  }
   const attribution = body.attribution || {};
   // What each visit was (TRAFFIC_DETAILS_ENABLED, traffic/visitorDetails.js).
   const detailed = details.detailsEnabled();

@@ -38,7 +38,7 @@ module.exports = (sequelize, DataTypes) => {
       },
 
       paymentMethod: {
-        type: DataTypes.ENUM('cod', 'card', 'wallet', 'valu', 'kiosk', 'bank_transfer'),
+        type: DataTypes.ENUM('cod', 'card', 'wallet', 'valu', 'kiosk', 'bank_transfer', 'cash'),
         allowNull: false,
         field: 'payment_method',
       },
@@ -122,6 +122,10 @@ module.exports = (sequelize, DataTypes) => {
       completionContext: { type: DataTypes.JSONB, allowNull: true, field: 'completion_context' },
       // Answers to the purchase-form fields with no column (checkout/checkoutForm.js).
       checkoutFields: { type: DataTypes.JSONB, allowNull: true, field: 'checkout_fields' },
+      // A till sale (migration 764, modules/pos): where it was sold, who rang it up, the cash handed over.
+      posLocationId: { type: DataTypes.UUID, allowNull: true, field: 'pos_location_id' },
+      posUserId: { type: DataTypes.UUID, allowNull: true, field: 'pos_user_id' },
+      posCashReceivedAmount: { type: DataTypes.BIGINT, allowNull: true, field: 'pos_cash_received_amount' },
     },
     {
       tableName: 'orders',

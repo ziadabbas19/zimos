@@ -15,5 +15,13 @@ module.exports = {
       // eslint-disable-next-line global-require
       onInterrupted: (job) => require('./importExport/productTransfer').importInterrupted(job),
     },
+    {
+      // One imported product's pictures, copied from the old site into the store's library.
+      queue: 'io',
+      name: 'catalog.copy_images',
+      resumable: true,
+      // eslint-disable-next-line global-require
+      handle: (job) => require('./importExport/productImages').copyImages(job.payload),
+    },
   ],
 };

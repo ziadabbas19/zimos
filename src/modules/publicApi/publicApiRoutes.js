@@ -4,6 +4,7 @@ const { Router } = require('express');
 const validate = require('../../core/middleware/validate');
 const { requirePermission } = require('../../core/middleware/rbac');
 const { PERMISSIONS } = require('../../core/security/permissions');
+const { AuthorizationError } = require('../../core/errors/AppError');
 const env = require('../../config/env');
 const { authenticateApiKey, apiKeyLimiter, feedLimiter, requireScope } = require('../apiKeys/apiKeyAuth');
 const controller = require('./publicOrderController');
@@ -16,6 +17,9 @@ const schemas = require('./publicOrderValidation');
 // scopes as well as its creator's role. Documented in docs/public-api.md.
 const router = Router();
 router.use(authenticateApiKey, apiKeyLimiter);
+// A key an AI assistant connected with opens /mcp and nothing else (mcp/mcpAccess.js): the tools there leave out
+// the customer's name, phone and address, and an order read here has them all.
+router.use((req, res, next) => next(req.apiKey.scopes.includes('mcp') ? new AuthorizationError('This key works with the MCP address only') : undefined));
 
 const read = requirePermission(PERMISSIONS.ORDERS_VIEW);
 const manage = requirePermission(PERMISSIONS.ORDERS_MANAGE);

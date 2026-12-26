@@ -6,6 +6,7 @@ const queue = require('../../../core/queue');
 const logger = require('../../../core/utils/logger');
 const { AppError, ValidationError, NotFoundError } = require('../../../core/errors/AppError');
 const { checkUrl, guardedLookup } = require('../../webhooks/webhookUrlGuard');
+const { queueCopy } = require('./productImages');
 const inventoryService = require('../../inventory/inventoryService');
 const catalogService = require('../catalogService');
 const schemas = require('../catalogValidation');
@@ -520,8 +521,9 @@ async function runImport(importId) {
   try {
     for (const source of row.payload) {
       try {
-        await importOne(row.workspaceId, source, req, collectionCache);
+        const product = await importOne(row.workspaceId, source, req, collectionCache);
         createdCount += 1;
+        await queueCopy(product, row.createdBy);
       } catch (err) {
         errors.push({
           row: source.__row || null,

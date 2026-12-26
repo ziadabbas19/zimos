@@ -1,10 +1,11 @@
 'use strict';
 
 const crypto = require('crypto');
-const { QueryTypes } = require('sequelize');
+const { Op, QueryTypes } = require('sequelize');
 const db = require('../../db/models');
 const env = require('../../config/env');
 const { AppError, ConflictError, NotFoundError } = require('../../core/errors/AppError');
+const { storeFeatureOn } = require('../../core/middleware/storeFeatures');
 const { recordAudit } = require('../audit/auditService');
 const shipmentLifecycle = require('../orders/shipmentLifecycle');
 
@@ -71,7 +72,7 @@ function enabled() {
   return env.wallet.enabled === true;
 }
 
-// ORDERS_LOCK_ENABLED (orders/orderLock.js): the fee moves to the confirmation.
+// ORDERS_LOCK_ENABLED (orders/orderLock.js): every order that comes in owes the fee and none is refused for it (confirmFeeService).
 const ordersLockOn = () => env.ordersLock.enabled === true;
 
 function disabledError() {
@@ -212,7 +213,11 @@ async function writeEntry(
 /** A parcel of this order has left (the same rule as orders/shipmentLifecycle.assertNotShipped). */
 async function hasShipped(order, transaction) {
   if (['fulfilled', 'partially_fulfilled', 'returned'].includes(order.fulfillmentState)) return true;
-  return (await db.Shipment.count({ where: { orderId: order.id, status: shipmentLifecycle.SHIPMENT_IN_MOTION }, transaction })) > 0;
+  // A parcel recorded by hand and taken back (orders/orderFreeStatus) shipped all the same: it left its date.
+  const shipped = storeFeatureOn('free_order_status')
+    ? { [Op.or]: [{ status: shipmentLifecycle.SHIPMENT_IN_MOTION }, { shippedAt: { [Op.ne]: null } }] }
+    : { status: shipmentLifecycle.SHIPMENT_IN_MOTION };
+  return (await db.Shipment.count({ where: { orderId: order.id, ...shipped }, transaction })) > 0;
 }
 
 async function balanceRefusal(workspaceId, { staff, balance, fee, terms }) {
@@ -251,8 +256,8 @@ async function balanceRefusal(workspaceId, { staff, balance, fee, terms }) {
  */
 async function chargeOrderFee(order, { staff = false } = {}, transaction) {
   if (!enabled()) return null;
-  // Locked orders on: the fee is taken when the order is confirmed instead
-  // (confirmFeeService), and placing an order is never refused for it.
+  // Locked orders on: the fee is taken once the order is in
+  // (confirmFeeService.markOnArrival), and placing one is never refused for it.
   if (ordersLockOn()) return null;
   const terms = await termsDue(order.workspaceId, transaction);
   if (!terms) return null;
@@ -303,9 +308,9 @@ function tellAfterCommit(transaction, workspaceId, described, terms) {
  * no-op for an order with no fee on it now or one that has shipped.
  */
 async function reverseOrderFee(order, { reason = null, actorUserId = null } = {}, transaction) {
-  // Locked orders on: a fee is never given back once its order was confirmed
-  // (`order` as it stood before this change). A fee taken at placing, before
-  // the switch, for an order never confirmed still is.
+  // Locked orders on: a fee taken as the order came in or was confirmed is
+  // never given back (`order` as it stood before this change). One taken at
+  // placing before the switch, for an order never confirmed, still is.
   if (ordersLockOn() && (order.contactLock === 'unlocked' || require('../orders/orderLock').reachedConfirmation(order))) return null;
   const touched = await db.WalletLedgerEntry.count({ where: { orderId: order.id }, transaction });
   if (!touched || (await hasShipped(order, transaction))) return null;

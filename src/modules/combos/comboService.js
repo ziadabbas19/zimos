@@ -5,7 +5,7 @@ const db = require('../../db/models');
 const { AppError, NotFoundError } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
 const { effectiveVariantPrice } = require('../catalog/productPage');
-const { toPublicVariant } = require('../storefront/publicProduct');
+const { toPublicVariant, toLineProduct } = require('../storefront/publicProduct');
 const pricing = require('./comboPricing');
 
 /*
@@ -214,15 +214,20 @@ async function forProduct(workspaceId, productId) {
       [{ model: db.ProductComboItem, as: 'items' }, 'position', 'ASC'],
     ],
   });
+  // Every component's variants in one read, whatever the number of combos.
+  const productIds = [...new Set(candidates.flatMap((combo) => combo.items.map((item) => item.productId)).filter(Boolean))];
+  const variantsOf = new Map(productIds.map((id) => [id, []]));
+  if (productIds.length > 0) {
+    const rows = await db.ProductVariant.findAll({ where: { workspaceId, productId: productIds, status: 'active' }, order: [['createdAt', 'ASC']] });
+    for (const v of rows) variantsOf.get(v.productId).push(v);
+  }
   const out = [];
   for (const combo of candidates) {
     let available = true;
     let full = 0;
     const items = [];
     for (const item of combo.items) {
-      const variants = item.productId
-        ? await db.ProductVariant.findAll({ where: { workspaceId, productId: item.productId, status: 'active', ...(item.pickVariant ? {} : { id: item.variantId || null }) }, order: [['createdAt', 'ASC']] })
-        : [];
+      const variants = (variantsOf.get(item.productId) || []).filter((v) => item.pickVariant || v.id === item.variantId);
       const shown = variants.map((v) => toPublicVariant(v, item.product));
       const first = shown.find((v) => v.inStock) || null;
       if (!item.product || item.product.status !== 'active' || !first) available = false;
@@ -267,7 +272,7 @@ async function cartLine(workspaceId, comboId, selection) {
       combo: {
         id: combo.id,
         name: combo.name,
-        items: components.map(({ item, variant }) => ({ itemId: item.id, productId: item.productId, productName: item.product.name, variantId: variant.id, optionValues: variant.optionValues, quantity: item.quantity })),
+        items: components.map(({ item, variant }) => ({ itemId: item.id, productId: item.productId, productName: item.product.name, imageUrl: toLineProduct(item.product, variant).imageUrl, variantId: variant.id, optionValues: variant.optionValues, quantity: item.quantity })),
       },
       firstVariantId: components[0].variant.id,
       unavailable: false,

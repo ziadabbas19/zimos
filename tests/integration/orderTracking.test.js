@@ -58,6 +58,10 @@ describe('public order tracking', () => {
       { productNameSnapshot: 'Test Product', quantity: 2, lineTotalAmount: '30000' },
     ]);
     expect(typeof res.body.result.shippingAmount).toBe('string');
+    // A store with no shipping price: the call settles it, and once confirmed the zero is what it costs.
+    expect(res.body.result.shippingPending).toBe(true);
+    await db.Order.update({ confirmationState: 'confirmed' }, { where: { id: order.id } });
+    expect((await track(workspace.id, { phone: NORMALIZED_PHONE, number: order.orderNumber })).body.result.shippingPending).toBe(false);
     expect(new Date(res.body.result.updatedAt).toString()).not.toBe('Invalid Date');
 
     // nothing beyond the tracking shape reaches the shopper
@@ -72,6 +76,7 @@ describe('public order tracking', () => {
       'orderNumber',
       'shipment',
       'shippingAmount',
+      'shippingPending',
       'stage',
       'state',
       'steps',
@@ -97,6 +102,13 @@ describe('public order tracking', () => {
 
     const res = await track(workspace.slug, { phone: NORMALIZED_PHONE, number: order.orderNumber.toLowerCase() });
     expect(res.status).toBe(200);
+    expect(res.body.result.orderNumber).toBe(order.orderNumber);
+  });
+
+  it('finds the order by its digits alone, as they are read out on the call', async () => {
+    const { workspace, order } = await placeOrder();
+    expect(order.orderNumber).toMatch(/^ORD-\d{6}$/);
+    const res = await track(workspace.id, { phone: NORMALIZED_PHONE, number: order.orderNumber.slice(4) });
     expect(res.body.result.orderNumber).toBe(order.orderNumber);
   });
 

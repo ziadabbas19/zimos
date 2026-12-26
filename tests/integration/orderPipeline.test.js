@@ -545,7 +545,7 @@ describe('order search', () => {
     expect(seen).not.toContain(someoneElse.id);
   });
 
-  it('filters by created_at date range, with `to` covering the whole UTC day', async () => {
+  it('filters by created_at date range, with `to` covering the whole day on the store\'s clock', async () => {
     const { auth, workspace, variant } = await setupWorkspaceWithProduct({ stock: 20 });
     const token = auth.accessToken;
 
@@ -553,17 +553,31 @@ describe('order search', () => {
     const onTheDay = await placeOrder(token, workspace.id, variant.id);
     const lateOnTheDay = await placeOrder(token, workspace.id, variant.id);
     const after = await placeOrder(token, workspace.id, variant.id);
-    await setCreatedAt(before.id, new Date(Date.UTC(2026, 2, 9, 23, 59, 59)));
-    await setCreatedAt(onTheDay.id, new Date(Date.UTC(2026, 2, 10, 0, 0, 1)));
-    await setCreatedAt(lateOnTheDay.id, new Date(Date.UTC(2026, 2, 10, 23, 59, 59)));
-    await setCreatedAt(after.id, new Date(Date.UTC(2026, 2, 11, 0, 0, 1)));
+    await setCreatedAt(before.id, new Date(Date.UTC(2026, 2, 9, 21, 59, 59)));
+    await setCreatedAt(onTheDay.id, new Date(Date.UTC(2026, 2, 9, 22, 0, 1)));
+    await setCreatedAt(lateOnTheDay.id, new Date(Date.UTC(2026, 2, 10, 21, 59, 59)));
+    await setCreatedAt(after.id, new Date(Date.UTC(2026, 2, 10, 22, 0, 1)));
 
+    // Cairo, a store's clock until it chooses another, is two hours ahead of UTC in March.
     const res = await listOrders(token, workspace.id, '?from=2026-03-10&to=2026-03-10');
     expect(res.body.orders.map((o) => o.id).sort()).toEqual([onTheDay.id, lateOnTheDay.id].sort());
 
     const counts = await pipeline(token, workspace.id, '?from=2026-03-10&to=2026-03-10');
     expect(counts.body.total).toBe(2);
     expect(counts.body.stages.pending_confirmation).toBe(2);
+
+    // Another clock, other days: in Riyadh (UTC+3) the last one is already the 11th.
+    await db.Workspace.update({ timezone: 'Asia/Riyadh' }, { where: { id: workspace.id } });
+    const riyadh = await listOrders(token, workspace.id, '?from=2026-03-10&to=2026-03-10');
+    expect(riyadh.body.orders.map((o) => o.id).sort()).toEqual([before.id, onTheDay.id].sort());
+
+    // Instants, as the assistant's tools send them: that `from`, and the store's day `to` falls in.
+    const instants = await listOrders(token, workspace.id, '?from=2026-03-09T21:59:59.500Z&to=2026-03-10T20:59:59.999Z');
+    expect(instants.body.orders.map((o) => o.id)).toEqual([onTheDay.id]);
+
+    // Midnight written as a time is that instant (the public API's created_from), not the store's day.
+    const midnight = await listOrders(token, workspace.id, '?from=2026-03-10T00:00:00Z');
+    expect(midnight.body.orders.map((o) => o.id).sort()).toEqual([lateOnTheDay.id, after.id].sort());
   });
 
   it('never matches or counts another workspace\'s orders', async () => {

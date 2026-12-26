@@ -2,6 +2,7 @@
 
 const crypto = require('crypto');
 const { AppError } = require('../../../core/errors/AppError');
+const { adFetch } = require('./adFetch');
 const { normalizePhone } = require('../../../core/utils/phone');
 const logger = require('../../../core/utils/logger');
 
@@ -48,7 +49,7 @@ async function call(adAccountId, accessToken, body, { test = false } = {}) {
   }
   let res;
   try {
-    res = await fetch(`${base()}/ad_accounts/${encodeURIComponent(adAccountId)}/events${test ? '?test=true' : ''}`, {
+    res = await adFetch(`${base()}/ad_accounts/${encodeURIComponent(adAccountId)}/events${test ? '?test=true' : ''}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
       body: JSON.stringify(body),

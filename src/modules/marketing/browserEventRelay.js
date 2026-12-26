@@ -112,11 +112,8 @@ async function sendTo(target, event, { isTest = false } = {}) {
 async function process(job) {
   const event = job.payload;
   const targets = await trackingPixelService.serverPixelsFor(job.workspaceId, { funnelId: event.funnelId, productIds: event.productIds || [] });
-  let unreachable = 0;
-  for (const target of targets) {
-    const result = await sendTo(target, event);
-    if (result.unreachable) unreachable += 1;
-  }
+  const results = await trackingPixelService.sendToAll(targets, (target) => sendTo(target, event));
+  const unreachable = results.filter((result) => result.unreachable).length;
   // Every platform down (network): let the queue try again. A platform that
   // answered with an error is logged and not retried — the log row is the report.
   if (targets.length > 0 && unreachable === targets.length) throw new Error('No ad platform could be reached');

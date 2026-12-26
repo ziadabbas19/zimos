@@ -5,6 +5,23 @@ const https = require('https');
 const { guardedLookup, literalAddressError } = require('./webhookUrlGuard');
 
 /**
+ * Google Apps Script runs the script and then answers every POST by sending the caller on to
+ * where its output can be read, so a row written to a merchant's sheet looked
+ * like a failure: retried for two days, then the endpoint switched off. That
+ * one answer (script.google.com sending on to script.googleusercontent.com) is
+ * the script having run, and counts as a 200; it is still not followed. A script
+ * not open to "Anyone" sends to accounts.google.com instead, and stays a failure.
+ */
+function statusOf(target, res) {
+  if (res.statusCode < 300 || res.statusCode > 399 || target.hostname !== 'script.google.com') return res.statusCode;
+  try {
+    return new URL(res.headers.location, target).hostname === 'script.googleusercontent.com' ? 200 : res.statusCode;
+  } catch {
+    return res.statusCode;
+  }
+}
+
+/**
  * One POST to a merchant's webhook URL. Resolves — never rejects — with
  * `{ status }` for any HTTP answer, or `{ status: null, error }` when there
  * was no answer (refused, timed out, blocked address, TLS failure).
@@ -58,8 +75,8 @@ function send({ url, body, headers, timeoutMs }) {
         },
         (res) => {
           res.resume();
-          res.on('end', () => finish({ status: res.statusCode }));
-          res.on('error', () => finish({ status: res.statusCode }));
+          res.on('end', () => finish({ status: statusOf(target, res) }));
+          res.on('error', () => finish({ status: statusOf(target, res) }));
         }
       );
     } catch (err) {
@@ -75,4 +92,4 @@ function send({ url, body, headers, timeoutMs }) {
   });
 }
 
-module.exports = { send };
+module.exports = { send, statusOf };
