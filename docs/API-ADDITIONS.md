@@ -131,7 +131,7 @@ would run as a formula are neutralised. Each export is written to the audit log.
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/fraud/capabilities` | any team member. `{ botProtection: { platformDefault }, ipIntel: { provider }, captcha: { provider }, visitorGate: { enabled }, networkDeliveryRate: { available }, checkoutOtp: { guard, whatsapp, sms } }`: which rules can act on this platform right now (`fraud/capabilities.js`) |
+| GET | `/fraud/capabilities` | any team member. `{ botProtection: { platformDefault }, ipIntel: { provider }, captcha: { provider }, visitorGate: { enabled }, networkDeliveryRate: { available }, checkoutOtp: { guard, whatsapp, sms } }`: which rules can act on this platform right now (`fraud/capabilities.js`). `networkDeliveryRate` follows `STORE_FEATURES` `delivery_odds_rules`, not `delivery_odds`, which only shows the chance |
 
 Behaviour behind flags, each off by default (off = as before):
 

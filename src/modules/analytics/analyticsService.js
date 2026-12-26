@@ -71,11 +71,12 @@ function validTimeZone(tz) {
  * Aggregated in Postgres rather than in Node: a year of a busy store's events
  * is millions of rows, which must never be loaded into the API process.
  *
- * One statement that reads the range's events once. The sessions are grouped
- * by hashing, not counted with count(distinct), which sorts every event once
- * per count; a session's first event is looked for only among the events at
- * its start. (Five statements, each reading and sorting the events again,
- * took twice as long on 30 days of a busy store.)
+ * One statement that reads the range's events once, groups them into sessions
+ * by hashing, and joins nothing: a session keeps what its first event said and
+ * the orders it placed. (Joining the events back to their sessions took
+ * minutes whenever Postgres guessed that few events were in range, as it does
+ * for a store whose visits have just grown: it compared every session with
+ * every event.)
  */
 async function getTraffic(workspaceId, { start, end, timeZone, series }) {
   const [answer] = await db.sequelize.query(
@@ -87,22 +88,24 @@ async function getTraffic(workspaceId, { start, end, timeZone, series }) {
              e.order_id, e.metadata->>'device' as device, e.metadata->>'path' as path, e.created_at, e.id
       from analytics_events e
       where e.workspace_id = :workspaceId and e.created_at >= :start and e.created_at < :end),
-    sessions as materialized (
+    grouped as materialized (
+      -- first_event: the smallest of its events' [time, id, device, source,
+      -- medium]. The time is written with as many digits every time, so the
+      -- smallest text is the earliest event, and the id settles a tie.
       select sid, min(created_at) as started_at,
              bool_or(event_name = 'add_to_cart') as carted,
-             bool_or(event_name = 'begin_checkout') as checked_out
+             bool_or(event_name = 'begin_checkout') as checked_out,
+             min(array[extract(epoch from created_at)::text, id::text, device, source, medium] collate "C") as first_event,
+             array_agg(order_id) filter (where event_name = 'purchase' and order_id is not null) as orders
       from ev
       group by sid),
-    firsts as materialized (
-      -- One row per session: what its first event (by time, then id) says about it.
-      select distinct on (ev.sid) ev.sid,
-             case when ev.device in (:devices) then ev.device else 'unknown' end as device,
-             coalesce(nullif(ev.source, ''), 'direct') as source,
-             nullif(ev.medium, '') as medium,
-             to_char(ev.created_at at time zone :tz, 'YYYY-MM-DD') as day
-      from sessions s
-      join ev on ev.sid = s.sid and ev.created_at = s.started_at
-      order by ev.sid, ev.id),
+    sessions as (
+      select sid, carted, checked_out, orders,
+             case when first_event[3] in (:devices) then first_event[3] else 'unknown' end as device,
+             coalesce(nullif(first_event[4], ''), 'direct') as source,
+             nullif(first_event[5], '') as medium,
+             to_char(started_at at time zone :tz, 'YYYY-MM-DD') as day
+      from grouped),
     counts as (
       select
         count(*) filter (where event_name = 'page_view') as page_views,
@@ -123,13 +126,13 @@ async function getTraffic(workspaceId, { start, end, timeZone, series }) {
           c.purchases_without_order
         from counts c) t) as totals,
       (select coalesce(json_agg(d order by d.sessions desc, d.device), '[]'::json) from (
-        select device, count(*) as sessions from firsts group by device) d) as by_device,
+        select device, count(*) as sessions from sessions group by device) d) as by_device,
       (select coalesce(json_agg(s order by s.sessions desc, s.orders desc, s.source), '[]'::json) from (
-        select f.source, f.medium, count(distinct f.sid) as sessions, count(distinct p.order_id) as orders
-        from firsts f
-        left join ev p on p.sid = f.sid and p.event_name = 'purchase' and p.order_id is not null
-        group by f.source, f.medium
-        order by sessions desc, orders desc, f.source
+        select source, medium, count(distinct sid) as sessions, count(distinct o.order_id) as orders
+        from sessions
+        left join lateral unnest(orders) as o(order_id) on true
+        group by source, medium
+        order by sessions desc, orders desc, source
         limit 10) s) as by_source,
       (select coalesce(json_agg(p order by p.views desc, p.path), '[]'::json) from (
         select path, count(*) as views from ev
@@ -138,7 +141,7 @@ async function getTraffic(workspaceId, { start, end, timeZone, series }) {
         order by views desc, path
         limit 10) p) as top_pages,
       (select coalesce(json_agg(y), '[]'::json) from (
-        select day, count(*) as sessions from firsts group by day) y) as by_day`,
+        select day, count(*) as sessions from sessions group by day) y) as by_day`,
     {
       replacements: { workspaceId, start, end, tz: validTimeZone(timeZone), devices: DEVICES },
       type: db.Sequelize.QueryTypes.SELECT,

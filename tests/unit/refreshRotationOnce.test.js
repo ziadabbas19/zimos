@@ -6,7 +6,7 @@ const mockUser = { findByPk: jest.fn() };
 const mockTransaction = { id: 'tx-1' };
 jest.mock('../../src/db/models', () => ({
   Sequelize: { Op: {} },
-  sequelize: { transaction: (work) => work(mockTransaction) },
+  sequelize: { transaction: (work) => work(mockTransaction), query: jest.fn().mockResolvedValue([]) },
   Session: mockSession,
   User: mockUser,
 }));

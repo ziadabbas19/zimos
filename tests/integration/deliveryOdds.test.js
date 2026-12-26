@@ -1,6 +1,7 @@
 'use strict';
 
-// How likely an order is to be delivered (risk/deliveryOdds.js, STORE_FEATURES delivery_odds):
+// How likely an order is to be delivered (risk/deliveryOdds.js, STORE_FEATURES delivery_odds to show it,
+// delivery_odds_rules to judge new orders by it):
 // the phone's record on every store and in customer_history, never the order itself.
 
 const { app, request, setupWorkspaceWithProduct } = require('../helpers/factories');
@@ -91,7 +92,7 @@ describe('delivery odds', () => {
     expect((await odds(mine, ['not-an-id'])).status).toBe(422);
   });
 
-  it('gives the store\'s min_network_delivery_rate rule the same chance, and leaves a stranger alone', async () => {
+  it('judges a new order by the chance only with delivery_odds_rules, and leaves a stranger alone', async () => {
     const ctx = await setupWorkspaceWithProduct({ stock: 10 });
     const rules = await request(app)
       .patch(`/api/v1/workspaces/${ctx.workspace.id}`)
@@ -111,7 +112,16 @@ describe('delivery odds', () => {
     const capabilities = () => request(app).get(`/api/v1/workspaces/${ctx.workspace.id}/fraud/capabilities`).set(bearer(ctx.auth.accessToken));
     expect((await capabilities()).body.networkDeliveryRate).toEqual({ available: false });
 
+    // Shown to the merchant: the list reads 30%, and the order is still not judged by it.
     env.storeFeatures.push('delivery_odds');
+    const shown = await order(ctx, phone);
+    expect((await odds(ctx, [shown])).body.odds[shown]).toMatchObject({ returned: 3, pct: 30, level: 'low' });
+    const judged = await db.Order.findByPk(shown);
+    expect(judged.riskFlags).not.toContain('low_delivery_rate');
+    expect(judged.riskReasons || []).not.toContain('low_delivery_rate');
+    expect((await capabilities()).body.networkDeliveryRate).toEqual({ available: false });
+
+    env.storeFeatures.push('delivery_odds_rules');
     expect((await capabilities()).body.networkDeliveryRate).toEqual({ available: true });
     expect(await flagsOf(await order(ctx, phone))).toContain('low_delivery_rate');
     // A phone with no closed order anywhere is not a bad record.

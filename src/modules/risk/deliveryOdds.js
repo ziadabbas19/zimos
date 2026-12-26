@@ -9,7 +9,10 @@ const { STAGE_SQL, LATEST_SHIPMENT_JOIN, countsAsSaleSql } = require('../orders/
 /**
  * How likely an open order is to be delivered: GET
  * /workspaces/:ws/orders/delivery-odds?ids=… (STORE_FEATURES delivery_odds),
- * one request for the page of orders the merchant is looking at.
+ * one request for the page of orders the merchant is looking at. That name only
+ * shows the chance. STORE_FEATURES delivery_odds_rules is what lets it judge a
+ * new order (networkFor: the risk score and min_network_delivery_rate), on
+ * every store at once, so a platform can show the chance and refuse nobody.
  *
  * The record of the order's phone, everywhere it is known:
  *   - every store on Zimos, as counts only (delivered, returned, cancelled),
