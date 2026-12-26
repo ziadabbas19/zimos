@@ -81,7 +81,7 @@ async function salesSummary({ workspaceId, args }) {
       topProducts: sold(o.topProducts).map(({ imageUrl: _imageUrl, ...p }) => p),
       topSources: sold(o.topSources),
       topGovernorates: sold(o.topGovernorates),
-      perDay: o.series.map((d) => ({ date: d.date, orders: d.orders, visits: d.visits, sales: major(d.sales) })),
+      perDay: o.series.map((d) => ({ date: d.date, orders: d.orders, visits: d.visits, sales: major(d.sales), netSales: major(d.netSales) })),
     };
   });
 }
@@ -138,7 +138,7 @@ module.exports = [
     ...REPORT,
     name: 'get_sales_summary',
     title: 'Read the store\'s numbers',
-    description: 'Sales, orders, visits, conversion, average order, confirmation and delivery rates and net profit for a period, each beside the period before it; with the days, the funnel and the top products, sources and governorates.',
+    description: 'Total sales (every order placed, cancelled ones included), net sales (less cancelled orders, returned orders and refunds), orders, visits, conversion, average order, confirmation and delivery rates and net profit for a period, each beside the period before it; with the days, the funnel and the top products, sources and governorates.',
     input: Joi.object(range),
     run: salesSummary,
   },

@@ -22,6 +22,7 @@ const { previousWindow, autoUnit, context, csvCell, SHIPPED_STAGES, SHIPMENT_JOI
  *   revenue            the total of the ones that stand as a sale: not cancelled
  *                      or rejected, and not a prepaid order never paid
  *                      (countsAsSaleSql) — the Analytics "total sales"
+ *                      without its cancelled orders
  *   average order      revenue ÷ the orders in it
  *   cancellation rate  cancelled ÷ orders
  *   delivery rate      delivered ÷ parcels that ended: arrived, came back, or

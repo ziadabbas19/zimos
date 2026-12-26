@@ -3,7 +3,7 @@
 const db = require('../../db/models');
 const { ValidationError } = require('../../core/errors/AppError');
 const { STAGE_SQL, LATEST_SHIPMENT_JOIN, countsAsSaleSql } = require('../orders/orderStage');
-const { dayKey, rate, toNumber, DAY_MS } = require('./analyticsService');
+const { dayKey, rate, toNumber, salesDownToNetSql, DAY_MS } = require('./analyticsService');
 const base = require('../currencies/baseAmounts');
 
 /**
@@ -19,12 +19,16 @@ const base = require('../currencies/baseAmounts');
  *   orders            placed orders that count as a sale (a prepaid order that
  *                     was never paid is an abandoned payment, not an order),
  *                     test orders excluded
- *   sales             totalAmount of those orders that are not cancelled
- *   AOV               sales ÷ orders that are not cancelled
+ *   sales             total sales: totalAmount of all those orders, the cancelled ones too
+ *   net sales         total sales - cancelled orders - orders that came back - refunds
+ *   AOV               total sales ÷ orders
  *   confirmation rate confirmed COD orders ÷ COD orders whose call ended (only COD has a call)
  *   delivery rate     delivered ÷ parcels that ended (arrived, came back, could not be delivered)
  *   conversion rate   visits that ended in an order ÷ visits
  *   lost rate         abandoned checkouts ÷ visits
+ *
+ * The lists under them (sources, governorates, products, funnels) count the
+ * orders that still stand.
  */
 
 const MAX_RANGE_DAYS = 366;
@@ -86,7 +90,7 @@ async function collectWindow(workspaceId, { start, end, tz, funnelId }) {
   const ORDER_AGG = `
       count(*) AS orders,
       count(*) FILTER (WHERE live) AS live_orders,
-      coalesce(sum(total_amount) FILTER (WHERE live), 0) AS sales,
+      ${salesDownToNetSql('total_amount', 'amount_refunded')},
       count(*) FILTER (WHERE is_new) AS new_orders,
       count(*) FILTER (WHERE payment_method = 'cod' AND (confirmation_state = 'confirmed' OR NOT live)) AS decided,
       count(*) FILTER (WHERE payment_method = 'cod' AND confirmation_state = 'confirmed') AS confirmed,
@@ -138,7 +142,7 @@ async function collectWindow(workspaceId, { start, end, tz, funnelId }) {
 
   const days = new Map();
   const blank = (date) => ({
-    date, visits: 0, orders: 0, sales: 0, addToCart: 0, checkouts: 0, crossSell: 0, lost: 0, leads: 0,
+    date, visits: 0, orders: 0, sales: 0, netSales: 0, addToCart: 0, checkouts: 0, crossSell: 0, lost: 0, leads: 0,
     confirmed: 0, delivered: 0, liveOrders: 0, decided: 0, ended: 0, purchases: 0,
     newCustomers: 0, returningCustomers: 0, netProfit: 0,
   });
@@ -152,15 +156,19 @@ async function collectWindow(workspaceId, { start, end, tz, funnelId }) {
     if (!days.has(key)) days.set(key, blank(key));
     return days.get(key);
   };
-  const orderTotals = { orders: 0, live_orders: 0, sales: 0, new_orders: 0, decided: 0, confirmed: 0, ended: 0, delivered: 0 };
+  const orderTotals = {
+    orders: 0, sales: 0, cancelled_sales: 0, returned_sales: 0, refunds: 0, net_sales: 0,
+    new_orders: 0, decided: 0, confirmed: 0, ended: 0, delivered: 0,
+  };
   for (const r of orderDays) {
     for (const key of Object.keys(orderTotals)) orderTotals[key] += toNumber(r[key]);
     const d = at(r.day);
     d.orders = toNumber(r.orders);
     d.sales = toNumber(r.sales);
+    d.netSales = toNumber(r.net_sales);
     d.confirmed = toNumber(r.confirmed);
     d.delivered = toNumber(r.delivered);
-    // What the day's rates and average are worked out from.
+    // What the day's rates are worked out from.
     d.liveOrders = toNumber(r.live_orders);
     d.decided = toNumber(r.decided);
     d.ended = toNumber(r.ended);
@@ -195,14 +203,18 @@ async function collectWindow(workspaceId, { start, end, tz, funnelId }) {
     lost += toNumber(r.lost);
   }
 
-  const { orders, live_orders: liveOrders, sales } = orderTotals;
+  const { orders, sales } = orderTotals;
   const visits = toNumber(eventTotals.visits);
   return {
     totals: {
       visits,
       orders,
       sales,
-      averageOrderValue: liveOrders > 0 ? Math.round(sales / liveOrders) : 0,
+      cancelledSales: orderTotals.cancelled_sales,
+      returnedSales: orderTotals.returned_sales,
+      refunds: orderTotals.refunds,
+      netSales: orderTotals.net_sales,
+      averageOrderValue: orders > 0 ? Math.round(sales / orders) : 0,
       addToCart: toNumber(eventTotals.add_to_cart),
       checkouts: toNumber(eventTotals.checkouts),
       crossSellAdds: toNumber(eventTotals.cross_sell),
@@ -335,7 +347,7 @@ function putDailyProfit(series, pnl) {
   for (const day of series) day.netProfit = byDay.get(day.date) || 0;
 }
 
-const MONEY_METRICS = ['sales', 'averageOrderValue', 'netProfit'];
+const MONEY_METRICS = ['sales', 'cancelledSales', 'returnedSales', 'refunds', 'netSales', 'averageOrderValue', 'netProfit'];
 
 async function getOverview(workspaceId, query = {}) {
   const { start, end } = resolveWindow(query);

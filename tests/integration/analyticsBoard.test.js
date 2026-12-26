@@ -167,6 +167,48 @@ describe('/analytics/reports board', () => {
     expect(kpis.taxes.value).toBeGreaterThanOrEqual(0);
   });
 
+  it('goes from total sales down to net sales, the same in every split and on Home', async () => {
+    const buy = (n, quantity) => place(ctx, { quantity, phone: `0101234560${n}` });
+    const [kept, dropped, refused, back, paidBack] = [await buy(1, 1), await buy(2, 2), await buy(3, 1), await buy(4, 3), await buy(5, 1)];
+    const set = (id, change) => db.Order.update(change, { where: { id } });
+    await set(dropped.id, { cancelledAt: new Date() });
+    await set(refused.id, { confirmationState: 'rejected' });
+    await db.sequelize.query(
+      `INSERT INTO shipments (id, workspace_id, order_id, carrier_code, status, tracking_code, created_at, updated_at)
+       VALUES (gen_random_uuid(), :ws, :id, 'bosta', 'returned', 'T1', NOW(), NOW())`,
+      { replacements: { ws: ctx.workspace.id, id: back.id } }
+    );
+    // It came back and was paid back: taken off once, as a returned order.
+    await set(back.id, { amountRefunded: back.totalAmount });
+    await set(paidBack.id, { amountRefunded: 100 });
+
+    const sum = (...orders) => orders.reduce((total, o) => total + Number(o.totalAmount), 0);
+    const total = sum(kept, dropped, refused, back, paidBack);
+    const net = sum(kept, paidBack) - 100;
+    const down = { cancelledSales: sum(dropped, refused), returnedSales: sum(back), refunds: 100, netSales: net };
+
+    const { kpis, series, paymentMethods } = (await get('/sales', week())).body.report;
+    const values = Object.fromEntries(Object.entries(kpis).map(([key, { value }]) => [key, value]));
+    expect(values).toMatchObject({ totalSales: total, orders: 5, averageOrderValue: Math.round(total / 5), ...down });
+    expect(values.grossSales - values.discounts + values.shipping + values.taxes + values.otherCharges).toBe(total);
+    expect(series.reduce((all, row) => all + row.sales, 0)).toBe(total);
+    expect(series.reduce((all, row) => all + row.netSales, 0)).toBe(net);
+    expect(paymentMethods).toEqual([{ method: 'cod', orders: 5, sales: total }]);
+
+    for (const by of ['payment', 'channel', 'stage', 'governorate']) {
+      const { rows } = (await get('/explore', { ...week(), by })).body.report;
+      expect([by, rows.reduce((all, row) => all + row.sales, 0), rows.reduce((all, row) => all + row.netSales, 0)]).toEqual([by, total, net]);
+    }
+
+    for (const list of ['sales_by_city', 'sales_by_weekday']) {
+      const { rows } = (await get(`/list/${list}`, week())).body.report;
+      expect([list, rows.reduce((all, row) => all + row.sales, 0), rows.reduce((all, row) => all + row.orders, 0)]).toEqual([list, total, 5]);
+    }
+
+    const home = (await request(app).get(`/api/v1/workspaces/${ctx.workspace.id}/analytics/overview`).set(bearer(ctx.auth.accessToken)).query(week())).body.overview;
+    expect(home.metrics).toMatchObject({ sales: { value: total }, averageOrderValue: { value: Math.round(total / 5) }, ...Object.fromEntries(Object.entries(down).map(([key, value]) => [key, { value }])) });
+  });
+
   it('says day by day how many of the buyers had bought before', async () => {
     await place(ctx, { at: ago(40) });
     await place(ctx, { at: ago(2) });

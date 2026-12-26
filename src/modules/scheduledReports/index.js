@@ -23,7 +23,7 @@ const { requireStoreFeature, storeFeatureOn } = require('../../core/middleware/s
  *     recipientUserIds: [userId] }          team members who can see analytics
  *
  * The numbers are the dashboard home's (analytics/overviewService), so they
- * match what the member sees there: sales, orders, average order, confirmation
+ * match what the member sees there: total and net sales, orders, average order, confirmation
  * and delivery rates, new customers, lost orders, net profit — each against
  * the period before — and the top 5 products. Each report goes out once per
  * period (report_deliveries), in the store's language (ours keeps no
@@ -77,7 +77,8 @@ function periodOf(kind, now, timeZone) {
 // ---------------------------------------------------------------- report --
 
 const METRICS = [
-  ['sales', 'money', { en: 'Sales', ar: 'المبيعات' }],
+  ['sales', 'money', { en: 'Total sales', ar: 'إجمالي المبيعات' }],
+  ['netSales', 'money', { en: 'Net sales', ar: 'صافي المبيعات' }],
   ['orders', 'count', { en: 'Orders', ar: 'الطلبات' }],
   ['averageOrderValue', 'money', { en: 'Average order', ar: 'متوسط الطلب' }],
   ['confirmationRate', 'rate', { en: 'Confirmation rate', ar: 'نسبة التأكيد' }],
