@@ -394,6 +394,7 @@ const REPORTS = {
       FROM lines GROUP BY product_id, variant_id ORDER BY 4 DESC, 2 LIMIT ${LIMIT}`,
     finish: (rows) => rows.map(({ options, ...row }) => ({ ...row, variant: optionsText(options) })),
   },
+  // The city and the weekday split total sales, so they count every order, the cancelled ones too.
   sales_by_city: {
     columns: { city: 'text', place: 'place', sales: 'money', orders: 'count', averageOrderValue: 'money' },
     sql: ({ ORDERS }) => `
@@ -401,7 +402,7 @@ const REPORTS = {
     SELECT nullif(trim(o.shipping_address_snapshot->>'city'), '') AS city,
            coalesce(nullif(o.shipping_address_snapshot->>'province', ''), nullif(o.shipping_address_snapshot->>'governorate', '')) AS place,
            sum(ord.total) AS sales, count(*) AS orders, round(avg(ord.total)) AS "averageOrderValue"
-      FROM ord JOIN orders o ON o.id = ord.id WHERE ord.live GROUP BY 1, 2 ORDER BY 3 DESC LIMIT ${LIMIT}`,
+      FROM ord JOIN orders o ON o.id = ord.id GROUP BY 1, 2 ORDER BY 3 DESC LIMIT ${LIMIT}`,
   },
   sales_by_weekday: {
     columns: { weekday: 'word', sales: 'money', orders: 'count', averageOrderValue: 'money' },
@@ -409,7 +410,7 @@ const REPORTS = {
     WITH ord AS (${ORDERS})
     SELECT CAST(extract(dow FROM created_at AT TIME ZONE :tz) AS int)::text AS weekday, sum(total) AS sales, count(*) AS orders,
            round(avg(total)) AS "averageOrderValue"
-      FROM ord WHERE live GROUP BY 1 ORDER BY 1`,
+      FROM ord GROUP BY 1 ORDER BY 1`,
   },
   // A line sold as part of a set, by an offer, or added at the till, and one simply bought.
   sales_by_kind: {

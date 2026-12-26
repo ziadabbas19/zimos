@@ -376,6 +376,12 @@ device (`push/pushDigest.js`). Off: nothing of it, and the bell is as before.
 - **Comparing, on every report that compares:** `compare=year_weekday` (52 weeks
   earlier, a Friday against a Friday) and `compare=custom&compareFrom&compareTo`
   (`compareTo` exclusive) beside `previous`, `year` and `none`.
+- **Total and net sales** (`/sales`, `/board`, `/explore`, `/analytics/overview`, the live
+  view): total sales counts every order placed, the cancelled ones too, and so does each
+  split of it; average order value is total sales ÷ orders. `cancelledSales`,
+  `returnedSales` (returned or not delivered) and `refunds` (on the orders that were kept)
+  are what is taken off it to leave `netSales`, which the series and the explorer's order
+  rows carry too. Top products, customers and the profit report still count live orders.
 - `GET /sales` also answers the KPIs `taxes`, `ordersFulfilled` and `otherCharges`
   (what total sales holds that no other line explains), and `grossSales`,
   `ordersFulfilled` and `returningCustomerRate` in each point of the series.

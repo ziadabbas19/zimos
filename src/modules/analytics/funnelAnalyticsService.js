@@ -10,7 +10,7 @@ const SESSION_ATTRIBUTES = ['id', 'funnelId', 'currentStepKey', 'path', 'orderId
 const ORDER_ATTRIBUTES = ['id', 'funnelId', 'linkedFromOrderId', ...base.ATTRIBUTES, 'cancelledAt', 'confirmationState', 'createdAt'];
 const FUNNEL_ATTRIBUTES = ['id', 'name', 'subdomain', 'status', 'publishedRevisionId'];
 
-/** Same "active" rule getSummary uses for gross revenue. */
+/** Same "active" rule getSummary uses for the products sold. */
 const isActiveOrder = (o) => !o.cancelledAt && o.confirmationState !== 'rejected';
 
 async function loadWorkspace(workspaceId) {

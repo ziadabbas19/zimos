@@ -1,6 +1,6 @@
 'use strict';
 
-const { rate, toNumber } = require('../analyticsService');
+const { rate, toNumber, salesDownToNetSql } = require('../analyticsService');
 
 /**
  * One table for every "… by …" card and for the explorer: a dimension's rows
@@ -112,17 +112,16 @@ async function visitRows(sql, dims, { limit = 8, keys = null } = {}) {
 
 const ORDER_NUMBERS = `
            count(*) AS orders,
-           count(*) FILTER (WHERE live) AS live_orders,
-           coalesce(sum(total) FILTER (WHERE live), 0) AS sales,
-           coalesce(sum(subtotal) FILTER (WHERE live), 0) AS gross,
-           coalesce(sum(discount) FILTER (WHERE live), 0) AS discounts,
+           ${salesDownToNetSql('total', 'refunded')},
+           coalesce(sum(subtotal), 0) AS gross,
+           coalesce(sum(discount), 0) AS discounts,
            coalesce(sum(units) FILTER (WHERE live), 0) AS units,
            coalesce(sum(total) FILTER (WHERE stage = 'delivered'), 0) AS delivered_sales,
            count(*) FILTER (WHERE stage = 'delivered') AS delivered,
            count(*) FILTER (WHERE stage IN ('returned', 'delivery_failed')) AS returned`;
 
 const orderRow = (r) => {
-  const [orders, live, sales] = [r.orders, r.live_orders, r.sales].map(toNumber);
+  const [orders, sales] = [r.orders, r.sales].map(toNumber);
   // Parcels that ended: one still on its way is neither delivered nor returned.
   const ended = toNumber(r.delivered) + toNumber(r.returned);
   return {
@@ -130,11 +129,12 @@ const orderRow = (r) => {
     name: r.name || undefined,
     orders,
     sales,
+    netSales: toNumber(r.net_sales),
     grossSales: toNumber(r.gross),
     discounts: toNumber(r.discounts),
     units: toNumber(r.units),
     deliveredSales: toNumber(r.delivered_sales),
-    averageOrderValue: live > 0 ? Math.round(sales / live) : 0,
+    averageOrderValue: orders > 0 ? Math.round(sales / orders) : 0,
     deliveryRate: rate(toNumber(r.delivered), ended),
     returnRate: rate(toNumber(r.returned), ended),
   };
@@ -145,16 +145,16 @@ async function orderRows(sql, dim, { limit = 8, keys = null } = {}) {
   const { run, ORDERS } = sql;
   const units = 'LEFT JOIN LATERAL (SELECT sum(i.quantity) AS units FROM order_items i WHERE i.order_id = ord.id) q ON TRUE';
   // A product's row counts its own lines: what it sold for, not the whole
-  // order it was in; the order's own discount is on no product.
+  // order it was in; the order's own discount and refund are on no product.
   const lines =
     dim === 'product'
       ? `SELECT i.product_id::text AS key, max(i.product_name_snapshot) AS name, ord.live, ord.stage,
                 sum(i.line_total_amount) AS total, sum(i.unit_price_amount * i.quantity) AS subtotal,
-                sum(i.line_discount_amount) AS discount, sum(i.quantity) AS units
+                sum(i.line_discount_amount) AS discount, 0 AS refunded, sum(i.quantity) AS units
            FROM ord JOIN order_items i ON i.order_id = ord.id
           WHERE i.product_id IS NOT NULL
           GROUP BY i.product_id, ord.id, ord.live, ord.stage`
-      : `SELECT ord.${ORDER_DIMENSIONS[dim]}::text AS key, NULL::text AS name, ord.live, ord.stage, ord.total, ord.subtotal, ord.discount, q.units
+      : `SELECT ord.${ORDER_DIMENSIONS[dim]}::text AS key, NULL::text AS name, ord.live, ord.stage, ord.total, ord.subtotal, ord.discount, ord.refunded, q.units
            FROM ord ${units}`;
   const rows = await run(
     `
