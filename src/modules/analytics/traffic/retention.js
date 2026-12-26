@@ -23,6 +23,8 @@ const { ensureDays } = require('../analyticsDaily');
 const SLICE = 5000;
 const SLICES_PER_STORE = 100;
 const STORES_PER_RUN = 20;
+// What the storefront measured goes with the events of its day (storefrontMeasures.js).
+const MEASURES = ['page_speed_samples', 'store_searches'];
 
 const query = (sql, replacements) => db.sequelize.query(sql, { replacements, type: db.Sequelize.QueryTypes.SELECT });
 
@@ -41,7 +43,7 @@ async function run({ days = env.analyticsRawRetentionDays } = {}) {
   const stores = await query(
     `SELECT w.id, coalesce(w.timezone, 'UTC') AS tz
        FROM workspaces w
-      WHERE EXISTS (SELECT 1 FROM analytics_events e WHERE e.workspace_id = w.id AND e.created_at < now() - make_interval(days => :days))
+      WHERE ${['analytics_events', ...MEASURES].map((table) => `EXISTS (SELECT 1 FROM ${table} e WHERE e.workspace_id = w.id AND e.created_at < now() - make_interval(days => :days))`).join(' OR ')}
       LIMIT ${STORES_PER_RUN}`,
     { days }
   );
@@ -72,6 +74,15 @@ async function run({ days = env.analyticsRawRetentionDays } = {}) {
             LIMIT ${SLICE}) RETURNING 1`,
         cut
       );
+      for (const table of MEASURES) {
+        await deleteSliced(
+          `DELETE FROM ${table} WHERE id IN (
+             SELECT id FROM ${table}
+              WHERE workspace_id = :workspaceId AND created_at < (CAST(:cutDay AS date))::timestamp AT TIME ZONE :tz
+              LIMIT ${SLICE}) RETURNING 1`,
+          cut
+        );
+      }
       result.stores += 1;
     } catch (err) {
       logger.warn('analytics retention failed', { workspaceId: store.id, message: err.message });

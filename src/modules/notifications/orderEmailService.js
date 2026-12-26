@@ -2,7 +2,7 @@
 
 const db = require('../../db/models');
 const logger = require('../../core/utils/logger');
-const { NotFoundError, ValidationError } = require('../../core/errors/AppError');
+const { AppError, NotFoundError, ValidationError } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
 const notify = require('./notify');
 const emailTemplates = require('./emailTemplates');
@@ -123,6 +123,8 @@ async function list(workspaceId) {
 /** `subject` / `body` null (or equal to the built-in text) go back to the built-in text. */
 async function update(workspaceId, key, patch, req) {
   assertKey(key);
+  // Said, not dropped: a design answered with "saved" and never sent is worse than a refusal.
+  if (patch.blocks && patch.blocks.length && !blocksOn()) throw new AppError('FEATURE_UNAVAILABLE', 'Designing emails in blocks is not available', 404);
   const base = TEMPLATES[key];
   return db.sequelize.transaction(async (transaction) => {
     const [row] = await db.OrderEmailTemplate.findOrCreate({ where: { workspaceId, key }, defaults: { workspaceId, key }, transaction });

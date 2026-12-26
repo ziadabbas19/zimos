@@ -158,8 +158,8 @@ const HEADER_ALIASES = {
 };
 const PLATFORM_ALIASES = { ...PLATFORM_OF_SOURCE, snap: 'snapchat', 'google ads': 'google', adwords: 'google' };
 
-/** "1,234.50" / "1234,5" / "١٢٣" → integer minor units, or null. */
-function parseSpend(raw, digits) {
+/** "1,234.50" / "1234,5" / "١٢٣" → hundredths, as every amount of a store is kept whatever its currency; or null. */
+function parseSpend(raw) {
   let s = String(raw).trim().replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[^\d.,-]/g, '');
   if (!s) return null;
   const lastComma = s.lastIndexOf(',');
@@ -168,7 +168,7 @@ function parseSpend(raw, digits) {
   else s = s.replace(/,/g, '');
   const value = Number(s);
   if (!Number.isFinite(value) || value < 0) return null;
-  return Math.round(value * 10 ** digits);
+  return Math.round(value * 100);
 }
 
 /** YYYY-MM-DD, or DD/MM/YYYY (the Egyptian order), → YYYY-MM-DD, or null. */
@@ -185,14 +185,6 @@ function parseDay(raw) {
   const date = new Date(Date.UTC(y, mo - 1, d));
   if (date.getUTCFullYear() !== y || date.getUTCMonth() !== mo - 1 || date.getUTCDate() !== d) return null;
   return date.toISOString().slice(0, 10);
-}
-
-function currencyDigits(currency) {
-  try {
-    return new Intl.NumberFormat('en', { style: 'currency', currency }).resolvedOptions().maximumFractionDigits;
-  } catch {
-    return 2;
-  }
 }
 
 /**
@@ -219,7 +211,6 @@ async function importCsv(workspaceId, { csv, defaultPlatform, dryRun = false }, 
     );
   }
   const currency = await storeCurrency(workspaceId);
-  const digits = currencyDigits(currency);
   const errors = [];
   let valid = [];
   const cell = (row, field) => (col[field] >= 0 ? (row[col[field]] || '').trim() : '');
@@ -230,7 +221,7 @@ async function importCsv(workspaceId, { csv, defaultPlatform, dryRun = false }, 
     const rawPlatform = (cell(row, 'platform') || defaultPlatform || '').toLowerCase();
     const platform = PLATFORM_ALIASES[rawPlatform] || (PLATFORMS.includes(rawPlatform) ? rawPlatform : null);
     const campaignName = cell(row, 'campaignName').slice(0, 200);
-    const spendAmount = parseSpend(cell(row, 'spend'), digits);
+    const spendAmount = parseSpend(cell(row, 'spend'));
     const problems = [];
     if (!day) problems.push('date');
     if (!platform) problems.push('platform');

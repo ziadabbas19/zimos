@@ -40,6 +40,7 @@ const PUSH_ON = new Set(['order.new', 'order.paid', 'whatsapp.message', 'order.s
  * type → the permission needed to receive it (null = every teammate) and
  * the channels that are on until the teammate says otherwise.
  *   pushOnly   only the push channel exists for it (no bell row, no email)
+ *   bellOnly   only the bell: nothing sends it anywhere else (syncAnnouncements)
  *   withPush   exists only while device notifications are on (pushConfig.isOn()):
  *              off, nothing creates it and the settings do not list it, so the
  *              bell is what it was before push
@@ -59,7 +60,7 @@ const TYPES = Object.freeze({
   'export.ready': { permission: null, defaults: { inApp: true, email: true } },
   // A "Ship selected" batch finished (shipping/bulkShipping.js); sent to whoever started it.
   'shipping.batch_done': { permission: PERMISSIONS.ORDERS_MANAGE, defaults: { inApp: true, email: false } },
-  announcement: { permission: null, defaults: { inApp: true, email: false } },
+  announcement: { permission: null, defaults: { inApp: true, email: false }, bellOnly: true },
   // An automation's "notify the team" step (modules/automations).
   automation: { permission: PERMISSIONS.ORDERS_VIEW, defaults: { inApp: true, email: false } },
   // The prepaid balance on a plan with its own debt limit (billing/walletService).
@@ -86,14 +87,18 @@ const roleAllows = (role, permission) =>
 /** A type that is there now: always, or (withPush) only while device notifications are on. */
 const typeLive = (type) => Boolean(TYPES[type]) && (!TYPES[type].withPush || pushConfig.isOn());
 
-/** The stored choices laid over the defaults, for every type. A push-only type has no other channel. */
+/** The one channel a type exists on, or null when it has them all. */
+const onlyChannel = (type) => (TYPES[type].pushOnly ? 'push' : TYPES[type].bellOnly ? 'inApp' : null);
+
+/** The stored choices laid over the defaults, for every type. A type of one channel has no other. */
 function resolveChannels(stored) {
   const saved = stored && typeof stored === 'object' ? stored : {};
   const out = {};
   for (const type of TYPE_NAMES) {
     out[type] = {};
+    const only = onlyChannel(type);
     for (const channel of CHANNELS) {
-      if (TYPES[type].pushOnly && channel !== 'push') {
+      if (only && channel !== only) {
         out[type][channel] = false;
         continue;
       }
@@ -259,11 +264,14 @@ async function list(workspaceId, userId, { limit, cursor, unread }) {
   const where = inboxWhere(workspaceId, userId);
   if (unread) where.readAt = null;
   if (cursor) where.createdAt = { [Op.lt]: new Date(cursor) };
-  const rows = await db.MerchantNotification.findAll({ where, order: [['createdAt', 'DESC']], limit });
+  const [rows, unreadTotal] = await Promise.all([
+    db.MerchantNotification.findAll({ where, order: [['createdAt', 'DESC']], limit }),
+    unreadCount(workspaceId, userId),
+  ]);
   return {
     notifications: rows.map(serialize),
     nextCursor: rows.length === limit ? rows[rows.length - 1].createdAt.toISOString() : null,
-    unreadCount: await unreadCount(workspaceId, userId),
+    unreadCount: unreadTotal,
   };
 }
 
@@ -306,8 +314,8 @@ async function markAllRead(workspaceId, userId) {
 
 /**
  * What the settings screen shows: every type this person may receive. A
- * push-only type says so (`only: ['push']`): the screen draws no box for its
- * other channels. The types that came with push are listed only while it is on.
+ * type of one channel says so (`only: ['push']`, `only: ['inApp']`): the
+ * screen draws no box for the others. The types that came with push are listed only while it is on.
  */
 async function getPreferences(workspaceId, userId, role) {
   const prefs = await db.NotificationPreference.findOne({ where: { workspaceId, userId } });
@@ -318,7 +326,7 @@ async function getPreferences(workspaceId, userId, role) {
     types: TYPE_NAMES.filter((type) => typeLive(type) && roleAllows(role, TYPES[type].permission)).map((type) => ({
       type,
       ...channels[type],
-      ...(TYPES[type].pushOnly ? { only: ['push'] } : {}),
+      ...(onlyChannel(type) ? { only: [onlyChannel(type)] } : {}),
     })),
   };
 }
@@ -349,8 +357,8 @@ async function updatePreferences(workspaceId, userId, role, { soundEnabled, type
       if (!roleAllows(role, TYPES[entry.type].permission)) continue;
       channels[entry.type] = { ...(channels[entry.type] || {}) };
       for (const channel of CHANNELS) {
-        // A push-only type keeps only its push choice.
-        if (TYPES[entry.type].pushOnly && channel !== 'push') continue;
+        // A type of one channel keeps only that choice.
+        if (onlyChannel(entry.type) && channel !== onlyChannel(entry.type)) continue;
         if (typeof entry[channel] === 'boolean') channels[entry.type][channel] = entry[channel];
       }
     }

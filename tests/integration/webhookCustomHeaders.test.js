@@ -36,14 +36,23 @@ afterEach(async () => {
 const headers = [{ name: 'X-Api-Key', value: 'k-123456789' }, { name: 'Authorization', value: 'Bearer abc' }];
 
 describe('webhook custom headers', () => {
-  it('off: nothing is stored or sent', async () => {
+  it('off: headers are refused, not dropped with a "saved"; an endpoint without them works as before', async () => {
     const { auth, workspace } = await setupWorkspaceWithProduct();
-    const created = await request(app).post(`/api/v1/workspaces/${workspace.id}/webhooks`).set(bearer(auth.accessToken)).send({ url: receiver.url, events: ['order.created'], customHeaders: headers });
+    const base = `/api/v1/workspaces/${workspace.id}/webhooks`;
+    const send = (customHeaders) => request(app).post(base).set(bearer(auth.accessToken)).send({ url: receiver.url, events: ['order.created'], customHeaders });
+    const refused = await send(headers);
+    expect(refused.status).toBe(404);
+    expect(refused.body.error.code).toBe('FEATURE_UNAVAILABLE');
+    expect(await db.WebhookEndpoint.count({ where: { workspaceId: workspace.id } })).toBe(0);
+
+    const created = await send([]);
     expect(created.status).toBe(201);
     expect(created.body.endpoint.customHeaders).toBeUndefined();
-    expect((await db.WebhookEndpoint.findByPk(created.body.endpoint.id)).customHeaders).toEqual([]);
+    const { id } = created.body.endpoint;
+    expect((await request(app).patch(`${base}/${id}`).set(bearer(auth.accessToken)).send({ customHeaders: headers })).status).toBe(404);
+    expect((await db.WebhookEndpoint.findByPk(id)).customHeaders).toEqual([]);
 
-    await request(app).post(`/api/v1/workspaces/${workspace.id}/webhooks/${created.body.endpoint.id}/test`).set(bearer(auth.accessToken));
+    await request(app).post(`${base}/${id}/test`).set(bearer(auth.accessToken));
     expect(receiver.received[0].headers['x-api-key']).toBeUndefined();
   });
 

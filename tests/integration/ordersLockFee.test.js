@@ -1,10 +1,11 @@
 'use strict';
 
-// The pay-per-order fee taken once, when an order is confirmed
-// (ORDERS_LOCK_ENABLED, billing/confirmFeeService.js, migration 718): free
-// orders first, never below a zero balance, once per order under parallel
-// confirmations, refused (the order stays pending and locked) when it cannot
-// be paid — from every path that confirms — and never given back.
+// The pay-per-order fee taken once from every order that comes in, confirmed
+// or not (ORDERS_LOCK_ENABLED, billing/confirmFeeService.js, migration 718):
+// free orders first, never below a zero balance, never given back, and never
+// a shopper refused for it. An order that has not paid one pays when it is
+// confirmed — from every path that confirms, once under parallel
+// confirmations — or stays pending and locked.
 
 const crypto = require('crypto');
 const { app, request, makePlatformUser } = require('../helpers/factories');
@@ -15,6 +16,7 @@ const confirmFee = require('../../src/modules/billing/confirmFeeService');
 const orderLock = require('../../src/modules/orders/orderLock');
 const ledgerCheck = require('../../scripts/check-wallet-ledger');
 const h = require('../helpers/lockedStores');
+const fake = require('../helpers/fakePaymob');
 
 h.switchOn();
 
@@ -33,35 +35,53 @@ async function expectLedgerMatches() {
   for (const row of await ledgerCheck.check()) expect(ledgerCheck.problemsOf(row)).toEqual([]);
 }
 
-describe('the fee moves from placing the order to confirming it', () => {
-  it('placing takes nothing; confirming takes the fee once and leaves the order unlocked', async () => {
+describe('every order that comes in pays the fee', () => {
+  it('takes it once as the order comes in, shows the customer, and confirming adds nothing', async () => {
     const store = await h.payPerOrderStore({ balance: 1000 });
     const order = await h.placed(store);
-    expect(await h.feeEntries(order.id)).toHaveLength(0);
-    expect(await h.balanceOf(store)).toBe(1000);
-
-    const res = await h.confirm(store, order.id);
-    expect(res.status).toBe(200);
+    // The answer to whoever placed it is not hidden.
+    expect(order.contactLocked).toBe(false);
+    expect(order.contactSnapshot.phone).toBe(h.CONTACT.phone);
     const entries = await h.feeEntries(order.id);
     expect(entries.map((e) => [e.entryType, Number(e.cashDelta), e.freeOrdersDelta, e.idempotencyKey])).toEqual([
       ['order_confirm_fee', -FEE, 0, `order_confirm_fee:${order.id}`],
     ]);
     expect(await h.balanceOf(store)).toBe(1000 - FEE);
     expect((await db.Order.findByPk(order.id)).contactLock).toBe('unlocked');
+
+    expect((await h.confirm(store, order.id)).status).toBe(200);
+    expect(await h.feeEntries(order.id)).toHaveLength(1);
+    expect(await h.balanceOf(store)).toBe(1000 - FEE);
     await expectLedgerMatches();
   });
 
-  it('a shopper still orders with an empty balance: no 423, no 402', async () => {
-    const store = await h.payPerOrderStore({ balance: 0 });
+  it("a shopper's order pays it too", async () => {
+    const store = await h.payPerOrderStore({ balance: 1000 });
     const res = await h.shopperOrder(store);
     expect(res.status).toBe(201);
-    expect(await db.WalletLedgerEntry.count({ where: { workspaceId: store.wid } })).toBe(0);
+    expect(await h.feeEntries(res.body.order.id)).toHaveLength(1);
+    expect(await h.balanceOf(store)).toBe(1000 - FEE);
+  });
+
+  it('an order never confirmed keeps its fee: rejected on the call, or cancelled', async () => {
+    const store = await h.payPerOrderStore({ balance: 1000 });
+    const rejected = await h.placed(store);
+    const cancelled = await h.placed(store);
+    const task = await db.ConfirmationTask.findOne({ where: { orderId: rejected.id } });
+    const base = `/api/v1/workspaces/${store.wid}/confirmation-tasks/${task.id}`;
+    expect((await request(app).post(`${base}/claim`).set(h.bearer(store.token)).send({})).status).toBe(200);
+    const outcome = await request(app).post(`${base}/outcome`).set(h.bearer(store.token)).send({ outcome: 'rejected', rejectionReason: 'Changed their mind' });
+    expect(outcome.status).toBe(200);
+    const cancel = await request(app).post(`/api/v1/workspaces/${store.wid}/orders/${cancelled.id}/cancel`).set(h.bearer(store.token)).send({ reason: 'Duplicate' });
+    expect(cancel.status).toBe(200);
+    for (const o of [rejected, cancelled]) expect((await h.feeEntries(o.id)).map((e) => e.entryType)).toEqual(['order_confirm_fee']);
+    expect(await h.balanceOf(store)).toBe(1000 - 2 * FEE);
+    await expectLedgerMatches();
   });
 
   it('free orders go first, without touching the balance', async () => {
     const store = await h.payPerOrderStore({ balance: 1000, freeOrders: 2 });
-    const orders = [await h.placed(store), await h.placed(store), await h.placed(store)];
-    for (const o of orders) expect((await h.confirm(store, o.id)).status).toBe(200);
+    for (let i = 0; i < 3; i += 1) await h.placed(store);
     const rows = await db.WalletLedgerEntry.findAll({ where: { workspaceId: store.wid, entryType: 'order_confirm_fee' }, order: [['createdAt', 'ASC']] });
     expect(rows.map((e) => [Number(e.cashDelta), e.freeOrdersDelta])).toEqual([
       [0, -1],
@@ -71,12 +91,122 @@ describe('the fee moves from placing the order to confirming it', () => {
     expect(await h.balanceOf(store)).toBe(1000 - FEE);
     await expectLedgerMatches();
   });
+
+  it('five orders at once on a balance for two: all come in, two are paid, the balance stays >= 0', async () => {
+    const store = await h.payPerOrderStore({ balance: 2 * FEE + 25 });
+    const results = await Promise.all([1, 2, 3, 4, 5].map((n) => h.shopperOrder(store, { contact: { ...h.CONTACT, phone: `0100000888${n}` } })));
+    expect(results.map((r) => r.status)).toEqual([201, 201, 201, 201, 201]);
+    expect(await db.WalletLedgerEntry.count({ where: { workspaceId: store.wid, entryType: 'order_confirm_fee' } })).toBe(2);
+    expect(await db.Order.count({ where: { workspaceId: store.wid, contactLock: 'due' } })).toBe(3);
+    expect(await h.balanceOf(store)).toBe(25);
+    await expectLedgerMatches();
+  });
+
+  it('an empty balance never refuses the shopper: the order is due and hidden, and a top-up pays the oldest first', async () => {
+    const store = await h.payPerOrderStore({ balance: 0 });
+    const ids = [];
+    for (let i = 0; i < 3; i += 1) {
+      const res = await h.shopperOrder(store);
+      expect(res.status).toBe(201);
+      ids.push(res.body.order.id);
+    }
+    expect(await db.WalletLedgerEntry.count({ where: { workspaceId: store.wid } })).toBe(0);
+    for (const id of ids) expect((await h.getOrder(store, id)).contactLocked).toBe(true);
+
+    await h.topUp(store, 2 * FEE + 10);
+    expect((await h.getOrder(store, ids[0])).contactLocked).toBe(false);
+    expect((await h.getOrder(store, ids[1])).contactLocked).toBe(false);
+    expect((await h.getOrder(store, ids[2])).contactLocked).toBe(true);
+    expect(await h.balanceOf(store)).toBe(10);
+    await expectLedgerMatches();
+  });
+
+  it('a due order stays hidden while the balance merely could pay it, in the order, the list search and the summary', async () => {
+    const store = await h.payPerOrderStore({ balance: 1000 });
+    const order = await h.placedBefore(store);
+    await db.Order.update({ contactLock: 'due' }, { where: { id: order.id } });
+    expect((await h.getOrder(store, order.id)).contactLocked).toBe(true);
+    const found = await request(app).get(`/api/v1/workspaces/${store.wid}/orders`).query({ q: h.CONTACT.phone }).set(h.bearer(store.token));
+    expect(found.body.orders).toEqual([]);
+    const summary = await request(app).get(`/api/v1/workspaces/${store.wid}/orders/locked-summary`).set(h.bearer(store.token));
+    expect(summary.body.locked).toMatchObject({ canPay: true, count: 1, due: 1 });
+    expect(await confirmFee.settleDue(store.wid)).toEqual({ settled: 1, left: 0 });
+    expect((await h.getOrder(store, order.id)).contactLocked).toBe(false);
+  });
+
+  it('an order waiting for its online payment owes nothing; switched to cash on delivery, it pays', async () => {
+    const payments = { ...env.payments };
+    env.payments.onlineEnabled = true;
+    env.payments.credentialsKey = fake.newKey();
+    fake.install();
+    try {
+      const store = await h.payPerOrderStore({ balance: 1000 });
+      const gateway = await request(app)
+        .put(`/api/v1/workspaces/${store.wid}/payments/gateways/paymob`)
+        .set(h.bearer(store.token))
+        .send({ credentials: fake.credentials('live'), settings: { cardIntegrationId: 111, walletIntegrationId: 222 } });
+      expect(gateway.status).toBe(200);
+      const online = await request(app)
+        .post(`/api/v1/store/${store.wid}/checkout`)
+        .set('Idempotency-Key', h.key())
+        .send({
+          item: { variantId: store.variant.id, quantity: 1 },
+          contact: h.CONTACT,
+          shippingAddress: h.ADDRESS,
+          paymentMethod: 'card',
+          returnUrl: 'http://localhost:3001/store/x/pay/return',
+        });
+      expect(online.status).toBe(201);
+      const { id } = online.body.order;
+      expect(await h.feeEntries(id)).toEqual([]);
+      expect((await db.Order.findByPk(id)).contactLock).toBeNull();
+
+      const switched = await request(app)
+        .post(`/api/v1/store/${store.wid}/orders/${id}/payment/switch-to-cod`)
+        .set('X-Payment-Token', online.body.paymentToken)
+        .send({});
+      expect(switched.status).toBe(200);
+      expect(await h.feeEntries(id)).toHaveLength(1);
+      expect((await db.Order.findByPk(id)).contactLock).toBe('unlocked');
+      expect(await h.balanceOf(store)).toBe(1000 - FEE);
+    } finally {
+      Object.assign(env.payments, payments);
+      jest.restoreAllMocks();
+    }
+  });
+
+  it('a store on a monthly plan pays none', async () => {
+    const store = await h.monthlyStore();
+    const order = await h.placed(store);
+    expect(await h.feeEntries(order.id)).toEqual([]);
+    expect((await db.Order.findByPk(order.id)).contactLock).toBeNull();
+  });
+
+  it("staff's own test order pays none, and an order that rolls back leaves nothing", async () => {
+    const store = await h.payPerOrderStore({ balance: 1000 });
+    const order = await h.placedBefore(store);
+    const row = await db.Order.findByPk(order.id);
+    row.isTest = true;
+    await db.sequelize.transaction((t) => confirmFee.markOnArrival(row, t));
+    expect((await db.Order.findByPk(order.id)).contactLock).toBeNull();
+
+    const undone = await db.Order.findByPk(order.id);
+    await expect(
+      db.sequelize.transaction(async (t) => {
+        await confirmFee.markOnArrival(undone, t);
+        throw new Error('undo');
+      })
+    ).rejects.toThrow('undo');
+    expect((await db.Order.findByPk(order.id)).contactLock).toBeNull();
+    expect(await h.balanceOf(store)).toBe(1000);
+  });
 });
 
+// The confirmation takes the fee of an order that has not paid one: here, orders from before it moved to the arrival.
 describe('once, and never below zero', () => {
   it('five parallel confirmations of one order charge it once', async () => {
     const store = await h.payPerOrderStore({ balance: 1000 });
-    const order = await h.placed(store);
+    const order = await h.placedBefore(store);
     const results = await Promise.all([1, 2, 3, 4, 5].map(() => h.confirm(store, order.id)));
     expect(results.filter((r) => r.status === 200)).toHaveLength(1);
     expect(await h.feeEntries(order.id)).toHaveLength(1);
@@ -85,7 +215,7 @@ describe('once, and never below zero', () => {
 
   it('the database refuses a second confirmation fee for an order, whatever the key', async () => {
     const store = await h.payPerOrderStore({ balance: 1000 });
-    const order = await h.placed(store);
+    const order = await h.placedBefore(store);
     expect((await h.confirm(store, order.id)).status).toBe(200);
     const second = db.sequelize.transaction(async (t) => {
       const row = await wallet.lockWallet(store.wid, t);
@@ -97,7 +227,7 @@ describe('once, and never below zero', () => {
 
   it('three orders confirmed at once on a balance for one: one confirms, two are refused, the balance stays >= 0', async () => {
     const store = await h.payPerOrderStore({ balance: FEE + 25 });
-    const orders = [await h.placed(store), await h.placed(store), await h.placed(store)];
+    const orders = [await h.placedBefore(store), await h.placedBefore(store), await h.placedBefore(store)];
     const results = await Promise.all(orders.map((o) => h.confirm(store, o.id)));
     expect(results.map((r) => r.status).sort()).toEqual([200, 402, 402]);
     for (const r of results.filter((x) => x.status === 402)) {
@@ -119,7 +249,7 @@ describe('once, and never below zero', () => {
       const row = await wallet.lockWallet(store.wid, t);
       await wallet.writeEntry(row, { type: 'adjustment', delta: -500, key: `adj:${crypto.randomUUID()}` }, t);
     });
-    const order = await h.placed(store);
+    const order = await h.placedBefore(store);
     expect((await h.confirm(store, order.id)).status).toBe(402);
     await h.topUp(store, 500 + FEE);
     expect((await h.confirm(store, order.id)).status).toBe(200);
@@ -130,7 +260,7 @@ describe('once, and never below zero', () => {
 describe('every path that confirms takes the same fee', () => {
   it('the bulk action confirms what the balance covers and names the rest', async () => {
     const store = await h.payPerOrderStore({ balance: 2 * FEE });
-    const orders = [await h.placed(store), await h.placed(store), await h.placed(store)];
+    const orders = [await h.placedBefore(store), await h.placedBefore(store), await h.placedBefore(store)];
     const res = await request(app)
       .post(`/api/v1/workspaces/${store.wid}/orders/bulk`)
       .set(h.bearer(store.token))
@@ -145,8 +275,8 @@ describe('every path that confirms takes the same fee', () => {
 
   it('the confirmation queue (claim, then the outcome) takes it, and refuses when short', async () => {
     const store = await h.payPerOrderStore({ balance: FEE });
-    const first = await h.placed(store);
-    const second = await h.placed(store);
+    const first = await h.placedBefore(store);
+    const second = await h.placedBefore(store);
     const tasks = await db.ConfirmationTask.findAll({ where: { workspaceId: store.wid } });
     const taskOf = (orderId) => tasks.find((t) => t.orderId === orderId);
     const call = async (orderId) => {
@@ -165,7 +295,7 @@ describe('every path that confirms takes the same fee', () => {
 
   it("the customer's WhatsApp button does not confirm when the fee cannot be paid; the team is told", async () => {
     const store = await h.payPerOrderStore({ balance: 0 });
-    const order = await h.placed(store);
+    const order = await h.placedBefore(store);
     const conversation = await db.WhatsappConversation.create({ workspaceId: store.wid, phoneNormalized: '201000007777' });
     // The confirmation message: only an answer to it counts (quickReplyConfirmation.js).
     await db.WhatsappMessage.create({
@@ -192,7 +322,7 @@ describe('every path that confirms takes the same fee', () => {
 
   it('a rejection corrected to confirmed takes the fee (once), and a second correction takes nothing more', async () => {
     const store = await h.payPerOrderStore({ balance: 1000 });
-    const order = await h.placed(store);
+    const order = await h.placedBefore(store);
     expect((await h.confirm(store, order.id)).status).toBe(200);
     const task = await db.ConfirmationTask.findOne({ where: { orderId: order.id } });
     const correct = (outcome) =>
@@ -210,7 +340,7 @@ describe('every path that confirms takes the same fee', () => {
 describe('never given back', () => {
   it('cancelling a confirmed order keeps its fee, and its details stay visible with a zero balance', async () => {
     const store = await h.payPerOrderStore({ balance: FEE });
-    const order = await h.placed(store);
+    const order = await h.placedBefore(store);
     expect((await h.confirm(store, order.id)).status).toBe(200);
     const cancel = await request(app)
       .post(`/api/v1/workspaces/${store.wid}/orders/${order.id}/cancel`)
@@ -348,14 +478,14 @@ describe('an order paid online while the fee could not be paid', () => {
 describe('a funnel add-on placed as its own order', () => {
   it('pays its own fee while the order it follows is pending, and none once that order is settled', async () => {
     const store = await h.payPerOrderStore({ balance: 1000 });
-    const parent = await h.placed(store);
-    const addOn = await h.placed(store);
+    const parent = await h.placedBefore(store);
+    const addOn = await h.placedBefore(store);
     await db.Order.update({ source: 'upsell', linkedFromOrderId: parent.id }, { where: { id: addOn.id } });
     expect((await h.confirm(store, addOn.id)).status).toBe(200);
     expect((await h.feeEntries(addOn.id)).map((e) => e.entryType)).toEqual(['order_confirm_fee']);
 
     expect((await h.confirm(store, parent.id)).status).toBe(200);
-    const second = await h.placed(store);
+    const second = await h.placedBefore(store);
     await db.Order.update({ source: 'upsell', linkedFromOrderId: parent.id }, { where: { id: second.id } });
     expect((await h.confirm(store, second.id)).status).toBe(200);
     expect(await h.feeEntries(second.id)).toEqual([]);

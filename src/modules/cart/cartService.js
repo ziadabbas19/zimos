@@ -5,7 +5,7 @@ const { effectiveVariantPrice } = require('../catalog/productPage');
 const crypto = require('crypto');
 const db = require('../../db/models');
 const { NotFoundError, AppError } = require('../../core/errors/AppError');
-const { toPublicVariant } = require('../storefront/storefrontService');
+const { toPublicVariant, toLineProduct } = require('../storefront/publicProduct');
 const { resolveCustomizations, sameCustomizations, snapshotToInput, bindUploadsToCart } = require('../catalog/customFields');
 const { customFieldsDelta } = require('../catalog/customFieldPricing');
 const productTests = require('../catalog/productTests');
@@ -38,8 +38,8 @@ async function getCart(workspaceId, cartId) {
         model: db.CartItem,
         as: 'items',
         include: [
-          // The product rides along for its countdown offer (catalog/productPage.js).
-          { model: db.ProductVariant, as: 'variant', include: [{ model: db.Product, as: 'product', attributes: ['id', 'pageSettings', 'customFields'] }] },
+          // The product rides along for its countdown offer (catalog/productPage.js) and to name and picture its line.
+          { model: db.ProductVariant, as: 'variant', include: [{ model: db.Product, as: 'product', attributes: ['id', 'name', 'slug', 'media', 'pageSettings', 'customFields'] }] },
           { model: db.Offer, as: 'offer' },
         ],
       },
@@ -99,6 +99,8 @@ async function addCombo(workspaceId, cartId, { comboId, comboSelection, quantity
   const selection = components.filter(({ item }) => item.pickVariant).map(({ item, variant }) => ({ itemId: item.id, variantId: variant.id }));
   const lines = await db.CartItem.findAll({ where: { cartId, comboId: combo.id } });
   const existing = lines.find((line) => JSON.stringify(line.comboSelection || []) === JSON.stringify(selection));
+  // Every product of it in stock for this many, with what else the cart holds (inventory/sellable.js).
+  await require('../inventory/sellable').assertCartStock(workspaceId, cartId, { comboId: combo.id, comboSelection: selection, quantity: (existing ? existing.quantity : 0) + quantity }, existing ? existing.id : null);
   if (existing) {
     await existing.update({ quantity: existing.quantity + quantity, unitPriceSnapshot: price.total });
   } else {
@@ -137,6 +139,8 @@ function withComputedTotals(cart, testPrices = new Map(), optionIndex = new Map(
       priceChanged: Number(currentUnitPrice) !== Number(item.unitPriceSnapshot),
       lineTotal: Number(currentUnitPrice) * item.quantity,
       variant: item.variant ? toPublicVariant(item.variant) : null,
+      // So no page reads the catalogue to name what the cart holds.
+      product: item.variant && item.variant.product ? toLineProduct(item.variant.product, item.variant) : null,
       isOrderBump: item.isOrderBump,
       // The shopper's answers, labels included; photos by upload id only.
       customizations: item.customizations || null,
@@ -198,6 +202,8 @@ async function addItem(workspaceId, cartId, { variantId, offerId, quantity, cust
   );
   // The product's maximum per order (catalog/purchaseLimits.js).
   await require('../catalog/purchaseLimits').assertCartMax(workspaceId, cartId, variantId, (existing ? existing.quantity : 0) + quantity, existing ? existing.id : null, offerId || null);
+  // No more than the store can sell (inventory/sellable.js).
+  await require('../inventory/sellable').assertCartStock(workspaceId, cartId, { variantId, offerId: offerId || null, quantity: (existing ? existing.quantity : 0) + quantity }, existing ? existing.id : null);
   if (existing) {
     await existing.update({ quantity: existing.quantity + quantity, unitPriceSnapshot: unitPrice });
   } else {
@@ -224,6 +230,11 @@ async function updateItemQuantity(workspaceId, cartId, itemId, quantity) {
   } else {
     // A combo's limits are its products', checked at checkout on each of them.
     if (!item.comboId) await require('../catalog/purchaseLimits').assertCartMax(workspaceId, cartId, item.variantId, quantity, item.id, item.offerId || null);
+    // Only a raise is checked: stock may have run down since the line was added, and lowering it must always work.
+    if (quantity > item.quantity) {
+      const { variantId, offerId, comboId, comboSelection } = item;
+      await require('../inventory/sellable').assertCartStock(workspaceId, cartId, { variantId, offerId, comboId, comboSelection, quantity }, item.id);
+    }
     await item.update({ quantity });
   }
   return getCart(workspaceId, cartId);

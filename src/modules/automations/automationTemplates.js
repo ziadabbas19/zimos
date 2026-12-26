@@ -99,7 +99,7 @@ const TEMPLATES = [
     trigger: 'order.digital_delivered',
     name: { ar: 'تسليم المنتج الرقمي', en: 'Digital product delivery' },
     description: {
-      ar: 'رابط التحميل على واتساب فور دفع طلب فيه منتج رقمي (SPEC §18.2). الرابط يفتح صفحة الطلب بروابط التحميل.',
+      ar: 'رابط التحميل على واتساب فور دفع طلب فيه منتج رقمي. الرابط يفتح صفحة الطلب بروابط التحميل.',
       en: 'The download link on WhatsApp as soon as an order with a digital product is paid. The link opens the order page with its downloads.',
     },
     conditions: {},

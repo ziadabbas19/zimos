@@ -16,6 +16,7 @@ const fraudRules = require('../fraud/fraudRules');
 const blockedEntries = require('../fraud/blockedEntries');
 const visitorGate = require('../risk/visitorGate');
 const riskService = require('../risk/riskService');
+const deliveryOdds = require('../risk/deliveryOdds');
 const aiOrderCheck = require('../risk/aiOrderCheck');
 const checkoutOtp = require('../risk/checkoutOtp');
 const platformBlocklist = require('../risk/platformBlocklistService');
@@ -27,7 +28,8 @@ const { calculateShippingAmount } = require('../shipping/shippingPricing');
 const { calculateTax, taxableLines } = require('../tax/taxService');
 const { completeOrderInTransaction } = require('./orderCompletion');
 const { recordAudit } = require('../audit/auditService');
-const { setConfirmationState, trackStage, nextStages } = require('./orderStateService');
+const { setConfirmationState, trackStage } = require('./orderStateService');
+const { movesFor } = require('./orderFreeStatus');
 const { STAGES, STAGE_SQL, ORDERS_WITH_STAGE_FROM, STORE_ORDERS_WITH_STAGE_FROM } = require('./orderStage');
 const { orderSort, orderByClause, afterAnchorClause, anchorValue } = require('./orderSort');
 const gateways = require('../payments/gateways');
@@ -38,6 +40,7 @@ const { resolveCustomizations, attachUploads } = require('../catalog/customField
 const { presentOrderItems } = require('../customerUploads/customerUploadService');
 const { orderBumpUnavailable } = require('../checkout/orderBump');
 const wallet = require('../billing/walletService');
+const confirmFee = require('../billing/confirmFeeService');
 const orderLock = require('./orderLock');
 const outbox = require('../../core/outbox/outbox');
 const orderMeta = require('./orderMetaService');
@@ -46,9 +49,22 @@ const { effectiveVariantPrice } = require('../catalog/productPage');
 const { applyBundleTiers } = require('../bundles/bundlePricing');
 const pixelMatching = require('../marketing/pixelMatching');
 
-function generateOrderNumber() {
-  const rand = crypto.randomBytes(4).toString('hex').toUpperCase();
-  return `ORD-${Date.now().toString(36).toUpperCase()}-${rand}`;
+const orderNumberOf = (digits) => `ORD-${crypto.randomInt(10 ** (digits - 1), 10 ** digits)}`;
+
+/**
+ * A number short enough to read out on the confirmation call: "ORD-483920".
+ * Six random digits, not a count: a count would tell a competitor how much the
+ * store sells, make the tracking page's phone + number easy to guess, and give
+ * two stores that share one courier account the same reference. A store that
+ * has filled most of the six digits gets eight. The unique index on
+ * (workspace_id, order_number) still has the last word.
+ */
+async function generateOrderNumber(workspaceId, transaction) {
+  for (const digits of [6, 6, 6, 6, 8, 8, 8, 8]) {
+    const orderNumber = orderNumberOf(digits);
+    if (!(await db.Order.count({ where: { workspaceId, orderNumber }, transaction }))) return orderNumber;
+  }
+  return orderNumberOf(12);
 }
 
 // Prices one line from server-side data only. variantId/offerId are looked up
@@ -289,6 +305,10 @@ async function createOrder(workspaceId, payload, req, options = {}) {
     // The store's cart rewards apply (modules/cartRewards): the storefront's own
     // checkout only — never a staff order, a funnel or an add-on order.
     cartRewards = false,
+    // The till (modules/pos): the customer it already found or made (a walk-in has no phone),
+    // and what staff allowed to may set by hand: { unitPrices: Map(variantId → minor units), discountAmount }.
+    customer: knownCustomer = null,
+    staffPricing = null,
   } = options;
   const { items, contact, paymentMethod, discountCode, funnelId, websiteId, notes } = payload;
   // Store pickup (shipping/storePickup.js): no address and no shipping fee, whatever was sent.
@@ -322,7 +342,7 @@ async function createOrder(workspaceId, payload, req, options = {}) {
       // A follow-on add-on order (an upsell placed as its own order) counts toward the per-customer limit only.
       await require('../catalog/purchaseLimits').assertWithin(workspaceId, items, contact, transaction, { perOrder: orderSource !== 'upsell' });
     }
-    const customer = await customerService.findOrCreateByPhone(workspaceId, contact, transaction);
+    const customer = knownCustomer || (await customerService.findOrCreateByPhone(workspaceId, contact, transaction));
 
     // An active platform blocklist entry refuses the order outright, in every
     // store and for every caller, before the store's own rules are consulted.
@@ -374,6 +394,17 @@ async function createOrder(workspaceId, payload, req, options = {}) {
     // the customer lookup.
     // Risk score and data quality of a storefront order (risk/riskService):
     // a marker only, unless the store's high_risk rule acts on it.
+    // The phone's delivery record on every store and from before Zimos (risk/deliveryOdds,
+    // STORE_FEATURES delivery_odds): weighs in the score, and is what min_network_delivery_rate reads.
+    const network =
+      evaluateFraudRules && storeFeatureOn('delivery_odds')
+        ? await deliveryOdds.networkFor(
+            workspaceId,
+            customer.phoneNormalized,
+            shippingAddress ? shippingAddress.governorate || shippingAddress.province || null : null,
+            { transaction }
+          )
+        : null;
     const risk = evaluateFraudRules
       ? await riskService.score(
           { contact, shippingAddress },
@@ -382,6 +413,7 @@ async function createOrder(workspaceId, payload, req, options = {}) {
             country: fraudRules.storeCountry(await db.Workspace.findByPk(workspaceId, { attributes: ['id', 'defaultLocale', 'settings'], transaction })),
             visitor,
             secondsOnPage: req && typeof req.secondsOnPage === 'number' ? req.secondsOnPage : null,
+            network,
             transaction,
           }
         )
@@ -399,6 +431,7 @@ async function createOrder(workspaceId, payload, req, options = {}) {
         paymentMethod,
         phone: contact.phone,
         visitor,
+        network,
         riskLevel: risk.level,
       });
       for (const flag of ruleFlags) if (!riskFlags.includes(flag)) riskFlags.push(flag);
@@ -430,6 +463,9 @@ async function createOrder(workspaceId, payload, req, options = {}) {
         throw bumpFailure(err);
       });
       line.isOrderBump = isOrderBump;
+      // A price staff typed at the till, for a plain variant line (never an offer's).
+      const typedPrice = staffPricing && staffPricing.unitPrices && !line.offerId ? staffPricing.unitPrices.get(line.variantId) : undefined;
+      if (typedPrice !== undefined) Object.assign(line, { unitPriceAmount: typedPrice, lineTotalAmount: typedPrice * line.quantity, onSale: false, compareAtUnitAmount: null });
       // A line of a combo (combos/comboPricing.expandItems): priced by the combo below.
       const combo = require('../combos/comboPricing').comboOf(item);
       if (combo) Object.assign(line, { comboKey: combo.key, comboId: combo.comboId, comboName: combo.name, combo });
@@ -580,6 +616,7 @@ async function createOrder(workspaceId, payload, req, options = {}) {
     // against the code or automatic discount by what each saves — the same
     // decision the shipping quote showed the shopper (cartRewardCheckout.price).
     let reward = null;
+    let shippingReward = null;
     let rewardDiscount = 0;
     let rewardFreeShipping = false;
     const rewardSettings = cartRewards ? await require('../cartRewards/cartRewardService').activeSettings(workspaceId, { transaction }) : null;
@@ -595,6 +632,7 @@ async function createOrder(workspaceId, payload, req, options = {}) {
         transaction,
       });
       reward = decision.reward;
+      shippingReward = decision.shippingReward;
       rewardDiscount = decision.rewardDiscount;
       rewardFreeShipping = decision.freeShipping;
       if (discountRecord && !decision.keepCoupon) {
@@ -611,6 +649,11 @@ async function createOrder(workspaceId, payload, req, options = {}) {
       }
       if (rewardFreeShipping) for (const line of pricedLines) line.shippingRule = shipsFree(line.shippingRule);
     }
+
+    // A discount staff gave at the till, after every other: at most what is left to pay for the lines.
+    const manualDiscount =
+      staffPricing && staffPricing.discountAmount ? Math.max(0, Math.min(Number(staffPricing.discountAmount), subtotal - discountAmount - rewardDiscount)) : 0;
+    if (manualDiscount > 0) discountsSnapshot = [...discountsSnapshot, { kind: 'manual', amount: manualDiscount }];
 
     // Kept apart from the coupon: the bundle's saving is already in the line totals.
     discountsSnapshot = [...bundleSnapshots, ...discountsSnapshot];
@@ -631,7 +674,7 @@ async function createOrder(workspaceId, payload, req, options = {}) {
       region: shippingAddress ? shippingAddress.province : null,
       // Taxed on what the shopper pays: the reward's and the code's or automatic discount come off first.
       lines: await taxableLines(
-        rewardDiscount ? require('../cartRewards/cartRewardCheckout').linesAfterReward(pricedLines, rewardDiscount) : pricedLines,
+        rewardDiscount + manualDiscount ? require('../cartRewards/cartRewardCheckout').linesAfterReward(pricedLines, rewardDiscount + manualDiscount) : pricedLines,
         discountAmount,
         discountRecord,
         transaction
@@ -650,9 +693,12 @@ async function createOrder(workspaceId, payload, req, options = {}) {
 
     // The reward the order was given, kept with its name and what it saved, so the order page,
     // the invoice, the reports and any later edit read the same thing (cartRewards/cartRewardRules.snapshotEntry).
-    if (reward) discountsSnapshot = [...discountsSnapshot, require('../cartRewards/cartRewardRules').snapshotEntry(reward)];
+    // Free shipping given beside a discount is an entry of its own.
+    for (const given of [reward, shippingReward].filter(Boolean)) {
+      discountsSnapshot = [...discountsSnapshot, require('../cartRewards/cartRewardRules').snapshotEntry(given)];
+    }
     // `discountAmount` stays the code's (or automatic discount's) own, for its redemption; the order's holds the reward's too.
-    const orderDiscountAmount = discountAmount + rewardDiscount;
+    const orderDiscountAmount = discountAmount + rewardDiscount + manualDiscount;
     const totalAmount = subtotal - orderDiscountAmount + shippingAmount + taxAmount;
 
     const order = await db.Order.create(
@@ -662,7 +708,7 @@ async function createOrder(workspaceId, payload, req, options = {}) {
         websiteId: websiteId || null,
         funnelId: funnelId || null,
         customerId: customer.id,
-        orderNumber: generateOrderNumber(),
+        orderNumber: await generateOrderNumber(workspaceId, transaction),
         paymentMethod,
         currency: pricedLines[0].currency,
         subtotalAmount: subtotal,
@@ -785,6 +831,10 @@ async function createOrder(workspaceId, payload, req, options = {}) {
     // last lock (billing/walletService). Refused past the overdraft, which
     // rolls the whole order back: 402 in the dashboard, 423 for a shopper.
     if (chargeFee) await wallet.chargeOrderFee(order, { staff: Boolean(req.user) }, transaction);
+    // With locked orders on it refuses nothing: every order that comes in owes
+    // the fee, taken once this commits (billing/confirmFeeService). An order
+    // waiting for its online payment comes in when the payment lands.
+    if (chargeFee && !awaitingPayment) await confirmFee.markOnArrival(order, transaction);
 
     await recordAudit({
       workspaceId,
@@ -1098,7 +1148,7 @@ async function getOrder(workspaceId, orderId) {
     paymentProvider: providers.get(order.id) || null,
     stage,
     // The stages PATCH /orders/:id/status accepts from here (orderStageChange.js).
-    nextStages: storePickup.isPickup(order) ? nextStages(stage).filter((s) => !storePickup.COURIER_STAGES.includes(s)) : nextStages(stage),
+    nextStages: (await movesFor(order, stage)).stages,
     confirmationTask: await confirmationService.taskSummaryForOrder(workspaceId, order.id),
     linkedOrders: linkedOrders.map((o) => o.toJSON()),
     linkedFromOrder: linkedFrom ? linkedFrom.toJSON() : null,
@@ -1117,6 +1167,12 @@ async function getOrderRef(workspaceId, orderId) {
 // Postgres' default LIKE escape character is the backslash, so escaping with
 // one needs no ESCAPE clause.
 const escapeLike = (value) => value.replace(/[\\%_]/g, (char) => `\\${char}`);
+
+// The store's clock, for the days a date filter names.
+const STORE_CLOCK = '(SELECT w.timezone FROM workspaces w WHERE w.id = $workspaceId)';
+
+/** The value when it is a bare day (YYYY-MM-DD), else null: a midnight that was sent as a time is a time. */
+const bareDay = (value) => (/^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null);
 
 /**
  * The search box and the date range, as SQL conditions.
@@ -1144,12 +1200,12 @@ const escapeLike = (value) => value.replace(/[\\%_]/g, (char) => `\\${char}`);
  * compare — normalizePhone turns anything shorter into a country code with a
  * stub behind it, which would match arbitrary orders.
  *
- * Dates filter on created_at, and `to` is inclusive of the whole UTC day it
+ * Dates filter on created_at, and `to` is inclusive of the whole day it
  * names: a merchant picking "1 Jan to 31 Jan" means the end of the 31st, not
- * its first instant. UTC, not the workspace's timezone — `Workspace.timezone`
- * exists but nothing in the codebase reads it, and every other date bucket
- * here (see platformAdmin/overviewMetricsService) is UTC. Making this one
- * endpoint local time would be the odd one out, not the fix.
+ * its first instant. The days are the store's (Workspace.timezone), as the
+ * reports and exports count them: an order placed at 1 a.m. in Cairo is that
+ * day's, not the day before's. A `from` with a time in it is that instant, and
+ * a `to` with one covers the store's day it falls in.
  */
 function applySearchAndDates(conditions, bind, { q, from, to }, lockCtx = null) {
   if (q) {
@@ -1185,15 +1241,15 @@ function applySearchAndDates(conditions, bind, { q, from, to }, lockCtx = null) 
   }
 
   if (from) {
-    conditions.push('o.created_at >= $from::timestamptz');
-    bind.from = new Date(from).toISOString();
+    const day = bareDay(from);
+    conditions.push(day ? `o.created_at >= ($from::date)::timestamp AT TIME ZONE ${STORE_CLOCK}` : 'o.created_at >= $from::timestamptz');
+    bind.from = day || new Date(from).toISOString();
   }
   if (to) {
-    const day = new Date(to);
-    conditions.push('o.created_at < $toExclusive::timestamptz');
-    bind.toExclusive = new Date(
-      Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate() + 1)
-    ).toISOString();
+    const day = bareDay(to);
+    const lastDay = day ? '$to::date' : `($to::timestamptz AT TIME ZONE ${STORE_CLOCK})::date`;
+    conditions.push(`o.created_at < (${lastDay} + 1)::timestamp AT TIME ZONE ${STORE_CLOCK}`);
+    bind.to = day || new Date(to).toISOString();
   }
 }
 
@@ -1430,15 +1486,7 @@ async function riskCounts(workspaceId, { q, from, to, riskLevel, ...filters }, l
   return risk;
 }
 
-/**
- * Merchant cancellation: releases the inventory reservation (like a COD
- * rejection), advances confirmationState to 'rejected', cancels any
- * uncollected shipment, closes open confirmation tasks and records the
- * reason. Refused once a parcel has shipped — use a return after that.
- */
-// onlyWhilePendingCod: a customer's "Cancel" tap on WhatsApp (whatsapp/quickReplyConfirmation.js) —
-// refused with 409 ORDER_NOT_PENDING once the order is no longer a COD order waiting for its confirmation.
-async function cancelOrder(workspaceId, orderId, { reason, acknowledgeManualCancel = false, notifyCustomer, onlyWhilePendingCod = false }, req) {
+async function askGatewayBeforeCancel(workspaceId, orderId) {
   // The gateway is asked about an open card or wallet attempt first (best effort, as expiry does), so a payment
   // that already went through is recorded before the cancel closes the attempt.
   const known = await db.Order.findOne({ where: { id: orderId, workspaceId }, attributes: ['id', 'cancelledAt'] });
@@ -1447,7 +1495,21 @@ async function cancelOrder(workspaceId, orderId, { reason, acknowledgeManualCanc
       .inquireOpenAttempts(known.id)
       .catch((err) => logger.warn('[orders] payment inquiry before cancel failed', { orderId, reason: err.message }));
   }
-  return db.sequelize.transaction(async (transaction) => {
+}
+
+/**
+ * Merchant cancellation: releases the inventory reservation (like a COD
+ * rejection), advances confirmationState to 'rejected', cancels any
+ * uncollected shipment, closes open confirmation tasks and records the
+ * reason. Refused once a parcel has shipped — use a return after that.
+ */
+// onlyWhilePendingCod: a customer's "Cancel" tap on WhatsApp (whatsapp/quickReplyConfirmation.js) —
+// refused with 409 ORDER_NOT_PENDING once the order is no longer a COD order waiting for its confirmation.
+// outer: the transaction of a larger move this cancel is a step of (orderStageChange.moveFreely), which has
+// asked the gateway itself.
+async function cancelOrder(workspaceId, orderId, { reason, acknowledgeManualCancel = false, notifyCustomer, onlyWhilePendingCod = false }, req, outer = null) {
+  if (!outer) await askGatewayBeforeCancel(workspaceId, orderId);
+  const run = async (transaction) => {
     const order = await db.Order.findOne({
       where: { id: orderId, workspaceId },
       transaction,
@@ -1519,7 +1581,8 @@ async function cancelOrder(workspaceId, orderId, { reason, acknowledgeManualCanc
     await wallet.reverseOrderFee(order, { reason: 'order_cancelled', actorUserId: req.user.id }, transaction);
 
     return db.Order.findByPk(order.id, { include: [{ model: db.OrderItem, as: 'items' }], transaction });
-  });
+  };
+  return outer ? run(outer) : db.sequelize.transaction(run);
 }
 
 const blank = (v) => (v === undefined || v === null ? '' : String(v));
@@ -1643,8 +1706,8 @@ async function createShipment(workspaceId, orderId, data, req) {
   });
 }
 
-async function updateShipment(workspaceId, orderId, shipmentId, data, req) {
-  return db.sequelize.transaction(async (transaction) => {
+async function updateShipment(workspaceId, orderId, shipmentId, data, req, outer = null) {
+  const run = async (transaction) => {
     const shipment = await db.Shipment.findOne({ where: { id: shipmentId, workspaceId, orderId }, transaction });
     if (!shipment) throw new NotFoundError('Shipment');
     // Cancelling a booking whose courier has no cancel API needs the
@@ -1678,10 +1741,17 @@ async function updateShipment(workspaceId, orderId, shipmentId, data, req) {
       workspaceId,
       shipment,
       { status: data.status, waybillNumber: data.waybillNumber, trackingUrl: data.trackingUrl, ...extra },
-      // A status set by hand must be a move the order may make (409 otherwise).
-      { transaction, req, actorUserId: req.user.id, enforceStageGuard: true }
+      // A status set by hand must be a move the order may make (409 otherwise);
+      // one no shipping company holds may make any (orderFreeStatus).
+      {
+        transaction,
+        req,
+        actorUserId: req.user.id,
+        enforceStageGuard: !(storeFeatureOn('free_order_status') && !carrierShipmentService.isCarrierBooked(shipment)),
+      }
     );
-  });
+  };
+  return outer ? run(outer) : db.sequelize.transaction(run);
 }
 
 module.exports = {
@@ -1699,6 +1769,7 @@ module.exports = {
   priceLine,
   couponShipsFree,
   placedDiscount,
+  askGatewayBeforeCancel,
   cancelOrder,
   updateOrderLimited,
   listShipments,

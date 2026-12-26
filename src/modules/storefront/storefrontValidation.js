@@ -18,6 +18,8 @@ module.exports = {
         .try(Joi.string().trim().max(100), Joi.array().items(Joi.string().trim().max(100)).max(20))
         .optional(),
       search: Joi.string().trim().max(200).allow('').optional(),
+      // Only products on a running bundle or combo.
+      onOffer: Joi.boolean().optional(),
       // Minor units, compared with each active variant's price.
       minPrice: Joi.number().integer().min(0).optional(),
       maxPrice: Joi.number().integer().min(0).optional(),

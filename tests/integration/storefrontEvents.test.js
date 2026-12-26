@@ -5,6 +5,7 @@
 
 const { app, request, registerAndActivate, createWorkspace, createProductWithVariant } = require('../helpers/factories');
 const db = require('../../src/db/models');
+const env = require('../../src/config/env');
 
 const MOBILE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1';
 const DESKTOP_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36';
@@ -46,6 +47,82 @@ const batch = (over = {}) => ({
   sessionId: 'session-0001',
   events: [{ name: 'page_view', path: '/' }],
   ...over,
+});
+
+describe('page speed and search results in the batch', () => {
+  const rows = (table, ws) => db.sequelize.query(`SELECT * FROM ${table} WHERE workspace_id = :ws ORDER BY created_at`, { replacements: { ws }, type: db.Sequelize.QueryTypes.SELECT });
+  // Only the board reads them: they are written while STORE_FEATURES names analytics_board.
+  const ORIGINAL_FEATURES = [...env.storeFeatures];
+  beforeEach(() => env.storeFeatures.splice(0, env.storeFeatures.length, ...ORIGINAL_FEATURES, 'analytics_board'));
+  afterAll(() => env.storeFeatures.splice(0, env.storeFeatures.length, ...ORIGINAL_FEATURES));
+
+  it('are not written while the board is off, and the batch is still taken', async () => {
+    env.storeFeatures.splice(0, env.storeFeatures.length, ...ORIGINAL_FEATURES.filter((f) => f !== 'analytics_board'));
+    const ctx = await setup();
+    const res = await ctx.post(batch({ events: [{ name: 'page_speed', path: '/', data: { lcp: 900 } }, { name: 'search_results', data: { query: 'shirt', results: 2 } }] }));
+    expect(res.status).toBe(202);
+    expect(res.body).toEqual({ accepted: 0 });
+    expect(await rows('page_speed_samples', ctx.workspace.id)).toEqual([]);
+    expect(await rows('store_searches', ctx.workspace.id)).toEqual([]);
+  });
+
+  it('are kept apart: they make no session, no event and no visit', async () => {
+    const ctx = await setup();
+    const res = await ctx.post(
+      batch({
+        events: [
+          { name: 'page_speed', path: '/products/thing?x=1', data: { lcp: 2100.4, inp: 180, cls: 0.05 } },
+          { name: 'search_results', data: { query: '  Linen SHIRT ', results: 0 } },
+        ],
+      }),
+      MOBILE_UA
+    );
+    expect(res.status).toBe(202);
+    expect(res.body).toEqual({ accepted: 2 });
+    const [speed] = await rows('page_speed_samples', ctx.workspace.id);
+    expect(speed).toMatchObject({ path: '/products/thing', device: 'mobile', lcp_ms: 2100, inp_ms: 180, cls: '0.050' });
+    expect(await rows('store_searches', ctx.workspace.id)).toMatchObject([{ query: 'linen shirt', results: 0 }]);
+    expect(await db.AnalyticsEvent.count({ where: { workspaceId: ctx.workspace.id } })).toBe(0);
+    expect(await db.AnalyticsSession.count({ where: { workspaceId: ctx.workspace.id } })).toBe(0);
+  });
+
+  it('go beside the events they came with, and a broken reading is dropped', async () => {
+    const ctx = await setup();
+    await ctx.post(
+      batch({
+        events: [
+          { name: 'page_view', path: '/' },
+          { name: 'page_speed', path: '/', data: { lcp: 9e9, inp: 'x' } },
+          { name: 'search_results', data: { query: '', results: 3 } },
+          { name: 'search_results', data: { query: 'a', results: -1 } },
+        ],
+      })
+    );
+    expect(await rows('page_speed_samples', ctx.workspace.id)).toEqual([]);
+    expect(await rows('store_searches', ctx.workspace.id)).toEqual([]);
+    expect((await db.AnalyticsEvent.findAll({ where: { workspaceId: ctx.workspace.id } })).map((e) => e.eventName)).toEqual(['page_view']);
+  });
+
+  it('count in the store daily cap, and stop at it', async () => {
+    const ctx = await setup();
+    const { ingest } = require('../../src/modules/analytics/storefrontEventsService');
+    const counters = require('../../src/modules/analytics/traffic/trafficCounters');
+    const send = () => ingest(ctx.workspace.id, batch({ events: [{ name: 'page_speed', path: '/', data: { lcp: 900 } }] }), { userAgent: MOBILE_UA, guard: { ip: '1.2.3.4', country: '' } });
+    const storable = jest.spyOn(counters, 'storable').mockResolvedValueOnce(1).mockResolvedValueOnce(0);
+    try {
+      expect(await send()).toEqual({ accepted: 1 });
+      expect(await send()).toEqual({ accepted: 0 });
+    } finally {
+      storable.mockRestore();
+    }
+    expect(await rows('page_speed_samples', ctx.workspace.id)).toHaveLength(1);
+  });
+
+  it('are not kept from a browser driven by automation', async () => {
+    const ctx = await setup();
+    await ctx.post(batch({ automation: true, events: [{ name: 'page_speed', path: '/', data: { lcp: 900 } }] }));
+    expect(await rows('page_speed_samples', ctx.workspace.id)).toEqual([]);
+  });
 });
 
 describe('POST /store/:workspaceId/events', () => {

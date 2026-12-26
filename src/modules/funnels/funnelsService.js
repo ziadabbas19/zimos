@@ -150,8 +150,19 @@ async function createFunnel(workspaceId, data, req) {
   });
 }
 
+/** Every funnel with how many steps it has (`stepCount`), so the list asks once and not once per funnel. */
 async function listFunnels(workspaceId) {
-  return db.Funnel.findAll({ where: { workspaceId }, order: [['createdAt', 'ASC']] });
+  const [funnels, counts] = await Promise.all([
+    db.Funnel.findAll({ where: { workspaceId }, order: [['createdAt', 'ASC']] }),
+    db.FunnelStep.findAll({
+      where: { workspaceId },
+      attributes: ['funnelId', [db.sequelize.fn('COUNT', db.sequelize.col('id')), 'steps']],
+      group: ['funnelId'],
+      raw: true,
+    }),
+  ]);
+  const stepsOf = new Map(counts.map((row) => [row.funnelId, Number(row.steps)]));
+  return funnels.map((funnel) => ({ ...funnel.toJSON(), stepCount: stepsOf.get(funnel.id) || 0 }));
 }
 
 async function getFunnel(workspaceId, funnelId) {
@@ -371,6 +382,8 @@ async function updateStep(workspaceId, funnelId, stepId, data, req) {
   if (data.builderData !== undefined) {
     validateStepData(data.builderData, { label: `step "${step.key}"` });
     patch.builderData = data.builderData;
+    // A copied "HTML code" section gets its own copy of the code (customCode/htmlBlocks.js).
+    await require('../customCode/htmlBlocks').keepCopies(workspaceId, data.builderData);
   }
   if (data.offerId !== undefined) {
     if (data.offerId) await assertOfferUsable(workspaceId, data.offerId);
@@ -574,6 +587,8 @@ async function publishFunnel(workspaceId, funnelId, userId, note, req) {
         stampCountdowns: true,
         funnelId,
       });
+      // Each "HTML code" section goes live with its code as it is now (customCode/htmlBlocks.js).
+      step.builderData = await require('../customCode/htmlBlocks').stampForPublish(workspaceId, step.builderData, { transaction: t });
     }
     const edges = toSnapshotEdges(edgeRows);
 
@@ -639,6 +654,7 @@ async function publishFunnel(workspaceId, funnelId, userId, note, req) {
     );
 
     await funnel.update({ status: 'published', publishedRevisionId: revision.id }, { transaction: t });
+    await require('../customCode/htmlBlocks').dropUnused(workspaceId, { transaction: t });
 
     await recordAudit({
       workspaceId,
@@ -765,6 +781,8 @@ async function resolveStepPayload(workspaceId, snapshot, stepKey, session = null
         priceAmount: offer.priceAmount,
         currency: offer.currency,
         badge: offer.badge,
+        // So the step reads this one product, not the catalogue, for its photo and options.
+        productId: offer.productId,
         lines: (offer.lines || []).map((l) => ({ variantId: l.variantId, quantity: l.quantity })),
         // The real countdown (offers/offerCountdown.js): from when the session reached this step.
         countdownMinutes: offer.countdownMinutes || null,

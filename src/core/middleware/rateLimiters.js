@@ -48,7 +48,7 @@ const generalLimiter = rateLimit({
   // The public storefront API is limited per shopper by storefrontLimiter,
   // which marks the requests it handled. Counting them again here, by IP,
   // would put every shopper behind our storefront server back in one bucket.
-  skip: (req) => skip() || req.rateLimitScope === 'storefront' || req.rateLimitScope === 'carrier_webhook' || req.rateLimitScope === 'payment_webhook' || req.rateLimitScope === 'delivery_webhook',
+  skip: (req) => skip() || req.rateLimitScope === 'storefront' || req.rateLimitScope === 'carrier_webhook' || req.rateLimitScope === 'payment_webhook' || req.rateLimitScope === 'delivery_webhook' || req.rateLimitScope === 'mcp',
   // Per signed-in user, else the client IP (core/middleware/clientIp.js).
   keyGenerator: userOrIpKey,
   handler,
@@ -575,6 +575,32 @@ const productBulkDeleteLimiter = createUserLimiter({
 });
 
 /*
+ * A question to the dashboard's assistant (POST /workspaces/:ws/assistant):
+ * each one is paid for. Per signed-in user, under the store's daily limit.
+ */
+const ASSISTANT_QUESTIONS_PER_MINUTE = 10;
+
+const assistantLimiter = createUserLimiter({
+  prefix: 'assistant',
+  windowMs: 60 * 1000,
+  max: ASSISTANT_QUESTIONS_PER_MINUTE,
+  skip,
+});
+
+/*
+ * A pasted share link (GET /workspaces/:ws/video-link): each one asks another
+ * site where it leads. Per signed-in user.
+ */
+const VIDEO_LINKS_PER_MINUTE = 20;
+
+const videoLinkLimiter = createUserLimiter({
+  prefix: 'video-link',
+  windowMs: 60 * 1000,
+  max: VIDEO_LINKS_PER_MINUTE,
+  skip,
+});
+
+/*
  * Carrier status webhooks (POST /webhooks/carriers/:code/:token). Every
  * merchant's Bosta pushes arrive from Bosta's servers, so a per-IP limit would
  * put all merchants in one bucket; each merchant's webhook token gets its own.
@@ -740,6 +766,25 @@ function createEmailSignupLimiters({ perIpPerMinute, perStorePerMinute, skip: sk
   };
 }
 
+/*
+ * AI assistants (POST /mcp, modules/mcp). Claude's and ChatGPT's servers call
+ * for every store from the same few addresses, so a limit per IP would put all
+ * merchants in one bucket. Each key has its own limit (apiKeys/apiKeyAuth);
+ * here only the calls that FAILED are counted per IP, so nobody can sit and
+ * guess keys. The OAuth paths under /mcp keep the general limit and their own.
+ */
+function createMcpLimiter({ max, windowMs, skip: skipAll = () => false }) {
+  const failures = createWebhookFailureLimiter({ prefix: 'mcp-failed', max, windowMs, skip: skipAll });
+  return (req, res, next) => {
+    if (!env.mcp.enabled || req.path !== '/') return next();
+    req.rateLimitScope = 'mcp';
+    return failures(req, res, next);
+  };
+}
+
+const mcpLimiter = createMcpLimiter({ max: env.mcp.failuresPerIp, windowMs: env.rateLimit.windowMs, skip });
+const mcpOauthLimiter = createIpMinuteLimiter('mcp-oauth', 60, { skip });
+
 const emailSignupLimiters = createEmailSignupLimiters({ perIpPerMinute: 5, perStorePerMinute: 120, skip });
 
 module.exports = {
@@ -749,6 +794,9 @@ module.exports = {
   createEmailSignupLimiters,
   emailSignupLimiters,
   deliveryWebhookLimiter,
+  createMcpLimiter,
+  mcpLimiter,
+  mcpOauthLimiter,
   carrierWebhookLimiter,
   paymentWebhookLimiter,
   paymentWebhookKey,
@@ -788,5 +836,7 @@ module.exports = {
   paymentProofLimiter,
   PRODUCT_BULK_DELETES_PER_MINUTE,
   productBulkDeleteLimiter,
+  videoLinkLimiter,
+  assistantLimiter,
   createUserLimiter,
 };

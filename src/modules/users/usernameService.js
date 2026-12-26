@@ -48,8 +48,8 @@ async function suggestFor(email, { transaction } = {}) {
 }
 
 /**
- * Sets the signed-in user's username. The first choice (an account made
- * through Google has none yet) is free; after that, one change per
+ * Sets the signed-in user's username. The first choice (an older
+ * account made through Google may have none) is free; after that, one change per
  * CHANGE_INTERVAL_DAYS. The old name is released at once. 409 USERNAME_TAKEN
  * when someone else has it — including when they took it a moment ago
  * (the unique index decides).

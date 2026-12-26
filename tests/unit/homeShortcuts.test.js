@@ -46,6 +46,7 @@ describe('the catalogue', () => {
         'analytics',
         'web_analytics',
         'website',
+        'store_pages',
         'store_settings',
         'confirmation_queue',
         'lost_orders',
@@ -58,8 +59,8 @@ describe('the catalogue', () => {
     );
   });
 
-  it('keeps the default row exactly as Home always had it, in its order', () => {
-    expect(DEFAULT_HOME_SHORTCUTS).toEqual(['new_order', 'add_product', 'confirmation_queue', 'orders', 'lost_orders', 'discounts', 'website', 'store_settings']);
+  it('leads the default row with what builds the store', () => {
+    expect(DEFAULT_HOME_SHORTCUTS).toEqual(['add_product', 'funnels', 'discounts', 'store_settings', 'new_order', 'orders', 'confirmation_queue', 'lost_orders']);
     for (const id of DEFAULT_HOME_SHORTCUTS) expect(HOME_SHORTCUT_IDS).toContain(id);
     expect(DEFAULT_HOME_SHORTCUTS.length).toBeLessThanOrEqual(MAX_HOME_SHORTCUTS);
     expect(MAX_HOME_SHORTCUTS).toBe(12);
@@ -77,11 +78,11 @@ describe('the catalogue', () => {
 describe('what each role gets by default', () => {
   // What the row's old filter (the side menu's rule for each page) left for each system role.
   const EXPECTED = {
-    owner: ['new_order', 'add_product', 'confirmation_queue', 'orders', 'lost_orders', 'discounts', 'website', 'store_settings'],
-    workspace_manager: ['new_order', 'add_product', 'confirmation_queue', 'orders', 'lost_orders', 'discounts', 'website', 'store_settings'],
-    editor: ['add_product', 'website', 'store_settings'],
-    order_operator: ['new_order', 'add_product', 'confirmation_queue', 'orders', 'lost_orders'],
-    confirmation_agent: ['new_order', 'confirmation_queue', 'orders', 'lost_orders'],
+    owner: ['add_product', 'funnels', 'discounts', 'store_settings', 'new_order', 'orders', 'confirmation_queue', 'lost_orders'],
+    workspace_manager: ['add_product', 'funnels', 'discounts', 'store_settings', 'new_order', 'orders', 'confirmation_queue', 'lost_orders'],
+    editor: ['add_product', 'funnels', 'store_settings'],
+    order_operator: ['add_product', 'new_order', 'orders', 'confirmation_queue', 'lost_orders'],
+    confirmation_agent: ['new_order', 'orders', 'confirmation_queue', 'lost_orders'],
     accountant: ['new_order', 'orders', 'lost_orders'],
   };
 

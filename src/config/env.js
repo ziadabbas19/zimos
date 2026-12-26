@@ -550,7 +550,7 @@ const env = {
   // store whose subscription lapsed, or a pay-per-order store that cannot pay
   // the next fee, keeps selling, but its new orders' customer details are
   // hidden until it renews or tops up; the pay-per-order fee is taken once
-  // when an order is confirmed instead of when it is placed. Off unless
+  // from every order that comes in, confirmed or not, and kept. Off unless
   // exactly "true"; off, nothing is hidden and the fee is charged as before.
   // Under NODE_ENV=test it starts off whatever the .env says; a test that
   // needs it sets it here.
@@ -635,6 +635,18 @@ const env = {
     enabled: process.env.NODE_ENV !== 'test' && process.env.AI_ENABLED === 'true',
     provider: (process.env.AI_PROVIDER || '').trim(),
     dailyLimit: /^\d+$/.test((process.env.AI_DAILY_LIMIT || '').trim()) ? parseInt(process.env.AI_DAILY_LIMIT, 10) : 50,
+  },
+
+  // The dashboard's assistant (modules/assistant): the help chat answered by
+  // Claude, which reads the store for the member who asks. Off unless
+  // ASSISTANT_ENABLED is exactly "true": off, its route answers 404 and the
+  // chat answers from its written guides alone. The key is Anthropic's own
+  // variable, ANTHROPIC_API_KEY, read by their SDK and never by us. Every
+  // question is paid for: ASSISTANT_DAILY_LIMIT caps one store's per UTC day.
+  assistant: {
+    enabled: process.env.NODE_ENV !== 'test' && process.env.ASSISTANT_ENABLED === 'true',
+    model: (process.env.ASSISTANT_MODEL || '').trim() || 'claude-opus-5-5',
+    dailyLimit: /^\d+$/.test((process.env.ASSISTANT_DAILY_LIMIT || '').trim()) ? parseInt(process.env.ASSISTANT_DAILY_LIMIT, 10) : 50,
   },
 
   // How the backend recognises our own Next.js storefront server. The secret is
@@ -1092,6 +1104,16 @@ const env = {
     // and the kitchen status (publicApi/acceptedOrdersFeed.js). Off: those
     // routes answer 404, as before they existed.
     ack: process.env.NODE_ENV !== 'test' && process.env.PUBLIC_API_ACK_ENABLED === 'true',
+  },
+
+  // AI assistants (modules/mcp): Claude, ChatGPT and the like connected to a
+  // store over the Model Context Protocol. Off unless exactly "true": every
+  // route answers 404. Under NODE_ENV=test it starts off and a test sets it.
+  mcp: {
+    enabled: process.env.NODE_ENV !== 'test' && process.env.MCP_ENABLED === 'true',
+    // Requests that failed (a wrong or missing key) one address may send per
+    // window. The assistants' own servers share theirs across every store.
+    failuresPerIp: intInRange(process.env.MCP_FAILURES_PER_IP, 300, 1, 100000),
   },
 
   // Merchant courier accounts (modules/shipping/carriers). The key encrypts

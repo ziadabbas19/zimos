@@ -39,8 +39,12 @@ const { DESTINATION_INDEPENDENT, RULES, settingsPriceShipping } = require('./shi
  *                        `deliveryMethod`, `deliveryZoneId` and
  *                        `shippingOption` (the checkout's choices) price the
  *                        fee free shipping is worth, as the order will.
+ *
+ * `workspace`: the store's row, already read for the request; read once here
+ * when the caller has none.
  */
-async function quote(workspaceId, { country, region, items, funnelId = null, discountCode = null, deliveryMethod = null, deliveryZoneId = null, shippingOption = null }) {
+async function quote(workspaceId, { country, region, items, funnelId = null, discountCode = null, deliveryMethod = null, deliveryZoneId = null, shippingOption = null, workspace: known = null }) {
+  const workspace = known || (await db.Workspace.findByPk(workspaceId));
   const lines = [];
   // A combo (modules/combos) weighs, ships and costs what its products do, at the combo's price.
   const combos = require('../combos/comboPricing');
@@ -65,6 +69,7 @@ async function quote(workspaceId, { country, region, items, funnelId = null, dis
     productLines: lines.map((l) => l.shippingRule),
     // A funnel's checkout: its shipping group (funnels/funnelShipping.js).
     funnelId,
+    workspace,
   };
   const shipping = await calculateShippingAmount(workspaceId, shippingArgs);
   const shippingOptions = require('./shippingOptions');
@@ -72,7 +77,7 @@ async function quote(workspaceId, { country, region, items, funnelId = null, dis
   const result = {
     pricingMode: shipping.pricingMode,
     // The choices the shopper has (standard first), with their amounts; [] = none (shippingOptions.js).
-    options: await shippingOptions.quoteOptions(workspaceId, shipping),
+    options: await shippingOptions.quoteOptions(workspaceId, shipping, workspace),
     amount: Number(shipping.amount),
     currency: lines[0].currency,
     subtotal,
@@ -82,7 +87,7 @@ async function quote(workspaceId, { country, region, items, funnelId = null, dis
     // automaticDiscount (what a no-code discount will take off) and
     // minimumOrder (the store's minimum and how far these items are from it).
     // A product- or collection-limited automatic discount counts its covered lines only.
-    ...(await require('../discounts/couponExtras').quoteExtras(workspaceId, { subtotal, productIds: lines.map((l) => l.productId), lines })),
+    ...(await require('../discounts/couponExtras').quoteExtras(workspaceId, { subtotal, productIds: lines.map((l) => l.productId), lines, workspace })),
     weightGrams: shipping.weightGrams,
     weightEstimated: shipping.weightEstimated,
     tier: shipping.tier,
@@ -92,7 +97,7 @@ async function quote(workspaceId, { country, region, items, funnelId = null, dis
     governorate: shipping.governorate,
     freeShipping: shipping.freeShipping,
     destinationRequired: !DESTINATION_INDEPENDENT.includes(shipping.rule),
-    configured: await pricesShipping(workspaceId, shipping),
+    configured: await pricesShipping(workspace, shipping),
     // What these lines sell below their compare-at price, plus what bundles and
     // combos took off them: the cart's "you saved", for every store whether or
     // not it gives rewards (the rewards' `savedAmount` adds the reward and code).
@@ -111,7 +116,7 @@ async function quote(workspaceId, { country, region, items, funnelId = null, dis
             productLines: lines.map((l) => (l.shippingRule ? { ...l.shippingRule, mode: 'free', extraAmount: null } : l.shippingRule)),
           })
         : shipping;
-      const option = shippingOption ? (await shippingOptions.quoteOptions(workspaceId, priced)).find((o) => o.key === shippingOption) : null;
+      const option = shippingOption ? (await shippingOptions.quoteOptions(workspaceId, priced, workspace)).find((o) => o.key === shippingOption) : null;
       return { shipping: priced, amount: option ? Number(option.amount) : Number(priced.amount), destinationIndependent: DESTINATION_INDEPENDENT.includes(priced.rule) };
     };
     const rewarded = await require('../cartRewards/cartRewardCheckout').forQuote(workspaceId, {
@@ -129,7 +134,7 @@ async function quote(workspaceId, { country, region, items, funnelId = null, dis
       if (rewarded.shippingFree) {
         const free = rewarded.shippingFree.shipping;
         Object.assign(result, {
-          options: await shippingOptions.quoteOptions(workspaceId, free),
+          options: await shippingOptions.quoteOptions(workspaceId, free, workspace),
           amount: Number(free.amount),
           rule: free.rule,
           baseAmount: Number(free.baseAmount),
@@ -144,12 +149,11 @@ async function quote(workspaceId, { country, region, items, funnelId = null, dis
   return result;
 }
 
-async function pricesShipping(workspaceId, shipping) {
+async function pricesShipping(workspace, shipping) {
   if (shipping.rule === RULES.OFFER_OVERRIDE || shipping.rule === RULES.ALL_ITEMS_FREE) return true;
   if (shipping.extraFeesAmount > 0) return true;
-  const workspace = await db.Workspace.findByPk(workspaceId, { attributes: ['id', 'settings'] });
   if (settingsPriceShipping(workspace && workspace.settings)) return true;
-  return (await db.ShippingZone.count({ where: { workspaceId, isActive: true } })) > 0;
+  return (await db.ShippingZone.count({ where: { workspaceId: workspace.id, isActive: true } })) > 0;
 }
 
 module.exports = { quote };

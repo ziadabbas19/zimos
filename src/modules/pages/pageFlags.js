@@ -46,14 +46,10 @@ async function assertPageActive(websiteId, path) {
 async function publicNavPages(workspaceId) {
   const website = await db.Website.findOne({
     where: { workspaceId, status: 'published', publishedRevisionId: { [Op.ne]: null } },
+    attributes: ['id', 'publishedRevisionId'],
     order: [['updatedAt', 'DESC']],
   });
   if (!website) return [];
-  const revision = await db.WebsiteRevision.findOne({
-    where: { id: website.publishedRevisionId, websiteId: website.id },
-  });
-  const snapPages = revision && revision.snapshot && Array.isArray(revision.snapshot.pages) ? revision.snapshot.pages : [];
-  if (snapPages.length === 0) return [];
 
   const rows = await db.WebsitePage.findAll({
     where: {
@@ -64,9 +60,22 @@ async function publicNavPages(workspaceId) {
     attributes: ['path', 'showInHeader', 'showInFooter'],
     order: [['menuOrder', 'ASC NULLS LAST'], ['path', 'ASC']],
   });
+  const listed = rows.filter((r) => r.path !== '/');
+  if (listed.length === 0) return [];
+  // The titles alone, taken in the database: the snapshot holds the whole published site, every page's content with it.
+  const snapPages = await db.sequelize.query(
+    `SELECT p.page->>'path' AS path, p.page->>'title' AS title
+       FROM website_revisions r
+       CROSS JOIN LATERAL jsonb_array_elements(
+         CASE WHEN jsonb_typeof(r.snapshot->'pages') = 'array' THEN r.snapshot->'pages' ELSE '[]'::jsonb END
+       ) WITH ORDINALITY AS p(page, n)
+      WHERE r.id = :revisionId AND r.website_id = :websiteId
+      ORDER BY p.n`,
+    { replacements: { revisionId: website.publishedRevisionId, websiteId: website.id }, type: db.Sequelize.QueryTypes.SELECT }
+  );
   const titles = new Map(snapPages.map((p) => [p.path, p.title]));
-  return rows
-    .filter((r) => r.path !== '/' && titles.has(r.path))
+  return listed
+    .filter((r) => titles.has(r.path))
     .map((r) => ({
       path: r.path,
       title: titles.get(r.path),

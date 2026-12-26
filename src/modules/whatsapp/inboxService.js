@@ -58,16 +58,18 @@ async function listConversations(workspaceId, userId, { status, assigned, unread
     where[Op.or] = [...(digits ? [{ phoneNormalized: { [Op.iLike]: `%${digits}%` } }] : []), { customerName: { [Op.iLike]: `%${search}%` } }];
   }
   if (before) where.lastMessageAt = { [Op.lt]: new Date(before) };
-  const rows = await db.WhatsappConversation.findAll({ where, order: [['lastMessageAt', 'DESC NULLS LAST']], limit });
+  const [rows, [counts]] = await Promise.all([
+    db.WhatsappConversation.findAll({ where, order: [['lastMessageAt', 'DESC NULLS LAST']], limit }),
+    // Every badge counts open conversations: the closed ones, most of an old store's, are not read (whatsapp_conversations_open_idx).
+    db.sequelize.query(
+      `SELECT COUNT(*)::int AS open,
+              COUNT(*) FILTER (WHERE assigned_to_user_id = :userId)::int AS mine,
+              COUNT(*) FILTER (WHERE unread_count > 0)::int AS unread
+         FROM whatsapp_conversations WHERE workspace_id = :workspaceId AND status = 'open'`,
+      { replacements: { workspaceId, userId }, type: QueryTypes.SELECT }
+    ),
+  ]);
   const assignees = await usersById(rows.map((c) => c.assignedToUserId));
-
-  const [counts] = await db.sequelize.query(
-    `SELECT COUNT(*) FILTER (WHERE status = 'open')::int AS open,
-            COUNT(*) FILTER (WHERE status = 'open' AND assigned_to_user_id = :userId)::int AS mine,
-            COUNT(*) FILTER (WHERE status = 'open' AND unread_count > 0)::int AS unread
-       FROM whatsapp_conversations WHERE workspace_id = :workspaceId`,
-    { replacements: { workspaceId, userId }, type: QueryTypes.SELECT }
-  );
 
   return {
     conversations: rows.map((c) => conversationView(c, assignees)),

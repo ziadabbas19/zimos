@@ -51,6 +51,8 @@ const STORE_ENTITIES = new Set([
   'TaxRate',
   'TrackingPixel',
   'WorkspaceCustomCode',
+  // The code behind an "HTML code" section (customCode/htmlBlocks.js).
+  'HtmlBlock',
   'Domain',
   'Translation',
   'Media',

@@ -37,6 +37,13 @@ const shared = {
   isActive: Joi.boolean(),
 };
 
+const newPixel = Joi.object({
+  platform: Joi.string().valid(...PLATFORM_NAMES).required(),
+  pixelId: pixelId.required(),
+  capiToken: token,
+  ...shared,
+});
+
 module.exports = {
   list: { params: Joi.object(workspaceParam) },
   updateSettings: {
@@ -54,12 +61,11 @@ module.exports = {
   },
   create: {
     params: Joi.object(workspaceParam),
-    body: Joi.object({
-      platform: Joi.string().valid(...PLATFORM_NAMES).required(),
-      pixelId: pixelId.required(),
-      capiToken: token,
-      ...shared,
-    }),
+    body: newPixel,
+  },
+  createMany: {
+    params: Joi.object(workspaceParam),
+    body: Joi.object({ pixels: Joi.array().items(newPixel).min(1).max(50).required() }),
   },
   update: {
     params: pixelParams,

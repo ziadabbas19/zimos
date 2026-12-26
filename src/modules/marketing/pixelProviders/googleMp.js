@@ -2,6 +2,7 @@
 
 const crypto = require('crypto');
 const { AppError } = require('../../../core/errors/AppError');
+const { adFetch } = require('./adFetch');
 
 /**
  * GA4 Measurement Protocol — server-side "purchase" event. Confirmed against
@@ -48,7 +49,7 @@ function pseudoClientId(orderId) {
 async function call(measurementId, apiSecret, body) {
   let res;
   try {
-    res = await fetch(`${base()}?measurement_id=${encodeURIComponent(measurementId)}&api_secret=${encodeURIComponent(apiSecret)}`, {
+    res = await adFetch(`${base()}?measurement_id=${encodeURIComponent(measurementId)}&api_secret=${encodeURIComponent(apiSecret)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),

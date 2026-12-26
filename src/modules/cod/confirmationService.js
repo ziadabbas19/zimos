@@ -458,8 +458,8 @@ async function assertMayWorkFromOrder(task, req, transaction) {
  * claiming first. Refused while another agent holds a live lock on the task —
  * they may be on the phone with the customer right now.
  */
-async function confirmFromOrder(workspaceId, orderId, { notes, channel }, req) {
-  return db.sequelize.transaction(async (transaction) => {
+async function confirmFromOrder(workspaceId, orderId, { notes, channel }, req, outer = null) {
+  const run = async (transaction) => {
     const order = await db.Order.findOne({ where: { id: orderId, workspaceId }, transaction, lock: transaction.LOCK.UPDATE });
     if (!order) throw new NotFoundError('Order');
     assertOrderOpen(order);
@@ -475,7 +475,8 @@ async function confirmFromOrder(workspaceId, orderId, { notes, channel }, req) {
 
     await applyOutcome(task, order, { outcome: 'confirmed', notes, channel, source: 'order_page' }, req, transaction);
     return loadTask(workspaceId, task.id, transaction);
-  });
+  };
+  return outer ? run(outer) : db.sequelize.transaction(run);
 }
 
 /**

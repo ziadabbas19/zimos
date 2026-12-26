@@ -24,6 +24,7 @@ const orderLock = require('../orders/orderLock');
  *   conversion rate   orders ÷ sessions
  *   confirmation rate confirmed COD orders ÷ COD orders
  *   delivery rate     delivered ÷ orders that left with a courier
+ *   orders fulfilled  the orders of the range that left with a courier
  *   return rate       returned or failed ÷ orders that left with a courier
  *
  * Rates are percentages with one decimal (`rate()` of analyticsService).
@@ -68,9 +69,24 @@ function resolveWindow({ from, to } = {}) {
   return { start, end };
 }
 
-/** The window before this one (same length), or the same dates a year earlier. */
-function previousWindow({ start, end }, compare) {
+/**
+ * What the window is compared with:
+ *
+ *   previous      the whole days before it. A window that ends now is moved
+ *                 back by whole days, so today until 3 pm is read against
+ *                 yesterday until 3 pm, not against yesterday evening.
+ *   year          the same dates a year earlier
+ *   year_weekday  52 weeks earlier, so a Friday is read against a Friday
+ *   custom        the dates the merchant picked (compareFrom, compareTo)
+ *   none          nothing
+ */
+const COMPARES = ['previous', 'year', 'year_weekday', 'custom', 'none'];
+
+function previousWindow({ start, end }, compare, { compareFrom, compareTo } = {}) {
   if (compare === 'none') return null;
+  if (compare === 'custom') return resolveWindow({ from: compareFrom, to: compareTo });
+  const back = (days) => ({ start: new Date(start.getTime() - days * DAY_MS), end: new Date(end.getTime() - days * DAY_MS) });
+  if (compare === 'year_weekday') return back(364);
   if (compare === 'year') {
     const shift = (d) => {
       const copy = new Date(d);
@@ -79,8 +95,7 @@ function previousWindow({ start, end }, compare) {
     };
     return { start: shift(start), end: shift(end) };
   }
-  const span = end.getTime() - start.getTime();
-  return { start: new Date(start.getTime() - span), end: start };
+  return back(Math.ceil((end.getTime() - start.getTime()) / DAY_MS));
 }
 
 /** Bucket size for the charts when the caller does not pick one. */
@@ -114,6 +129,8 @@ function windowSql(workspaceId, { start, end }, tz) {
            round(o.discount_amount * ${fx}) AS discount,
            round(o.shipping_amount * ${fx}) AS shipping,
            round(o.amount_refunded * ${fx}) AS refunded,
+           round(o.tax_amount * ${fx}) AS tax,
+           o.source AS channel,
            (o.cancelled_at IS NULL AND o.confirmation_state <> 'rejected') AS live,
            ${STAGE_SQL} AS stage,
            ${GOVERNORATE_SQL} AS governorate,
@@ -123,7 +140,8 @@ function windowSql(workspaceId, { start, end }, tz) {
        AND ${countsAsSaleSql('o')}`;
   const EVENTS = `
     SELECT coalesce(e.session_id, e.visitor_id) AS sid, e.id, e.event_name, e.metadata, e.created_at,
-           e.order_id, e.source, e.medium, e.referrer_domain, e.url_path, e.landing_page, e.session_id
+           e.order_id, e.source, e.medium, e.referrer_domain, e.url_path, e.landing_page, e.session_id,
+           e.visitor_id, e.url_query, e.campaign
       FROM analytics_events e
      WHERE e.workspace_id = :workspaceId AND e.created_at >= :start AND e.created_at < :end`;
   // One row per session: where it came from, where it landed, on what device.
@@ -144,6 +162,9 @@ function windowSql(workspaceId, { start, end }, tz) {
   return { run, ORDERS, EVENTS, FIRSTS, BOUGHT };
 }
 
+/** The parcels that reached an end: arrived, or came back (or could not be delivered). */
+const ended = (r) => toNumber(r.delivered) + toNumber(r.returned);
+
 const delivery = (r) => ({
   orders: toNumber(r.orders),
   codOrders: toNumber(r.cod_orders),
@@ -153,15 +174,18 @@ const delivery = (r) => ({
   returned: toNumber(r.returned),
   sales: toNumber(r.sales),
   deliveredSales: toNumber(r.delivered_sales),
-  confirmationRate: rate(toNumber(r.confirmed), toNumber(r.cod_orders)),
-  deliveryRate: rate(toNumber(r.delivered), toNumber(r.shipped)),
-  returnRate: rate(toNumber(r.returned), toNumber(r.shipped)),
+  // Out of the calls that ended and the parcels that ended, as the Orders page
+  // counts them: one still waiting or on its way is not a no.
+  confirmationRate: rate(toNumber(r.confirmed), toNumber(r.decided)),
+  deliveryRate: rate(toNumber(r.delivered), ended(r)),
+  returnRate: rate(toNumber(r.returned), ended(r)),
 });
 
 const DELIVERY_AGG = `
       count(*) AS orders,
       count(*) FILTER (WHERE payment_method = 'cod') AS cod_orders,
       count(*) FILTER (WHERE payment_method = 'cod' AND confirmation_state = 'confirmed') AS confirmed,
+      count(*) FILTER (WHERE payment_method = 'cod' AND (confirmation_state = 'confirmed' OR NOT live)) AS decided,
       count(*) FILTER (WHERE stage IN ${SHIPPED_STAGES}) AS shipped,
       count(*) FILTER (WHERE stage = 'delivered') AS delivered,
       count(*) FILTER (WHERE stage IN ('returned', 'delivery_failed')) AS returned,
@@ -179,7 +203,8 @@ async function salesTotals(sql) {
              coalesce(sum(subtotal) FILTER (WHERE live), 0) AS gross,
              coalesce(sum(discount) FILTER (WHERE live), 0) AS discounts,
              coalesce(sum(refunded) FILTER (WHERE live), 0) AS refunds,
-             coalesce(sum(shipping) FILTER (WHERE live), 0) AS shipping
+             coalesce(sum(shipping) FILTER (WHERE live), 0) AS shipping,
+             coalesce(sum(tax) FILTER (WHERE live), 0) AS taxes
         FROM ord`),
     run(`
       WITH ev AS (${EVENTS})
@@ -222,6 +247,8 @@ async function salesTotals(sql) {
   const gross = toNumber(o.gross);
   const discounts = toNumber(o.discounts);
   const refunds = toNumber(o.refunds);
+  const shipping = toNumber(o.shipping);
+  const taxes = toNumber(o.taxes);
   const sessions = toNumber(e.sessions);
   const newCustomers = toNumber(customers.new_customers);
   const returningCustomers = toNumber(customers.returning_customers);
@@ -232,12 +259,17 @@ async function salesTotals(sql) {
       orders: d.orders,
       averageOrderValue: liveOrders > 0 ? Math.round(d.sales / liveOrders) : 0,
       sessions,
-      conversionRate: rate(d.orders, sessions),
+      // Visits that ended in an order; one taken by phone or at the till had no visit.
+      conversionRate: rate(toNumber(e.purchase_sessions), sessions),
       grossSales: gross,
       discounts,
       refunds,
       netSales: gross - discounts - refunds,
-      shipping: toNumber(o.shipping),
+      shipping,
+      taxes,
+      // What the order's own columns do not name: a cash-on-delivery fee, gift wrapping.
+      otherCharges: d.sales - (gross - discounts + shipping + taxes),
+      ordersFulfilled: d.shipped,
       unitsSold: toNumber(items.units),
       deliveredSales: d.deliveredSales,
       confirmationRate: d.confirmationRate,
@@ -281,18 +313,34 @@ async function salesSeries(sql, unit) {
                   count(*) AS orders,
                   count(*) FILTER (WHERE live) AS live_orders,
                   coalesce(sum(total) FILTER (WHERE live), 0) AS sales,
+                  coalesce(sum(subtotal) FILTER (WHERE live), 0) AS gross,
+                  count(*) FILTER (WHERE stage IN ${SHIPPED_STAGES}) AS shipped,
                   coalesce(sum(total) FILTER (WHERE stage = 'delivered'), 0) AS delivered_sales
              FROM ord GROUP BY 1),
          e AS (
-           SELECT date_trunc(:unit, created_at AT TIME ZONE :tz) AS b, count(DISTINCT sid) AS sessions
-             FROM ev GROUP BY 1)
+           SELECT date_trunc(:unit, created_at AT TIME ZONE :tz) AS b, count(DISTINCT sid) AS sessions,
+                  count(DISTINCT sid) FILTER (WHERE event_name = 'purchase') AS purchase_sessions
+             FROM ev GROUP BY 1),
+         -- As the KPI counts them, a bucket at a time: returning = ordered before this one began.
+         c AS (
+           SELECT t.b, count(*) AS buyers, count(*) FILTER (WHERE f.first_b < t.b) AS returning_buyers
+             FROM (SELECT DISTINCT date_trunc(:unit, created_at AT TIME ZONE :tz) AS b, customer_id
+                     FROM ord WHERE customer_id IS NOT NULL) t
+             JOIN LATERAL (
+               SELECT date_trunc(:unit, min(x.created_at) AT TIME ZONE :tz) AS first_b FROM orders x
+                WHERE x.workspace_id = :workspaceId AND x.customer_id = t.customer_id
+             ) f ON TRUE
+            GROUP BY 1)
     SELECT to_char(buckets.b, 'YYYY-MM-DD"T"HH24:MI') AS bucket,
            coalesce(o.orders, 0) AS orders, coalesce(o.live_orders, 0) AS live_orders,
            coalesce(o.sales, 0) AS sales, coalesce(o.delivered_sales, 0) AS delivered_sales,
-           coalesce(e.sessions, 0) AS sessions
+           coalesce(o.gross, 0) AS gross, coalesce(o.shipped, 0) AS shipped,
+           coalesce(e.sessions, 0) AS sessions, coalesce(e.purchase_sessions, 0) AS purchase_sessions,
+           coalesce(c.buyers, 0) AS buyers, coalesce(c.returning_buyers, 0) AS returning_buyers
       FROM buckets
       LEFT JOIN o ON o.b = buckets.b
       LEFT JOIN e ON e.b = buckets.b
+      LEFT JOIN c ON c.b = buckets.b
      ORDER BY buckets.b`,
     { unit, step: `1 ${unit}` }
   );
@@ -304,11 +352,14 @@ async function salesSeries(sql, unit) {
     return {
       bucket: r.bucket,
       sales,
+      grossSales: toNumber(r.gross),
       deliveredSales: toNumber(r.delivered_sales),
       orders,
+      ordersFulfilled: toNumber(r.shipped),
       sessions,
       averageOrderValue: liveOrders > 0 ? Math.round(sales / liveOrders) : 0,
-      conversionRate: rate(orders, sessions),
+      conversionRate: rate(toNumber(r.purchase_sessions), sessions),
+      returningCustomerRate: rate(toNumber(r.returning_buyers), toNumber(r.buyers)),
     };
   });
 }
@@ -385,7 +436,7 @@ async function getSalesReport(workspaceId, query = {}) {
   const ctx = await context(workspaceId, query);
   const compare = query.compare || 'previous';
   const unit = UNITS.includes(query.unit) ? query.unit : autoUnit(ctx.window);
-  const before = previousWindow(ctx.window, compare);
+  const before = previousWindow(ctx.window, compare, query);
   const now = windowSql(workspaceId, ctx.window, ctx.tz);
   const prev = before ? windowSql(workspaceId, before, ctx.tz) : null;
 
@@ -427,7 +478,6 @@ async function getProductsReport(workspaceId, query = {}) {
                     coalesce(sum(i.line_total_amount), 0) AS sales,
                     coalesce(sum(i.quantity) FILTER (WHERE ord.stage = 'delivered'), 0) AS delivered_units,
                     coalesce(sum(i.quantity) FILTER (WHERE ord.stage IN ('returned', 'delivery_failed')), 0) AS returned_units,
-                    coalesce(sum(i.quantity) FILTER (WHERE ord.stage IN ${SHIPPED_STAGES}), 0) AS shipped_units,
                     coalesce(sum((i.line_total_amount - coalesce(i.unit_cost_amount, 0) * i.quantity)), 0) AS margin
                FROM ord JOIN order_items i ON i.order_id = ord.id
               WHERE ord.live AND i.product_id IS NOT NULL
@@ -448,8 +498,7 @@ async function getProductsReport(workspaceId, query = {}) {
              coalesce(sold.orders, 0) AS orders, coalesce(sold.units, 0) AS units,
              coalesce(sold.sales, 0) AS sales, coalesce(sold.margin, 0) AS margin,
              coalesce(sold.delivered_units, 0) AS delivered_units,
-             coalesce(sold.returned_units, 0) AS returned_units,
-             coalesce(sold.shipped_units, 0) AS shipped_units
+             coalesce(sold.returned_units, 0) AS returned_units
         FROM sold
         FULL JOIN seen ON seen.product_id = sold.product_id
         LEFT JOIN products p ON p.id = coalesce(sold.product_id, seen.product_id) AND p.workspace_id = :workspaceId
@@ -484,8 +533,8 @@ async function getProductsReport(workspaceId, query = {}) {
       margin: toNumber(r.margin),
       addToCartRate: rate(toNumber(r.carts), toNumber(r.views)),
       conversionRate: rate(toNumber(r.orders), toNumber(r.views)),
-      deliveryRate: rate(toNumber(r.delivered_units), toNumber(r.shipped_units)),
-      returnRate: rate(toNumber(r.returned_units), toNumber(r.shipped_units)),
+      deliveryRate: rate(toNumber(r.delivered_units), toNumber(r.delivered_units) + toNumber(r.returned_units)),
+      returnRate: rate(toNumber(r.returned_units), toNumber(r.delivered_units) + toNumber(r.returned_units)),
     })),
     landingPages: landings.map((r) => ({
       path: r.path,
@@ -538,19 +587,52 @@ async function getDeliveryReport(workspaceId, query = {}) {
 
 const COHORT_MONTHS = 6;
 
+// Every live order the store ever took, per customer — the lifetime view.
+const LIFETIME_ORDERS = `
+    SELECT o.customer_id, o.created_at, o.total_amount AS total
+      FROM orders o
+     WHERE o.workspace_id = :workspaceId AND o.customer_id IS NOT NULL AND ${countsAsSaleSql('o')}
+       AND o.cancelled_at IS NULL AND o.confirmation_state <> 'rejected'`;
+
+/**
+ * Customers by the month of their first order, newest `months` of them:
+ * `{ cohort, size, months }`, where months[i] is how many of them ordered i
+ * months later (months[0] is the cohort itself; a month with nobody is a hole).
+ */
+async function customerCohorts(run, months) {
+  const rows = await run(
+    `
+      WITH al AS (${LIFETIME_ORDERS}),
+           firsts AS (SELECT customer_id, date_trunc('month', min(created_at) AT TIME ZONE :tz) AS cohort FROM al GROUP BY 1),
+           active AS (
+             SELECT DISTINCT a.customer_id, date_trunc('month', a.created_at AT TIME ZONE :tz) AS month FROM al a)
+      SELECT to_char(f.cohort, 'YYYY-MM') AS cohort,
+             ((extract(year FROM a.month) - extract(year FROM f.cohort)) * 12
+               + extract(month FROM a.month) - extract(month FROM f.cohort))::int AS month_index,
+             count(DISTINCT a.customer_id) AS customers
+        FROM firsts f JOIN active a ON a.customer_id = f.customer_id
+       WHERE f.cohort >= date_trunc('month', now() AT TIME ZONE :tz) - CAST(:cohortSpan AS interval)
+       GROUP BY 1, 2
+       ORDER BY 1, 2`,
+    { cohortSpan: `${months - 1} months` }
+  );
+  const byCohort = new Map();
+  for (const r of rows) {
+    if (!byCohort.has(r.cohort)) byCohort.set(r.cohort, { cohort: r.cohort, size: 0, months: [] });
+    const row = byCohort.get(r.cohort);
+    const index = toNumber(r.month_index);
+    if (index === 0) row.size = toNumber(r.customers);
+    row.months[index] = toNumber(r.customers);
+  }
+  return Array.from(byCohort.values());
+}
+
 async function getCustomersReport(workspaceId, query = {}) {
   const ctx = await context(workspaceId, query);
   const { run, ORDERS } = windowSql(workspaceId, ctx.window, ctx.tz);
-  const sale = countsAsSaleSql('o');
-  // Every live order the store ever took, per customer — the lifetime view.
-  const ALL = `
-    SELECT o.customer_id, o.created_at, o.total_amount AS total
-      FROM orders o
-     WHERE o.workspace_id = :workspaceId AND o.customer_id IS NOT NULL AND ${sale}
-       AND o.cancelled_at IS NULL AND o.confirmation_state <> 'rejected'`;
   const [[life], top, cohorts, [window]] = await Promise.all([
     run(`
-      WITH al AS (${ALL}),
+      WITH al AS (${LIFETIME_ORDERS}),
            c AS (SELECT customer_id, count(*) AS orders, sum(total) AS spent,
                         min(created_at) AS first_at, max(created_at) AS last_at FROM al GROUP BY 1),
            second AS (
@@ -573,22 +655,7 @@ async function getCustomersReport(workspaceId, query = {}) {
        ORDER BY sales DESC, orders DESC
        LIMIT 10`),
     // Monthly cohorts by first order: how many came back in each later month.
-    run(
-      `
-      WITH al AS (${ALL}),
-           firsts AS (SELECT customer_id, date_trunc('month', min(created_at) AT TIME ZONE :tz) AS cohort FROM al GROUP BY 1),
-           active AS (
-             SELECT DISTINCT a.customer_id, date_trunc('month', a.created_at AT TIME ZONE :tz) AS month FROM al a)
-      SELECT to_char(f.cohort, 'YYYY-MM') AS cohort,
-             ((extract(year FROM a.month) - extract(year FROM f.cohort)) * 12
-               + extract(month FROM a.month) - extract(month FROM f.cohort))::int AS month_index,
-             count(DISTINCT a.customer_id) AS customers
-        FROM firsts f JOIN active a ON a.customer_id = f.customer_id
-       WHERE f.cohort >= date_trunc('month', now() AT TIME ZONE :tz) - CAST(:cohortSpan AS interval)
-       GROUP BY 1, 2
-       ORDER BY 1, 2`,
-      { cohortSpan: `${COHORT_MONTHS - 1} months` }
-    ),
+    customerCohorts(run, COHORT_MONTHS),
     run(`
       WITH ord AS (${ORDERS}),
            buyers AS (SELECT customer_id, count(*) AS orders, sum(total) FILTER (WHERE live) AS spent
@@ -606,14 +673,6 @@ async function getCustomersReport(workspaceId, query = {}) {
         ) f ON TRUE`),
   ]);
 
-  const byCohort = new Map();
-  for (const r of cohorts) {
-    if (!byCohort.has(r.cohort)) byCohort.set(r.cohort, { cohort: r.cohort, size: 0, months: [] });
-    const row = byCohort.get(r.cohort);
-    const index = toNumber(r.month_index);
-    if (index === 0) row.size = toNumber(r.customers);
-    row.months[index] = toNumber(r.customers);
-  }
   const customers = toNumber(life.customers);
   const newCustomers = toNumber(window.new_customers);
   const returningCustomers = toNumber(window.returning_customers);
@@ -650,7 +709,7 @@ async function getCustomersReport(workspaceId, query = {}) {
       })),
       { pick: (r) => r.customerId, mask: (r) => orderLock.maskFields(r, ['name']) }
     ),
-    cohorts: Array.from(byCohort.values()).map((row) => ({
+    cohorts: cohorts.map((row) => ({
       cohort: row.cohort,
       size: row.size,
       // Share of the cohort that ordered again in month 1, 2, … (month 0 is the cohort itself).
@@ -704,12 +763,12 @@ async function getInsights(workspaceId, query = {}) {
   }
 
   const total = deliveryReport.totals;
-  if (total.codOrders >= 10 && total.confirmationRate < 60) {
+  if (total.codOrders >= 10 && total.confirmationRate !== null && total.confirmationRate < 60) {
     insights.push({ key: 'low_confirmation', tone: 'bad', params: { rate: total.confirmationRate, orders: total.codOrders } });
   }
 
-  const shippedPlaces = deliveryReport.governorates.filter((g) => g.shipped >= DAY_ORDER_MIN);
-  if (total.shipped >= 10 && shippedPlaces.length >= 2) {
+  const shippedPlaces = deliveryReport.governorates.filter((g) => ended(g) >= DAY_ORDER_MIN);
+  if (ended(total) >= 10 && shippedPlaces.length >= 2) {
     const worst = shippedPlaces.slice().sort((a, b) => a.deliveryRate - b.deliveryRate)[0];
     const best = shippedPlaces.slice().sort((a, b) => b.deliveryRate - a.deliveryRate)[0];
     if (total.deliveryRate - worst.deliveryRate >= 10) {
@@ -728,7 +787,7 @@ async function getInsights(workspaceId, query = {}) {
     }
   }
 
-  const shippedCarriers = deliveryReport.carriers.filter((c) => c.shipped >= DAY_ORDER_MIN);
+  const shippedCarriers = deliveryReport.carriers.filter((c) => ended(c) >= DAY_ORDER_MIN);
   if (shippedCarriers.length >= 2) {
     const sorted = shippedCarriers.slice().sort((a, b) => b.deliveryRate - a.deliveryRate);
     const [best, worst] = [sorted[0], sorted[sorted.length - 1]];
@@ -905,6 +964,11 @@ module.exports = {
   previousWindow,
   autoUnit,
   context,
+  // Shared with the Analytics board (board/).
+  windowSql,
+  salesSeries,
+  customerCohorts,
+  COMPARES,
   csvCell,
   SHIPPED_STAGES,
   SHIPMENT_JOIN,

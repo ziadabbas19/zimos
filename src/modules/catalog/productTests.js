@@ -14,6 +14,7 @@ const { NotFoundError, ValidationError, ConflictError } = require('../../core/er
 const { recordAudit } = require('../audit/auditService');
 const { results, SPLIT_TEST_METRICS } = require('../funnels/splitTests');
 const logger = require('../../core/utils/logger');
+const { workspaceRef } = require('../../core/utils/workspaceSlug');
 
 /**
  * A/B tests on a product page (SPEC §9.6 "A/B for products"): the split-test
@@ -418,7 +419,8 @@ const schemas = {
   },
   winner: { params, body: Joi.object({ variantKey: Joi.string().trim().uppercase().pattern(/^[A-Z]$/).required() }) },
   one: { params },
-  public: { params: Joi.object({ workspaceId: uuid.required(), productId: uuid.required() }) },
+  // The storefront names the store by its slug or its id, like every public route.
+  public: { params: Joi.object({ workspaceId: workspaceRef().required(), productId: uuid.required() }) },
 };
 
 // Mounted at /api/v1/workspaces/:workspaceId/product-tests.

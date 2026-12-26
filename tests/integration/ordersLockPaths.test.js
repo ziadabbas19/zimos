@@ -80,10 +80,10 @@ describe('the rule, store by store', () => {
     expectShown(await h.getOrder(store, order.id));
   });
 
-  it('pay per order: a pending order shows while the balance can pay its fee, hides when it cannot, and a top-up opens it', async () => {
+  it('pay per order: a pending order from before the fee moved to the arrival shows while the balance can pay its fee, hides when it cannot, and a top-up opens it', async () => {
     const store = await h.payPerOrderStore({ balance: h.FEE });
-    const first = await h.placed(store);
-    const second = await h.placed(store);
+    const first = await h.placedBefore(store);
+    const second = await h.placedBefore(store);
     expectShown(await h.getOrder(store, second.id));
 
     expect((await h.confirm(store, first.id)).status).toBe(200);
@@ -97,8 +97,8 @@ describe('the rule, store by store', () => {
 
   it('pay per order: an order cancelled before it was confirmed reads like a pending one — shown while the balance can pay, hidden when it cannot, open again on a top-up', async () => {
     const store = await h.payPerOrderStore({ balance: h.FEE });
-    const cancelled = await h.placed(store);
-    const other = await h.placed(store);
+    const cancelled = await h.placedBefore(store);
+    const other = await h.placedBefore(store);
     expect((await api(store, 'post', `/orders/${cancelled.id}/cancel`).send({ reason: 'Duplicate' })).status).toBe(200);
     expectShown(await h.getOrder(store, cancelled.id));
 

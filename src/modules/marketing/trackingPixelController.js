@@ -12,6 +12,8 @@ const list = asyncHandler(async (req, res) => res.json(await service.list(wid(re
 
 const create = asyncHandler(async (req, res) => res.status(201).json({ pixel: await service.create(wid(req), req.body, req) }));
 
+const createMany = asyncHandler(async (req, res) => res.status(201).json({ pixels: await service.createMany(wid(req), req.body.pixels, req) }));
+
 const update = asyncHandler(async (req, res) =>
   res.json({ pixel: await service.update(wid(req), req.params.pixelId, req.body, req) })
 );
@@ -26,4 +28,4 @@ const getSettings = asyncHandler(async (req, res) => res.json(await purchaseTimi
 
 const updateSettings = asyncHandler(async (req, res) => res.json(await purchaseTiming.updateSettings(wid(req), req.body, req)));
 
-module.exports = { list, create, update, remove, events, sendTest, getSettings, updateSettings };
+module.exports = { list, create, createMany, update, remove, events, sendTest, getSettings, updateSettings };

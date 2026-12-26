@@ -11,8 +11,9 @@ const { publicNavPages } = require('../pages/pageFlags');
 const { publicGeneralSettings } = require('./generalSettings');
 const { resolveCatalogSettings } = require('./catalogSettings');
 const { presentStoreBump } = require('../checkout/orderBump');
-const { toPublicProduct, toPublicVariant, publicAttributes, publicInclude } = require('./publicProduct');
+const { toPublicProduct, toPublicOffer, toPublicVariant, publicAttributes, publicInclude } = require('./publicProduct');
 const productSearch = require('./productSearch');
+const { RULES } = require('../shipping/shippingRules');
 const { notHiddenSql } = require('../catalog/productPage');
 
 /**
@@ -23,7 +24,7 @@ const { notHiddenSql } = require('../catalog/productPage');
  */
 
 // Any of these asks for the search / filter / sort listing (./productSearch.js).
-const LISTING_PARAMS = ['search', 'collection', 'minPrice', 'maxPrice', 'options', 'sort', 'page', 'facets'];
+const LISTING_PARAMS = ['search', 'collection', 'minPrice', 'maxPrice', 'options', 'sort', 'page', 'facets', 'onOffer'];
 
 function wantsListing(query) {
   if (LISTING_PARAMS.some((key) => query[key] !== undefined && query[key] !== '' && query[key] !== false)) return true;
@@ -73,13 +74,16 @@ async function getProductBySlugOrId(workspaceId, idOrSlug) {
   // The product's quantity bundle, every tier priced for every variant (null when it has none).
   const bundlePricing = require('../bundles/bundlePricing');
   const bundle = (await bundlePricing.bundlesForProducts(workspaceId, [product.id])).get(product.id);
+  // "3 pieces" is not offered while only one is left.
+  const fillable = require('../inventory/sellable').fillableBy(product);
   return {
     ...publicProduct,
+    offers: (product.offers || []).filter(fillable.offer).map(toPublicOffer),
     // The website page the merchant built as this product's page (page settings → landing page), or null.
     landingPagePath: await require('../catalog/productLanding').landingPathFor(workspaceId, product.pageSettings),
     // For the "similar products" section: products sharing a collection.
     collectionIds: (await db.ProductCollection.findAll({ where: { productId: product.id }, attributes: ['collectionId'] })).map((r) => r.collectionId),
-    bundle: bundle ? bundlePricing.presentBundle(bundle, publicProduct.variants) : null,
+    bundle: bundle ? bundlePricing.presentBundle(bundle, publicProduct.variants, fillable.tier) : null,
     // Menu options: the product's active option groups and choices ([] when it has none, catalog/menuOptions.js).
     optionGroups: await require('../catalog/menuOptions').publicGroups(workspaceId, product.id),
     // A running A/B test: the page asks for this visitor's prices and pictures (catalog/productTests.js).
@@ -170,8 +174,21 @@ async function getStorefront(workspaceId) {
     // that never chose (storefront/cartSheet.js). Every store's, whatever its
     // plan, and the same for every shopper.
     cartSheet: await require('./cartSheet').publicView(w),
+    // Which of the offers with a request of their own are switched on (the
+    // newsletter form, the exit popup, the sales notifications, the cart
+    // rewards): the storefront asks for those alone. What each one shows, a
+    // coupon that may have ended included, stays its own request.
+    offersOn: await offersOn(w),
     // The browser ad-pixel IDs; the rest of settings stays private.
-    ...(await publicTracking(w.id)),
+    ...(await publicTracking(w)),
+  };
+}
+
+async function offersOn(w) {
+  return {
+    ...require('../offers/engagement').switches(w.settings),
+    exitDownsell: require('../offers/offerRules').exitDownsellOn(w.settings),
+    cartRewards: Boolean(await require('../cartRewards/cartRewardService').activeSettings(w.id)),
   };
 }
 
@@ -184,8 +201,8 @@ async function storeReviewsState(workspaceId) {
 // The browser pixels (tracking_pixels table, marketing/trackingPixelService):
 // `trackingPixels` is the full list with each pixel's scope; `tracking` keeps
 // the older one-ID-per-platform shape (the first store-wide pixel of each).
-async function publicTracking(workspaceId) {
-  const trackingPixels = await require('../marketing/trackingPixelService').publicPixels(workspaceId);
+async function publicTracking(workspace) {
+  const trackingPixels = await require('../marketing/trackingPixelService').publicPixels(workspace.id);
   const legacyKey = { meta: 'meta', tiktok: 'tiktok', snapchat: 'snapchat', google: 'googleTag' };
   const tracking = {};
   for (const p of trackingPixels) {
@@ -194,8 +211,7 @@ async function publicTracking(workspaceId) {
   }
   // on_order | on_confirmed | on_delivered — the browser pixel only reports
   // Purchase itself with on_order (marketing/purchaseTiming.js).
-  const workspace = await db.Workspace.findByPk(workspaceId, { attributes: ['settings'] });
-  const purchaseEventTiming = require('../marketing/purchaseTiming').timingOf(workspace && workspace.settings);
+  const purchaseEventTiming = require('../marketing/purchaseTiming').timingOf(workspace.settings);
   return { tracking, trackingPixels, purchaseEventTiming };
 }
 
@@ -321,7 +337,8 @@ async function trackOrder(workspaceId, phone, orderNumber) {
   const order = await db.Order.findOne({
     // (workspace_id, order_number) is unique, so customerId here is an
     // authorization check rather than part of the lookup.
-    where: { workspaceId, customerId: customer.id, orderNumber: String(orderNumber).trim().toUpperCase() },
+    // The digits alone are enough: that is what the shopper heard on the call.
+    where: { workspaceId, customerId: customer.id, orderNumber: String(orderNumber).trim().toUpperCase().replace(/^(?=\d+$)/, 'ORD-') },
     include: [
       { model: db.OrderItem, as: 'items' },
       { model: db.Shipment, as: 'shipments' },
@@ -356,6 +373,8 @@ async function presentTrackedOrder(workspaceId, order) {
     subtotalAmount: String(order.subtotalAmount),
     discountAmount: String(order.discountAmount),
     shippingAmount: String(order.shippingAmount),
+    // The store had no price for this delivery: the confirmation call settles it, so the zero is not "free".
+    shippingPending: order.confirmationState === 'pending' && (order.shippingSnapshot || {}).rule === RULES.NO_RATE,
     totalAmount: String(order.totalAmount),
     currency: order.currency,
     // The five steps with their times, whether the order stopped (cancelled,

@@ -166,6 +166,16 @@ async function sweep({ limit = 50, maxPasses = 20 } = {}) {
 const PAYMENT_FLAGS = Object.values(online.FLAGS);
 
 /**
+ * What the order page offers to give back on an order no gateway was paid for.
+ * Once it has left the store the courier or the till collects the total, often
+ * before it is marked paid here; until then only what was paid can go back.
+ */
+function offlineRefundable(order) {
+  const held = order.fulfillmentState === 'unfulfilled' ? Number(order.amountPaid) : Number(order.totalAmount);
+  return Math.max(0, held - Number(order.amountRefunded));
+}
+
+/**
  * Everything about an order's money, for the order page: every attempt, every
  * gateway event, every refund, what can still be refunded, and the payment
  * alerts that need the merchant.
@@ -218,10 +228,10 @@ async function timeline(workspaceId, orderId) {
     amountPaid: Number(order.amountPaid),
     amountRefunded: Number(order.amountRefunded),
     pendingRefunds: pending,
-    // The same rule processRefund applies.
+    // Never above what processRefund accepts.
     refundable: gatewayPaid
       ? Math.max(0, Number(order.amountPaid) - Number(order.amountRefunded) - pending)
-      : Math.max(0, Number(order.totalAmount) - Number(order.amountRefunded)),
+      : offlineRefundable(order),
     refundVia: gatewayPaid ? 'gateway' : 'manual',
     perPayment,
     alerts: (order.riskFlags || []).filter((f) => PAYMENT_FLAGS.includes(f)),

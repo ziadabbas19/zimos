@@ -5,6 +5,7 @@ const db = require('../../db/models');
 const { NotFoundError } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
 const { PERMISSIONS } = require('../../core/security/permissions');
+const { MCP_SCOPE, assertRoomForAssistant } = require('../mcp/mcpAccess');
 
 /**
  * Workspace API keys for the public API (modules/publicApi).
@@ -71,6 +72,11 @@ const SCOPES = Object.freeze({
   'shipping_areas:write': [PERMISSIONS.SHIPPING_MANAGE],
   'webhooks:write': [PERMISSIONS.WEBHOOKS_MANAGE],
   'analytics:read': [PERMISSIONS.ANALYTICS_VIEW],
+  // An AI assistant's key (modules/mcp): `mcp` opens /mcp and nothing else, the
+  // two store scopes its page and look tools. No public API route asks for them.
+  mcp: [],
+  'store:edit': [PERMISSIONS.WEBSITE_EDIT],
+  'store:publish': [PERMISSIONS.WEBSITE_EDIT, PERMISSIONS.WEBSITE_PUBLISH],
 });
 const SCOPE_NAMES = Object.keys(SCOPES);
 
@@ -121,6 +127,7 @@ async function withCreator(key) {
  * dashboard shows it once and tells the merchant to copy it.
  */
 async function createKey(workspaceId, { name, scopes, rateLimitPerMinute }, req) {
+  if (scopes.includes(MCP_SCOPE)) await assertRoomForAssistant(workspaceId);
   // The prefix is the lookup column and unique; a clash is one in ~10^16 but
   // costs nothing to retry.
   for (let attempt = 1; ; attempt += 1) {

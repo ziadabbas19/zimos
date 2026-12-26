@@ -77,7 +77,7 @@ describe('/workspaces/:id/home-shortcuts', () => {
     it('narrows the default row and the catalogue by role', async () => {
       const editor = await addMemberWithRole(token, ws, 'editor', 'Ed Itor');
       const { homeShortcuts } = (await read(editor.accessToken, ws)).body;
-      expect(homeShortcuts.shortcuts).toEqual(['add_product', 'website', 'store_settings']);
+      expect(homeShortcuts.shortcuts).toEqual(['add_product', 'funnels', 'store_settings']);
       expect(homeShortcuts.available).toContain('products');
       expect(homeShortcuts.available).not.toContain('orders');
       expect(homeShortcuts.available).not.toContain('confirmation_queue');

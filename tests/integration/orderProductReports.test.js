@@ -60,7 +60,7 @@ const range = () => {
  *   e  Cairo, 3 units of the second product, pending confirmation
  *   f  Cairo, 1 unit, failed delivery by aramex
  *   g  a test order, h  an archived order — left out of every number
- *   i  placed three days ago — outside the range
+ *   i  placed four days ago — outside the range, and outside the whole days the Orders page counts
  */
 async function seeded() {
   const ctx = await setupWorkspaceWithProduct({ price: 10000, stock: 100 });
@@ -83,7 +83,7 @@ async function seeded() {
   await db.Order.update({ cancelledAt: new Date() }, { where: { id: ids.d } });
   await db.Order.update({ isTest: true }, { where: { id: ids.g } });
   await db.Order.update({ archivedAt: new Date() }, { where: { id: ids.h } });
-  await db.sequelize.query("UPDATE orders SET created_at = NOW() - INTERVAL '3 days' WHERE id = :id", { replacements: { id: ids.i } });
+  await db.sequelize.query("UPDATE orders SET created_at = NOW() - INTERVAL '4 days' WHERE id = :id", { replacements: { id: ids.i } });
   const api = (path, token = ctx.auth.accessToken) => request(app).get(`/api/v1/workspaces/${ws}/analytics/reports${path}`).set(bearer(token));
   return { ...ctx, ws, second, ids, api };
 }
@@ -118,6 +118,30 @@ describe('the orders report', () => {
     expect(k.deliveryRate.value).toBe(50);
     expect(k.returnRate.value).toBe(50);
     expect(k.orders.previous).toBeNull();
+  });
+
+  it('leaves a parcel still on its way, and visits that never were, out of the rates', async () => {
+    const s = await seeded();
+    // c is with the courier again: a delivered, b and f came back.
+    await db.Shipment.update({ status: 'in_transit' }, { where: { orderId: s.ids.c } });
+    const k = (await s.api('/orders-overview').query({ ...range(), compare: 'none' })).body.report.kpis;
+    expect([k.deliveryRate.value, k.returnRate.value]).toEqual([33.3, 66.7]);
+
+    const sales = (await s.api('/sales').query({ ...range(), compare: 'none' })).body.report.kpis;
+    expect([sales.deliveryRate.value, sales.returnRate.value]).toEqual([33.3, 66.7]);
+
+    // The summary page says the same, whether an order was refused on the call or cancelled.
+    await db.Order.update({ confirmationState: 'confirmed' }, { where: { id: [s.ids.a, s.ids.b, s.ids.c, s.ids.f] } });
+    const { from, to } = range();
+    const summary = await request(app).get(`/api/v1/workspaces/${s.ws}/analytics/summary`).set(bearer(s.auth.accessToken)).query({ from, to });
+    const { kpis } = (await s.api('/sales').query({ from, to, compare: 'none' })).body.report;
+    expect(summary.body.summary.rates.confirmation).toBe(kpis.confirmationRate.value);
+
+    // The orders were made without a visit: two visits, one of which ordered, convert at a half.
+    const event = (sessionKey, eventName) => ({ workspaceId: s.ws, visitorId: sessionKey, eventName });
+    await db.AnalyticsEvent.bulkCreate([event('v1', 'page_view'), event('v2', 'page_view'), event('v2', 'purchase')]);
+    const visited = (await s.api('/sales').query({ ...range(), compare: 'none' })).body.report;
+    expect(visited.kpis.conversionRate.value).toBe(50);
   });
 
   it('has the Orders page tab counts for the same days, status by status', async () => {
@@ -237,6 +261,11 @@ describe('the products report', () => {
     expect(r.topByRevenue[0].productId).toBe(s.second.product.id);
     expect(r.topByUnits[0].productId).toBe(s.product.id);
     expect(r.lowestSellers[0].productId).toBe(s.second.product.id);
+    // As the Sharks stock report: on the shelf, held for orders, and the orders still open.
+    // e (pending) holds the second product's 3: all of it on the shelf, none left to sell.
+    expect(second).toEqual(expect.objectContaining({ onHand: 3, reserved: 3, stock: 0, openOrders: 1 }));
+    // The first product's four orders all reached an end.
+    expect(first.openOrders).toBe(0);
   });
 
   it('rolls variants up to their product, lists products with no sales, and shows low and out of stock', async () => {
@@ -276,7 +305,7 @@ describe('the products report', () => {
     const res = await s.api('/products-overview/export').query(range());
     expect(res.status).toBe(200);
     const lines = res.text.replace(/^﻿/, '').trim().split('\r\n');
-    expect(lines[0]).toBe('Product,Units sold,Revenue,Share of revenue %,Orders,Returned units,In stock');
+    expect(lines[0]).toBe('Product,Units sold,Revenue,Share of revenue %,Orders,Returned units,In stock,On the shelf,Held for orders,Open orders');
     expect(lines.some((l) => l.includes(',750.00,60.0,'))).toBe(true);
   });
 });

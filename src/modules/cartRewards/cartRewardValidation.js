@@ -1,6 +1,7 @@
 'use strict';
 
 const Joi = require('joi');
+const { workspaceRef } = require('../../core/utils/workspaceSlug');
 const { TYPES, MAX_TIERS, MAX_TRUST_ITEMS, LABEL_MAX, TRUST_TEXT_MAX } = require('./cartRewardRules');
 const appearance = require('./barAppearance');
 
@@ -44,6 +45,10 @@ const schemas = {
     body: Joi.object({
       enabled: Joi.boolean().required(),
       allowCouponStacking: Joi.boolean().default(false),
+      // The discount and free shipping both given once both are reached. Left out (an older dashboard), what is saved stays.
+      allowFreeShippingStacking: Joi.boolean().optional(),
+      // The discount taken off lines a bundle or a combo made cheaper too. Left out, what is saved stays.
+      allowBundleStacking: Joi.boolean().optional(),
       tiers: Joi.array().items(tier).max(MAX_TIERS).default([]),
       // The lines under the checkout button moved to the store's cart behavior
       // (storefront/cartSheet.js). Left out (today's dashboard), the ones kept
@@ -54,7 +59,8 @@ const schemas = {
       appearance: appearance.schema.optional(),
     }),
   },
-  publicConfig: { params: Joi.object({ workspaceId }) },
+  // The storefront names the store by its slug or its id, like every public route.
+  publicConfig: { params: Joi.object({ workspaceId: workspaceRef().required() }) },
 };
 
 module.exports = { schemas, MAX_AMOUNT };

@@ -7,13 +7,23 @@ const wallet = require('./walletService');
 const orderLock = require('../orders/orderLock');
 
 /**
- * The pay-per-order fee taken once, when an order is confirmed
- * (ORDERS_LOCK_ENABLED, migration 718). It replaces the fee taken when the
- * order was placed (walletService.chargeOrderFee does nothing while the
- * switch is on), and is never given back: an order cancelled or returned
- * after its confirmation keeps its fee (walletService.reverseOrderFee).
+ * The pay-per-order fee with locked orders on (ORDERS_LOCK_ENABLED,
+ * migration 718): taken once from every order that comes in, confirmed or
+ * not, and never given back — an order rejected, cancelled or returned keeps
+ * its fee (walletService.reverseOrderFee). walletService.chargeOrderFee, the
+ * fee that refuses an order, does nothing while the switch is on.
  *
- * Where an order is confirmed — every path ends in one of the two setters of
+ * As the order comes in (`markOnArrival`, from orderService.createOrder, and
+ * from onlinePaymentService.switchToCod): marked 'due' with the order, and
+ * its fee taken as soon as that commits (settleDue). A balance that cannot
+ * pay never refuses the shopper: the order stays 'due', its customer hidden,
+ * until a top-up pays for it, oldest first. Not on arrival: an order waiting
+ * for its online payment (it comes in when the payment lands), staff's own
+ * test order, and a funnel add-on.
+ *
+ * The confirmation is the second place, for an order that has not paid yet
+ * (a 'due' one, one placed before the fee moved to the arrival or on another
+ * plan, a test order). Where an order is confirmed — every path ends in one of the two setters of
  * orders/orderStateService, which call `settleOnConfirmation`:
  *   setConfirmationState → 'confirmed'  the COD queue's outcome, Confirm on the
  *       order page, PATCH /orders/:id/status to ready_to_ship (and the bulk
@@ -46,6 +56,7 @@ const orderLock = require('../orders/orderLock');
  * like any order.
  */
 
+// Named for the confirmation it was first taken at; the ledger is append-only, so the name stays.
 const FEE_TYPE = 'order_confirm_fee';
 
 /** A balance never pays below zero: the free orders, then the balance itself. */
@@ -120,6 +131,29 @@ async function settleOnConfirmation(order, { strict, actorUserId = null, takeFee
 }
 
 /**
+ * As an order comes in, in the transaction that places it: for a store on
+ * pay per order, 'due' with the order, its fee taken once that commits. No
+ * wallet lock here — the caller may still lock stock after it (the till) —
+ * and nothing is ever refused. `order` reads 'unlocked' again when the fee
+ * was taken, so the answer to whoever placed it is not hidden. A store on
+ * another plan, or a lapsed one, keeps null: decided at the confirmation.
+ */
+async function markOnArrival(order, transaction) {
+  if (!orderLock.enabled() || order.isTest || order.contactLock) return;
+  const ctx = await orderLock.contextFor(order.workspaceId, { transaction });
+  if (ctx.mode !== 'pay_per_order') return;
+  await order.update({ contactLock: 'due' }, { transaction });
+  transaction.afterCommit(async () => {
+    try {
+      const { settled } = await settleDue(order.workspaceId, { orderIds: [order.id] });
+      if (settled) order.set('contactLock', 'unlocked', { raw: true });
+    } catch (err) {
+      logger.error(`[confirm-fee] fee of new order ${order.id} failed: ${err.message}`);
+    }
+  });
+}
+
+/**
  * The online-payment side, which takes no wallet lock in the payment's own
  * transaction (it locks the customer and the invoice after this): 'unlocked'
  * when the store is entitled now or the switch is off, else 'due', with the
@@ -136,8 +170,8 @@ async function markOnPayment(order, transaction) {
 }
 
 /**
- * The store's due orders (paid online while their fee could not be paid),
- * oldest first, settled one by one while it can pay: each in its own
+ * The store's due orders (come in, or paid online, with their fee not taken
+ * yet), oldest first, settled one by one while it can pay: each in its own
  * transaction, the order locked, then the wallet. Stops at the first it
  * cannot pay. A store entitled again (renewed) has them marked unlocked
  * without a fee. Run after a payment lands, after the balance grows (top-up,
@@ -179,11 +213,25 @@ async function settleDue(workspaceId, { orderIds = null, limit = 200, takeFees =
   return { settled, left: rows.length - settled };
 }
 
-/** settleDue once the caller's transaction commits; never throws. */
+/**
+ * settleDue for all of them: a store left without a balance for a while has
+ * more due orders than one batch. The first batch is awaited; the rest go on
+ * behind the caller's answer, until the balance or the orders run out.
+ */
+async function settleAllDue(workspaceId, options = {}) {
+  const batch = 200;
+  const result = await settleDue(workspaceId, { ...options, limit: batch });
+  if (result.settled === batch) {
+    settleAllDue(workspaceId, options).catch((err) => logger.error(`[confirm-fee] settle for ${workspaceId} failed: ${err.message}`));
+  }
+  return result;
+}
+
+/** settleAllDue once the caller's transaction commits; never throws. */
 function settleDueAfterCommit(transaction, workspaceId) {
   if (!orderLock.enabled() || !transaction) return;
   transaction.afterCommit(() =>
-    settleDue(workspaceId).catch((err) => logger.error(`[confirm-fee] settle for ${workspaceId} failed: ${err.message}`))
+    settleAllDue(workspaceId).catch((err) => logger.error(`[confirm-fee] settle for ${workspaceId} failed: ${err.message}`))
   );
 }
 
@@ -198,8 +246,8 @@ function settleDueAfterCommit(transaction, workspaceId) {
 function releaseDueAfterCommit(transaction, workspaceId) {
   if (!orderLock.enabled() || !transaction) return;
   transaction.afterCommit(() =>
-    settleDue(workspaceId, { takeFees: false }).catch((err) => logger.error(`[confirm-fee] release for ${workspaceId} failed: ${err.message}`))
+    settleAllDue(workspaceId, { takeFees: false }).catch((err) => logger.error(`[confirm-fee] release for ${workspaceId} failed: ${err.message}`))
   );
 }
 
-module.exports = { FEE_TYPE, settleOnConfirmation, markOnPayment, settleDue, settleDueAfterCommit, releaseDueAfterCommit };
+module.exports = { FEE_TYPE, settleOnConfirmation, markOnArrival, markOnPayment, settleDue, settleDueAfterCommit, releaseDueAfterCommit };

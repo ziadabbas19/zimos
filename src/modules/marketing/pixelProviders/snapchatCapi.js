@@ -2,6 +2,7 @@
 
 const crypto = require('crypto');
 const { AppError } = require('../../../core/errors/AppError');
+const { adFetch } = require('./adFetch');
 const { normalizePhone } = require('../../../core/utils/phone');
 
 /**
@@ -34,7 +35,7 @@ function sha256(value) {
 async function call(pixelId, accessToken, body) {
   let res;
   try {
-    res = await fetch(`${base()}/${encodeURIComponent(pixelId)}/events?access_token=${encodeURIComponent(accessToken)}`, {
+    res = await adFetch(`${base()}/${encodeURIComponent(pixelId)}/events?access_token=${encodeURIComponent(accessToken)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),

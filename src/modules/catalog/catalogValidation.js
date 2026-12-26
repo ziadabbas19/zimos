@@ -85,6 +85,18 @@ const productUpdate = {
   body: Joi.object(productFields),
 };
 
+const optionWord = Joi.string().trim().min(1).max(100);
+
+const optionRename = {
+  params: Joi.object({ workspaceId: uuid.required(), productId: uuid.required() }),
+  body: Joi.object({
+    option: Joi.string().max(100).required(),
+    name: optionWord.optional(),
+    // { old: new }, only the ones that change.
+    values: Joi.object().pattern(Joi.string().max(100), optionWord).max(100).default({}),
+  }),
+};
+
 const productGet = {
   params: Joi.object({ workspaceId: uuid.required(), productId: uuid.required() }),
 };
@@ -309,6 +321,7 @@ const removeFromCollection = addToCollection;
 module.exports = {
   product,
   productUpdate,
+  optionRename,
   productGet,
   productDelete,
   productRestore,

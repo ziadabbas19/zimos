@@ -23,6 +23,11 @@ async function lockVariant(variantId, workspaceId, transaction) {
   return variant;
 }
 
+// A decrease of the total may not take units another location or a transfer
+// in transit holds: the default location must cover it (modules/stockLocations).
+const assertDefaultCovers = (variant, newStockOnHand, transaction) =>
+  require('../stockLocations/locationStock').assertDefaultCovers(variant, newStockOnHand, transaction);
+
 // In stock as the storefront shows it (storefront/publicProduct.js): a boolean, never the count.
 const inStock = (variant) => Boolean(variant.allowOverselling) || variant.stockOnHand - variant.reservedStock > 0;
 
@@ -94,6 +99,7 @@ async function release({ workspaceId, variantId, quantity, referenceType, refere
 async function commit({ workspaceId, variantId, quantity, referenceType, referenceId, actorUserId }, externalTransaction) {
   const run = async (transaction) => {
     const variant = await lockVariant(variantId, workspaceId, transaction);
+    await assertDefaultCovers(variant, variant.stockOnHand - quantity, transaction);
     const wasInStock = inStock(variant);
     await variant.update(
       {
@@ -155,20 +161,37 @@ async function returnRestock({ workspaceId, variantId, quantity, referenceType, 
   return externalTransaction ? run(externalTransaction) : db.sequelize.transaction(run);
 }
 
-async function adjustStock({ workspaceId, variantId, delta, reason, actorUserId }) {
-  return db.sequelize.transaction(async (transaction) => {
+// `referenceType`/`referenceId` name what caused it, when something did (a
+// transfer's lost units, modules/stockLocations).
+async function adjustStock({ workspaceId, variantId, delta, reason, actorUserId, referenceType = null, referenceId = null }, externalTransaction) {
+  const run = async (transaction) => {
     const variant = await lockVariant(variantId, workspaceId, transaction);
     const newStock = variant.stockOnHand + delta;
     if (newStock < 0) throw new InsufficientStockError('Adjustment would result in negative stock');
+    await assertDefaultCovers(variant, newStock, transaction);
 
     await variant.update({ stockOnHand: newStock, version: variant.version + 1 }, { transaction });
     await db.InventoryMovement.create(
-      { workspaceId, variantId, type: 'adjustment', quantityDelta: delta, reason, actorUserId },
+      { workspaceId, variantId, type: 'adjustment', quantityDelta: delta, reason, referenceType, referenceId, actorUserId },
       { transaction }
     );
     dropStoreCache(workspaceId, transaction);
     return variant;
-  });
+  };
+  return externalTransaction ? run(externalTransaction) : db.sequelize.transaction(run);
 }
 
-module.exports = { reserve, release, commit, restock, returnRestock, adjustStock, lockVariant };
+/**
+ * commit, for a sale made at one stock location (the till, modules/pos): the
+ * units come out of that location (stockLocations/locationStock.takeAt) and
+ * off the total in the caller's transaction, with the location held FOR SHARE
+ * by the caller first (lock order: location, variant, location_stock row).
+ */
+async function commitAtLocation({ workspaceId, location, variantId, quantity, referenceType, referenceId, actorUserId }, transaction) {
+  if (!transaction) throw new Error('commitAtLocation runs in the caller\'s transaction');
+  const variant = await lockVariant(variantId, workspaceId, transaction);
+  await require('../stockLocations/locationStock').takeAt(location, variant, quantity, transaction);
+  return commit({ workspaceId, variantId, quantity, referenceType, referenceId, actorUserId }, transaction);
+}
+
+module.exports = { reserve, release, commit, commitAtLocation, restock, returnRestock, adjustStock, lockVariant };

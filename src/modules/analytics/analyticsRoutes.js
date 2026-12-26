@@ -35,6 +35,8 @@ router.get('/web/realtime', validate(schemas.webRealtime), advanced, controller.
 // Live view (SPEC §15.2): the snapshot the stream pushes, and the one-minute
 // ticket that opens the stream at /api/v1/analytics-stream/:workspaceId (realtimeStream.js).
 router.get('/live', validate(schemas.live), controller.live);
+// Who is on the store now, alone: the dashboard's Home asks it every ten seconds.
+router.get('/live/count', validate(schemas.liveCount), controller.liveCount);
 router.post('/live/stream-ticket', validate(schemas.liveTicket), controller.liveTicket);
 // Sales, products, delivery and customers reports, insights and CSV export.
 router.use('/reports', require('./reportsRoutes'));

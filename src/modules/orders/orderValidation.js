@@ -23,13 +23,14 @@ const carrierIdUnlessPathOrNames = () =>
 // the length check — two spaces are not a two-character search.
 const search = {
   q: Joi.string().trim().min(2).max(100).optional(),
-  from: Joi.date().iso().optional(),
-  to: Joi.date().iso().optional(),
+  // As they were written: a bare day is the store's, the same midnight with a time is that instant (orderService.applySearchAndDates).
+  from: Joi.date().iso().raw().optional(),
+  to: Joi.date().iso().raw().optional(),
   // SPEC §4.3 filters (orderFilters.js). Archived orders are left out unless asked for.
   archived: Joi.string().valid('exclude', 'only', 'include').optional(),
   tag: Joi.string().trim().min(1).max(40).optional(),
-  source: Joi.string().valid('store', 'funnel', 'manual', 'api', 'import', 'upsell').optional(),
-  paymentMethod: Joi.string().valid(...require('../payments/methodNames').ORDER_METHODS).optional(),
+  source: Joi.string().valid('store', 'funnel', 'manual', 'api', 'import', 'upsell', 'pos').optional(),
+  paymentMethod: Joi.string().valid(...require('../payments/methodNames').ALL_METHODS).optional(),
   governorate: Joi.string().trim().min(1).max(100).optional(),
   carrier: Joi.string().trim().min(1).max(100).optional(),
   seen: Joi.boolean().optional(),
@@ -355,6 +356,8 @@ module.exports = {
       sort: Joi.string()
         .valid(...ORDER_SORT_KEYS)
         .default(DEFAULT_ORDER_SORT),
+      // `list`: each order without what only its own page reads (orderListView.js).
+      view: Joi.string().valid('list').optional(),
       confirmationState: Joi.string().valid('pending', 'confirmed', 'rejected', 'unreachable', 'postponed').optional(),
       financialState: Joi.string().valid('pending', 'partially_paid', 'paid', 'failed', 'refunded', 'partially_refunded').optional(),
       fulfillmentState: Joi.string().valid('unfulfilled', 'partially_fulfilled', 'fulfilled', 'returned').optional(),

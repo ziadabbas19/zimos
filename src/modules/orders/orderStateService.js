@@ -101,6 +101,8 @@ async function trackStage(
   orderId,
   { req = null, transaction = null, actorType, actorId, fallbackActor = 'system', reason = null, enforce = false } = {}
 ) {
+  // A move made of several steps (orderStageChange.moveFreely) is one row, written at its end.
+  if (req && req.holdStageHistory) return null;
   const actor = actorType ? { actorType, actorId: actorId || null } : statusHistory.actorFrom(req, fallbackActor);
   return statusHistory.sync(workspaceId, orderId, {
     transaction,
@@ -149,6 +151,7 @@ async function setConfirmationState(workspaceId, orderId, state, req, transactio
 
 // The financial states an order already counts as paid in (orderStage PAID_STATES_SQL).
 const PAID_BEFORE = ['paid', 'partially_paid', 'refunded', 'partially_refunded'];
+const isPaid = (order) => PAID_BEFORE.includes(order.financialState);
 
 /**
  * confirmed_at follows the confirmation state (migration 115): stamped on the
@@ -221,6 +224,7 @@ module.exports = {
   STAGE_TRANSITIONS,
   MANUAL_TARGETS,
   nextStages,
+  isPaid,
   canTransition,
   assertTransition,
   assertShipmentCancelMove,

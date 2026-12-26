@@ -58,17 +58,41 @@ const createWebsite = {
   }),
 };
 
+// The look being edited: { look, base }, each what the editor would save to the
+// workspace. Opaque here; the workspace PATCH checks it when it is published.
+const lookPart = Joi.object({
+  logoUrl: Joi.string().max(2000).allow(null, ''),
+  themeSettings: Joi.object().unknown(true).required(),
+});
+const LOOK_DRAFT_MAX_CHARS = 40000;
+const lookDraft = Joi.object({ look: lookPart.required(), base: lookPart.required() })
+  .allow(null)
+  .custom((value, helpers) =>
+    value && JSON.stringify(value).length > LOOK_DRAFT_MAX_CHARS ? helpers.message('"lookDraft" is too large') : value
+  );
+
+// The version of the draft the save was made over (draftVersion.js); without it the save is not checked.
+const heldVersion = Joi.string().hex().length(16);
+
 const updateWebsite = {
   params: Joi.object({ workspaceId: uuid.required(), websiteId: uuid.required() }),
   body: Joi.object({
     name: Joi.string().min(1).max(200).optional(),
     globalStyles: styles.optional(),
     seo: seo.optional(),
+    lookDraft: lookDraft.optional(),
+    lookDraftVersion: heldVersion.optional(),
+    copyName: Joi.string().trim().max(200).allow('', null).optional(),
   }).min(1),
 };
 
 const websiteIdParam = {
   params: Joi.object({ workspaceId: uuid.required(), websiteId: uuid.required() }),
+};
+
+const copyWebsite = {
+  ...websiteIdParam,
+  body: Joi.object({ name: Joi.string().trim().min(1).max(200).required() }),
 };
 
 const createPage = {
@@ -90,6 +114,7 @@ const updatePage = {
     title: Joi.string().min(1).max(200).optional(),
     pageType: pageTypeEnum.optional(),
     draftData: treeData.optional(),
+    draftVersion: heldVersion.optional(),
     seo: seo.optional(),
     ...pageFlagKeys,
   }).min(1),
@@ -136,6 +161,7 @@ module.exports = {
   createWebsite,
   updateWebsite,
   websiteIdParam,
+  copyWebsite,
   createPage,
   updatePage,
   pageIdParam,

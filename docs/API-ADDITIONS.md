@@ -369,6 +369,106 @@ device (`push/pushDigest.js`). Off: nothing of it, and the bell is as before.
   returned units and stock. `GET /products-overview/:productId/trend`, `GET
   /products-overview/export` (CSV).
 
+### The Analytics board — `/analytics/reports/{board,explore,list,pins,board-layout,board-look,annotations,targets}` (migrations 757–759)
+- Mounted with the other reports (analytics.view), no flag. Migration 757 adds
+  `memberships.analytics_board` and `workspaces.analytics_targets`; both nullable,
+  null = the default board / no targets.
+- **Comparing, on every report that compares:** `compare=year_weekday` (52 weeks
+  earlier, a Friday against a Friday) and `compare=custom&compareFrom&compareTo`
+  (`compareTo` exclusive) beside `previous`, `year` and `none`.
+- `GET /sales` also answers the KPIs `taxes`, `ordersFulfilled` and `otherCharges`
+  (what total sales holds that no other line explains), and `grossSales`,
+  `ordersFulfilled` and `returningCustomerRate` in each point of the series.
+- `/board`, `/explore`, `/list`, `/pins`, `/board-layout` and `/targets` answer 404
+  `FEATURE_UNAVAILABLE` unless `STORE_FEATURES` names `analytics_board`.
+- `GET /board?from&to&compare…` — the cards `/sales` does not answer: visits by
+  device, place, landing page, referrer and social network; orders by channel,
+  product and governorate; the monthly cohorts; sell-through of counted stock.
+- `GET /explore?by=&limit=` (≤ 200) — one split with all its numbers and the
+  comparison's. Of a visit: device, location, landing, referrer, source, social (its
+  orders and sales are the visits' own). Of an order: channel, governorate, payment,
+  carrier, stage, product.
+- `GET /list/:name?from&to` — a report that is a list of its own (board/listReports.js):
+  `{ report: { name, now, range, unit, currency, columns: [{ key, type }], rows, totals, limit } }`,
+  at most 500 rows; `totals` is the whole period of a report over time, null otherwise. The column types say how to read a value; `now: true` is a balance
+  of today, whatever the dates. Those that name customers need customers.view, orders
+  orders.view, costs and payments financial_reports.view (403 without it).
+- `GET|PUT /pins` — the reports the caller pinned (`{ pins: [ids] }`, ≤ 30, migration 758
+  `memberships.analytics_pins`). The ids are the dashboard's own.
+- `GET|PUT|DELETE /board-layout` — the caller's own cards in order (`{ cards, sizes?, sections? }`,
+  ≤ 100, 422 for an unknown id or a repeat); DELETE goes back to the default. Beside the
+  catalogue's ids a card may be `report:<number>:<split>`, `list:<name>` or `section:<id>`,
+  a heading over the cards after it. `sizes` is `{ id: small|wide|full }`, `sections` `{ id: name }`
+  (≤ 12); left out, what is stored stays. Migration 759 `memberships.analytics_board_look`.
+- `PUT /board-look` — `{ money?: { currency, rate } | null, insights?: boolean }`: the currency the
+  caller reads the board in (`rate`: the store's currency per unit of it, their own) and
+  whether the insights are up. The reports still answer in the store's currency.
+- `GET /annotations?from&to` — `{ categories, annotations, events }`: the notes that touch the
+  dates, and what the audit log says the store did, by day and kind, as counts. `POST`,
+  `PUT /:id` and `DELETE /:id` need analytics.view only and are audited (table
+  `analytics_annotations`, ≤ 500 a store; days are the store's own).
+- `GET /targets` — the month so far against each monthly target (total sales,
+  delivered sales, orders, sessions). `PUT` needs workspace.manage and is audited; a
+  metric left out keeps its target, null takes it away.
+- **Migration 760:** `page_speed_samples` and `store_searches`. Two names in the
+  storefront's events batch are kept there and are never events: `page_speed`
+  (`data: { lcp, inp, cls }`, milliseconds and a shift score) and
+  `search_results` (`data: { query, results }`). The storefront sends them with
+  `NEXT_PUBLIC_STORE_MEASURES_ENABLED=true`; deploy the API first, an older one
+  would store them as events.
+- `GET /workspaces/:id/analytics/live` (and each pushed snapshot) also answers in
+  `live`: `places` (today's visits and orders by country and, inside Egypt, by
+  governorate code; `now` is the last five minutes, `before`
+  yesterday's visits up to this hour), `steps` (visits of the last
+  ten minutes, each at the furthest step it reached), `customers` (`{ new,
+  returning }` who ordered today) and `products` (today's five best sellers).
+- `GET /workspaces/:id/analytics/live/count` — who is on the store now, for Home:
+  `{ activeVisitors, places: [{ country, governorate, visitors }] }`, sessions seen
+  in the last five minutes. One query; needs analytics.view and no plan feature.
+
+### Payment disputes — `/payment-disputes` (STORE_FEATURES `payment_disputes`, migration 762)
+- Chargebacks on online payments, as the merchant records them from the gateway's
+  dashboard: none of Paymob, Kashier or Fawaterak sends a dispute in its webhooks,
+  so nothing records one by itself. 404 `FEATURE_UNAVAILABLE` while the feature is off.
+- Table `payment_disputes`: order, payment (null when the order has no online payment),
+  `providerCode`, `amount` (minor units, the order's currency), `reason`
+  (`fraudulent|not_received|not_as_described|duplicate|other`), `status`
+  (`needs_response|under_review|won|lost|accepted`), `openedAt`, `respondBy` (a date),
+  `closedAt` (set while won, lost or accepted), `note`, `recordedBy`, `statusHistory`
+  (`[{ status, at, userId }]`).
+- `GET /?status&from&to&orderId&before&limit` (orders.view) — `{ disputes, nextBefore }`, newest
+  opened first, ≤ 100 a page; `status=open` is needs_response and under_review together,
+  `from`/`to` bound the day it was opened. `GET /:id` — `{ dispute }`.
+- `POST /` (refunds.manage) — `{ orderId, amount, reason, paymentId?, providerCode?, openedAt?,
+  respondBy?, note? }`. Without `paymentId` the order's last gateway payment that took money
+  is used; `providerCode` is read only when the order has none (422 otherwise). The amount
+  is at most what that payment (or the order) paid. 409 `DISPUTE_ALREADY_OPEN` while the
+  order has an open one. Starts at `needs_response`.
+- `PATCH /:id` (refunds.manage) — `{ status?, note?, respondBy? }`. Won, lost or accepted sets
+  `closedAt`; back to an open status clears it.
+- The order's timeline gets `order.dispute_opened`, `order.dispute_won|lost|accepted` and
+  `order.dispute_reopened` (audit, entity Order); any other change is `payment_dispute.update`.
+- Analytics: `GET /analytics/reports/list/disputes_over_time` (opened, disputed amount, won, lost
+  and the amount lost, each on its own day) and `/list/disputes_by_reason`
+  (financial_reports.view). `GET /analytics/reports/board` answers `disputes: { open, openAmount,
+  opened, disputedAmount, paidOnline, disputeRate, previous }` while the feature is on, else
+  null; the board card id is `payment_disputes`.
+
+### The store's exchange rates — `/exchange-rates` (STORE_FEATURES `report_currencies`, migration 761)
+- Table `store_exchange_rates`: one rate a currency, how many units of the store's
+  currency one unit of it is worth, written by the merchant (nothing is fetched), with
+  who wrote it and when. The currency the store had then is kept on the row: after
+  the store changes its currency the row is not listed, so no report divides by it.
+  No order holds a rate; the reports still answer in the store's currency.
+- 404 `FEATURE_UNAVAILABLE` unless `STORE_FEATURES` names `report_currencies`.
+- `GET /` — `{ base, rates: [{ currency, rate, setAt, setBy: { id, name } | null }] }`, by code.
+  analytics.view or workspace.manage.
+- `PUT /:currency` — `{ rate }` (0.000001–1000000, six decimals); 201 new, 200 written over.
+  workspace.manage, audited `exchange_rate.set` with before and after. 422 for the
+  store's own currency, a code ISO 4217 does not know, or one not counted in
+  hundredths (JPY, KWD: every report counts in hundredths); at most 50 a store.
+- `DELETE /:currency` — 204, 404 when there is none. workspace.manage, audited
+  `exchange_rate.remove`. A report read in it goes back to the store's currency.
 ### Email campaigns — `/email-campaigns` (EMAIL_CAMPAIGNS_ENABLED, off by default)
 - **Migration 748:** `email_campaigns`, `email_campaign_recipients` (UNIQUE
   `(campaign_id, email)`), `plans.max_campaign_emails_per_month` (null = unlimited;
@@ -441,6 +541,78 @@ device (`push/pushDigest.js`). Off: nothing of it, and the bell is as before.
   for every shopper. `GET /store/:ws/cart-rewards` → `trustItems` is the same list.
 - A cart rewards save (`CartRewardSettings`) now drops the store's cache too.
 
+### Cart rewards: the discount and free shipping together (migration 754)
+- `cart_reward_settings.allow_free_shipping_stacking` BOOLEAN NOT NULL DEFAULT false.
+  Off, a cart past both gets whichever saves more, as before. On, it gets both, and a
+  code is weighed against the two as one (next to a free-shipping code that stacks,
+  only the discount is kept).
+- `PUT /cart-rewards` takes `allowFreeShippingStacking` (left out = kept); `GET` answers it.
+- `POST /store/:ws/shipping-quote` → `rewards.appliedShipping`: the free shipping given
+  beside the discount in `rewards.applied`, the same shape, or `null`; `savedAmount`
+  counts both. The order keeps a `cart_reward` entry for each in `discountsSnapshot`.
+- `GET /store/:ws/cart-rewards` and `GET /store/:ws/products/:id/test` take the store's
+  slug as well as its id (they refused the slug with 422, so a store on its own address
+  drew no rewards bar in the cart).
+
+### Cart rewards: the discount beside a bundle (migration 756)
+- `cart_reward_settings.allow_bundle_stacking` BOOLEAN NOT NULL DEFAULT true (as before).
+  Off, a discount reward is taken only off the lines no bundle or combo made cheaper.
+  The thresholds still count the whole subtotal, and free shipping is given either way.
+- `PUT /cart-rewards` takes `allowBundleStacking` (left out = kept); `GET` answers it.
+- `rewards.notes` may hold `offer_over_reward`: a discount was reached, but everything
+  in the cart is on such an offer.
+
+### Renaming an option
+- `POST /products/:id/options/rename { option, name?, values?: { old: new } }` →
+  `{ product }`: changed on the product and on every variant together. 409 `OPTION_TAKEN`
+  when two would end up the same. Past orders keep the words they were placed with; a
+  storefront filter on the old name is chosen again in the catalog settings.
+
+### Products on an offer
+- `GET /store/:id/products?onOffer=true`: only products on an active bundle or in an
+  active combo. Each then carries `bundleSaving: { quantity, fullAmount, totalAmount } | null`,
+  the most its bundle saves (minor units).
+
+### Media library
+- Each item has `thumbnailUrl` (migration 755): a 480px WebP, or the picture itself when
+  it is an icon or a GIF; null until an older picture gets its copy.
+- Imported products' pictures are copied into the library by a job after the import. For
+  stores imported before: `node scripts/copy-product-images.js --workspace <uuid> [--apply]`.
+
+### Order form
+- `checkout_settings.address_feminine` (false): the storefront's Arabic speaks to a woman.
+
+### Product addresses
+- A product or collection named in Arabic gets its name in Latin letters as its slug
+  ("ساعة" → `sa3a`) instead of `product`, `product-2`. Existing slugs stay.
+- `PATCH /products/:id { slug }` writes the slug the same way; 409 `SLUG_TAKEN` when
+  another product has it. The old address redirects, as before.
+
+### Element styles
+- `element.settings.style.*.buttonColor`: the words on a template band's buttons;
+  `color` no longer reaches them.
+
+### Facebook and Instagram videos
+- `GET /workspaces/:ws/video-link?url=` (any member, 20 a minute per user): where a share
+  link leads (`facebook.com/share/…`, `fb.watch`, `instagram.com/share/…`,
+  `vm.tiktok.com`) → `{ video: { provider, url } }`, `url` being the player's address as
+  `videoEmbed.js` writes it. 422 `VIDEO_LINK_UNREADABLE` when it leads to no video. Only
+  those hosts are asked, every hop.
+- `xs_reels.items[].video` takes those players' addresses beside a video file;
+  `xs_video.image` is the cover before it plays.
+- `product.media[]`: an entry with `mimeType: 'video/embed'` is a pasted video, `url` its
+  player's address and `posterUrl` its cover (optional).
+
+### Cart and quantity offers within the stock
+- `POST /store/:ws/cart/items` and `PATCH /store/:ws/cart/items/:id`: 409
+  `INSUFFICIENT_STOCK` when the cart would hold more of a variant than can be sold,
+  counted in pieces over every line (offers and combos too), as the order reserves
+  them. A variant that oversells, or a pre-order within its limit, is not held back;
+  lowering a quantity always works. The message never says how many are left.
+- `GET /store/:ws/products/:id`: `offers` and `bundle.tiers` leave out the quantities the
+  product's stock can't fill (`bundle` is `null` when none is left); a sold-out product
+  keeps them.
+
 ### Cart rewards bar look and icons (migration 750)
 - `cart_reward_settings.bar_appearance` JSONB NULL: `{ mode: inherit | custom,
   custom: { shape: thin | thick | segmented, corners: rounded | square, fillColor,
@@ -476,6 +648,160 @@ Nothing stored is deleted. `GET /plan-features` adds `growthEnforced`. Add the
 keys to the plans before turning the switch on: a key no plan lists is locked
 for every store.
 
+### Stock locations and transfers — `/stock-locations`, `/stock-transfers` (STORE_FEATURES `stock_locations`, migration 763)
+Where the store's units are: a shop, a warehouse, a stall. 404 `FEATURE_UNAVAILABLE`
+while off. Reads need inventory.view, changes inventory.manage; every change is audited.
+- **The rule:** a variant's `stockOnHand` stays the store's total, and orders, checkout,
+  reservations and returns work on it as before. Locations split it. Every store has one
+  default location (made on first use, named "الرئيسي" or "Main" by the store's
+  language) that holds what is not placed elsewhere: `default = stockOnHand − units at
+  the other locations − units in transit`. Online orders draw from it. Units may leave
+  the default only out of its free part (`default − reservedStock`), so no location takes
+  a unit an order holds. A stock decrease (`inventoryService.adjustStock`, `commit`, the
+  variant table's stock column) that would leave the default below zero is refused:
+  409 `DEFAULT_LOCATION_SHORT` (details `{ variantId, needed, placedElsewhere }`).
+- **Tables:** `stock_locations` (name, address, is_default, archived_at; one default a
+  store), `location_stock` (location, variant, quantity ≥ 0; the default has no rows,
+  it is the remainder), `stock_transfers` (from, to, status `draft → in_transit →
+  received` or `cancelled`, `number` per store, note, created/sent/received/cancelled by
+  and at) and `stock_transfer_items` (variant, `quantity_sent`, `quantity_received`,
+  the product's name, SKU and options as they were).
+- `GET /stock-locations?archived=true` → `{ locations: [{ id, name, address, isDefault,
+  archivedAt, units, createdAt }], inTransit }`, the default first.
+- `POST /stock-locations` `{ name, address? }` → 201 `{ location }`; `PATCH /:locationId`
+  `{ name?, address? }` renames. 409 `LOCATION_NAME_TAKEN` for a name another open
+  location has (case ignored).
+- `POST /:locationId/archive` → `{ location }`. Only an empty location: 409
+  `LOCATION_NOT_EMPTY` (details `{ units, openTransfers }`), `LOCATION_IS_DEFAULT`.
+- `GET /:locationId/stock?q&limit&offset` → `{ location, items: [{ variantId, productId,
+  productName, sku, optionValues, imageUrl, quantity, free }], total }`: what is there
+  (`free` is what may leave now: the default's less what orders hold).
+- `PUT /:locationId/stock/:variantId` `{ quantity }` → `{ variantId, locationId, quantity,
+  defaultQuantity }`: sets the units there, moving the difference from or to the
+  default. 409 `LOCATION_IS_DEFAULT` (the default is the remainder: change the total),
+  `LOCATION_ARCHIVED`, `DEFAULT_LOCATION_SHORT` (details `{ variantId, needed, free }`).
+- `GET /stock-locations/products/:productId` → `{ locations: [{ id, name, isDefault }],
+  variants: [{ variantId, sku, optionValues, stockOnHand, reservedStock, inTransit,
+  quantities: { [locationId]: units } }] }`, the default's remainder included.
+- `GET /stock-transfers?status&limit&before` → `{ transfers, nextBefore }`. A transfer is
+  `{ id, number, status, from: { id, name, isDefault }, to, note, lines, units: { sent,
+  received, lost }, createdAt, sentAt, receivedAt, cancelledAt, createdBy, sentBy,
+  receivedBy }` (people as `{ id, name }`).
+- `POST /stock-transfers` `{ fromLocationId, toLocationId, note?, items: [{ variantId,
+  quantity }] }` (1–500 lines, one per variant) → 201 `{ transfer }`, a draft.
+  `GET /:transferId` adds `items: [{ id, variantId, productId, productName, sku,
+  optionValues, quantity, quantityReceived, lost, freeAtSource }]` (`freeAtSource` on a
+  draft only). `PATCH /:transferId` changes a draft (same fields, `items` replaces them).
+- `POST /:transferId/send` takes the units out of the source (nothing is reserved):
+  409 `INSUFFICIENT_STOCK_AT_LOCATION` (details `[{ variantId, requested, free }]`),
+  `TRANSFER_NOT_DRAFT`, `LOCATION_ARCHIVED`. Row locks (transfer, then variants in id
+  order) keep two sends from overdrawing a location.
+- `POST /:transferId/receive` `{ items?: [{ itemId, quantityReceived }] }` puts what
+  arrived into the destination; a line left out arrived in full. Sent but not received
+  is `lost` on the line and on the transfer, and is taken off the store total
+  (`adjustment` movement, `reference_type` `stock_transfer`): otherwise the default
+  would gain units nobody has and the store would sell them. Sending and receiving
+  never change the total. 409 `TRANSFER_NOT_IN_TRANSIT`.
+- `POST /:transferId/cancel` → a draft only (409 `TRANSFER_NOT_DRAFT`).
+- **Analytics list reports** (`/analytics/reports/list/:name`): `stock_by_location`
+  (`now`, financial_reports.view: `location`, `kind` default | location | in_transit,
+  units, value at the variants' cost, units without a cost) and `transfers_over_time`
+  (transfers sent, units sent, received and lost, by when they were sent and received).
+
+### The till — `/pos` (STORE_FEATURES `pos`, migration 764)
+A sale rung up in the dashboard at one of the store's stock locations, paid in cash or on
+the shop's own card machine (recorded only: no gateway, no payment row), handed over on the
+spot. 404 `FEATURE_UNAVAILABLE` while off. Every route needs orders.manage, as "Create
+order" does; a typed price or a typed discount also discounts.manage (403 otherwise).
+- **A sale is an order** built by `orderService.createOrder` (prices, automatic discounts
+  and codes, tax, invoice, the customer by phone): `source` `pos`, no shipping, then in the
+  same transaction paid (`amountPaid` = total, financial state `paid`) and fulfilled
+  (stage `delivered`). Its confirmation state stays `pending`, as an order paid online's
+  does: it never enters the confirmation queue. `paymentMethod` is `cash` (new value, till
+  only) or `card`. The order's invoice is the usual `GET /orders/:id/invoice.pdf`.
+- **Stock:** the order reserves on the total as any order, then each line is committed at
+  the location (`inventoryService.commitAtLocation`): off the location's `location_stock`
+  and off the variant's total together; at the default location only out of the units no
+  other order holds. Lock order location (FOR SHARE) → variants in id order → the
+  location's rows. A till sells what is there: 409 `INSUFFICIENT_STOCK_AT_LOCATION`
+  (details `[{ variantId, requested, free }]`), no overselling or pre-orders.
+- **Columns (orders):** `pos_location_id`, `pos_user_id` (the member who rang it up),
+  `pos_cash_received_amount` (cash handed over; change = it − total), partial indexes by
+  store. No till session or shift: nothing needs one to be right yet.
+- **Walk-in:** a sale without a phone goes on the store's one walk-in customer
+  (`phone_normalized` `pos-walk-in`, "عميل المحل" / "Walk-in customer"), never messaged.
+- `GET /pos/locations` → `{ locations: [{ id, name, address, isDefault }] }` (open ones,
+  default first; works with `stock_locations` off: then only the default).
+- `GET /pos/products?locationId&q&limit` → `{ location, products: [{ productId, name,
+  imageUrl, variants: [{ variantId, sku, barcode, optionValues, priceAmount,
+  compareAtAmount, currency, imageUrl, available }] }] }`: active products by name, SKU or
+  barcode; `available` is what the till may sell there now.
+- `POST /pos/sales/preview` (same body, payment optional) → `{ preview: { currency,
+  subtotalAmount, discountAmount, taxAmount, totalAmount, items } }`: priced and counted
+  in a transaction that is rolled back.
+- `POST /pos/sales` (`Idempotency-Key` required; live store) `{ locationId, items:
+  [{ variantId, quantity, unitPriceAmount? }] (1–200, one per variant), customer?: { phone,
+  fullName? }, discountCode?, discountAmount?, paymentMethod: cash | card,
+  cashReceivedAmount (cash), note? }` → 201 `{ sale: { orderId, orderNumber, createdAt,
+  currency, subtotalAmount, discountAmount, taxAmount, totalAmount, paymentMethod,
+  cashReceivedAmount, changeAmount, location, cashier, customer: { name, phone }, items } }`.
+  422 `CASH_SHORT` (details `{ totalAmount, cashReceivedAmount }`), 409
+  `LOCATION_ARCHIVED`, `INSUFFICIENT_STOCK`. A typed discount comes after every other, at
+  most what the lines still cost (`discountsSnapshot` entry `{ kind: 'manual', amount }`).
+- `GET /pos/sales/:orderId` → `{ sale }`, the receipt again.
+- **Refunds and returns:** the order's own (`POST /orders/:id/refunds`): with no gateway
+  payment the refund is recorded and the shop hands the money back. Returned units go back
+  to the store total, so to the default location, not to the till's.
+- **Analytics:** list reports `pos_sales_by_location` and `pos_sales_by_staff` (sales,
+  orders, units, average sale; orders that still stand) and the board's `pos` figures
+  (`{ sales, orders, units, averageSale, previous }`, null while off) for the `pos_sales`
+  card. The channel splits already carry `pos` as the order's source; the orders list
+  filters take `source=pos` and `paymentMethod=cash`.
+
+### The numbers over the product list — `GET /catalog/products/summary`
+
+`{ total, active, draft, archived, outOfStock }` for the list's search and
+filters (the same query as `/products/count`), across every status: the tabs
+pick the status, the numbers do not follow them. `total` is active plus draft;
+`outOfStock` is active products with no variant that can still be sold. Two
+queries; `catalog.view`. No migration.
+
+### The store look as a draft — `PATCH /websites/:websiteId` `{ lookDraft }` (migration 766)
+
+`{ look, base }` or `null`: the store look the merchant is still editing and
+what was live when they started, each `{ logoUrl, themeSettings }` as the
+editor would save it. `GET /websites/:websiteId` returns it as
+`website.lookDraft`; the list leaves it out and the storefront never reads it.
+Up to 40,000 characters, opaque here: publishing sends the look through
+`PATCH /workspaces/:id`, which checks it as before, then empties the draft. A
+save of the draft alone writes no audit row. `website.edit`.
+
+### A draft is not saved over a newer one — `draftVersion`, `lookDraftVersion`, `version`
+
+The editor saves whole drafts by itself, so one open in two tabs, or while an
+assistant edits the same page, put its old copy back over the newer one. Each
+draft is read with its version, 16 hex characters of its content, and the save
+gives back the one it was made over:
+
+| Save | Version | Over a newer one |
+|---|---|---|
+| `PATCH /websites/:websiteId/pages/:pageId` `{ draftData }` | `page.draftVersion` | 409 `PAGE_CHANGED` |
+| `PATCH /websites/:websiteId` `{ lookDraft }` | `website.lookDraftVersion` | 409 `LOOK_DRAFT_CHANGED` |
+| `PUT /html-blocks/:blockId` `{ html, css }` | `block.version` | 409 `HTML_BLOCK_CHANGED` |
+
+Optional: without it the save is not checked, as before. A page's name, menus
+or a publish do not change its version, and saving what is stored already is
+never refused. No migration.
+
+### Any number of ad pixels — `POST /tracking-pixels/bulk`
+
+`{ pixels: [{ platform, pixelId, label, … }] }`, up to 50, each as for
+`POST /tracking-pixels`: one per ad account, with the merchant's name for it.
+All are added or none; a 422 names the one that is wrong
+(`pixels.1.pixelId`), an ID the store already has included. A store keeps up to
+200 pixels (30 before), and a server event goes to five of them at a time. No
+migration.
+
 ## Changes to existing files
 
 Kept as small as possible — nothing was restyled or refactored.
@@ -492,6 +818,7 @@ Kept as small as possible — nothing was restyled or refactored.
 | `src/modules/catalog/catalogValidation.js`, `db/models/ProductVariant.js` | `lowStockThreshold` on variants |
 | `src/modules/orders/orderService.js`, `orderItemsEdit.js`, `tax/taxService.js` | coupon rules: the shopper for for-whom rules, `onSale` on priced lines, frozen rules and the delivery-fee part in the snapshot |
 | `src/modules/automations/automationContext.js` | `{{review_link}}` carries the order's signed token (`?review=`) |
+| `src/modules/orders/orderService.js` | `createOrder` options `customer` (a customer already found, the till's walk-in) and `staffPricing` (typed unit prices, a typed discount); `inventoryService.commitAtLocation` |
 
 ## Dropped in favour of upstream's own implementation
 

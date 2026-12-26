@@ -183,9 +183,9 @@ async function assertMinimumOrder(workspaceId, subtotal, transaction) {
 }
 
 /** For the shipping quote: the automatic discount these items would get and where they stand against the minimum. */
-async function quoteExtras(workspaceId, { subtotal, productIds, lines = null }) {
+async function quoteExtras(workspaceId, { subtotal, productIds, lines = null, workspace = null }) {
   const auto = await bestAutomatic(workspaceId, { subtotal, productIds, lines, customerId: null, funnelId: null, who: null });
-  const minimum = minOrderAmount(await workspaceSettings(workspaceId));
+  const minimum = minOrderAmount(workspace ? workspace.settings : await workspaceSettings(workspaceId));
   return {
     automaticDiscount: auto ? { amount: auto.amount, type: auto.discount.type, value: Number(auto.discount.value) } : null,
     minimumOrder: minimum === null ? null : { amount: minimum, remainingAmount: Math.max(0, minimum - subtotal), met: subtotal >= minimum },

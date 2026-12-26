@@ -61,6 +61,14 @@ const STATS_CTE = `stats AS (
      GROUP BY x.customer_id
   )`;
 
+/**
+ * The same `stats` for some of the store's contacts only: `customers` is what
+ * goes after `o.customer_id` ("= :customerId", "IN (SELECT …)"). Reads their
+ * orders by orders_workspace_id_customer_id_idx, not every order of the store.
+ */
+const statsCteOf = (customers) =>
+  STATS_CTE.replace('WHERE o.workspace_id = :workspaceId', () => `WHERE o.workspace_id = :workspaceId AND o.customer_id ${customers}`);
+
 const DELIVERY_RATE_SQL = `CASE WHEN COALESCE(s.closed_count, 0) = 0 THEN NULL
        ELSE ROUND(100.0 * s.delivered_count / s.closed_count)::int END`;
 
@@ -107,4 +115,4 @@ function toSql(rules, prefix = 'r') {
   return { conditions, replacements };
 }
 
-module.exports = { rulesSchema, tagSchema: tag, STATS_CTE, DELIVERY_RATE_SQL, toSql };
+module.exports = { rulesSchema, tagSchema: tag, STATS_CTE, statsCteOf, DELIVERY_RATE_SQL, toSql };

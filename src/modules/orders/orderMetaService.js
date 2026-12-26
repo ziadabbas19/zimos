@@ -12,7 +12,8 @@ const { recordAudit } = require('../audit/auditService');
  * orderStateService.
  */
 
-const SOURCES = ['store', 'funnel', 'manual', 'api', 'import', 'upsell'];
+// 'pos': rung up at the till (modules/pos).
+const SOURCES = ['store', 'funnel', 'manual', 'api', 'import', 'upsell', 'pos'];
 const NOTE_VISIBILITY = ['internal', 'public'];
 const MAX_TAGS = 20;
 

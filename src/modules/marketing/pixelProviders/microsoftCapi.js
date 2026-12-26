@@ -2,6 +2,7 @@
 
 const crypto = require('crypto');
 const { AppError } = require('../../../core/errors/AppError');
+const { adFetch } = require('./adFetch');
 const { normalizePhone } = require('../../../core/utils/phone');
 const logger = require('../../../core/utils/logger');
 
@@ -36,7 +37,7 @@ async function call(tagId, token, body) {
   }
   let res;
   try {
-    res = await fetch(`${base()}/${encodeURIComponent(tagId)}/events`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
+    res = await adFetch(`${base()}/${encodeURIComponent(tagId)}/events`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
   } catch (err) {
     throw new AppError('MICROSOFT_CAPI_UNREACHABLE', `Could not reach Microsoft: ${err.message}`, 502);
   }

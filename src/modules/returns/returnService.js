@@ -26,6 +26,8 @@ const REASON_CODES = [
 async function orderIsDelivered(orderId, transaction) {
   const order = await db.Order.findByPk(orderId, { transaction });
   if (!order) return { order: null, delivered: false };
+  // Cancelled after its delivery was undone: its stock came back with the cancellation.
+  if (order.cancelledAt) return { order, delivered: false };
   if (order.fulfillmentState === 'fulfilled') return { order, delivered: true };
   // A parcel delivered and then sent back still counts (its stock comes back here, not through orders/returnedStock.js).
   const deliveredShipment = await db.Shipment.count({
@@ -165,6 +167,11 @@ async function restockReturn(workspaceId, returnId, req) {
       throw new AppError('RETURN_NOT_APPROVED', 'Only an approved return can be restocked', 409);
     }
     if (ret.restockedAt) throw new AppError('RETURN_ALREADY_RESTOCKED', 'This return has already been restocked', 409);
+    // Locked, so a cancel at the same moment waits: cancelling gave the units back, and one piece comes back once.
+    const order = await db.Order.findOne({ where: { id: ret.orderId, workspaceId }, attributes: ['id', 'cancelledAt'], transaction, lock: transaction.LOCK.UPDATE });
+    if (order && order.cancelledAt) {
+      throw new AppError('RETURN_ORDER_CANCELLED', 'This order was cancelled, and its units are back in stock already', 409);
+    }
 
     const orderItems = await db.OrderItem.findAll({ where: { orderId: ret.orderId }, transaction });
     const byId = new Map(orderItems.map((oi) => [oi.id, oi]));
