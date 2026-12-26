@@ -395,9 +395,10 @@ async function createOrder(workspaceId, payload, req, options = {}) {
     // Risk score and data quality of a storefront order (risk/riskService):
     // a marker only, unless the store's high_risk rule acts on it.
     // The phone's delivery record on every store and from before Zimos (risk/deliveryOdds,
-    // STORE_FEATURES delivery_odds): weighs in the score, and is what min_network_delivery_rate reads.
+    // STORE_FEATURES delivery_odds_rules): weighs in the score, and is what min_network_delivery_rate reads.
+    // Its own name, apart from delivery_odds: showing the chance in the orders list refuses nobody's order.
     const network =
-      evaluateFraudRules && storeFeatureOn('delivery_odds')
+      evaluateFraudRules && storeFeatureOn('delivery_odds_rules')
         ? await deliveryOdds.networkFor(
             workspaceId,
             customer.phoneNormalized,

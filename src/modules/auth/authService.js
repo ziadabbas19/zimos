@@ -516,6 +516,10 @@ async function refresh(rawRefreshToken, req) {
   // token presented a second time. Its handling writes and then throws, so it
   // runs after this transaction, not inside it.
   const rotation = await db.sequelize.transaction(async (transaction) => {
+    // Answers without waiting for the disk, which stalls for up to seconds at
+    // times while the dashboard waits on this to open. A database crash in the
+    // moment after could lose the new session: that device signs in again.
+    await db.sequelize.query('SET LOCAL synchronous_commit TO OFF', { transaction });
     const successorId = crypto.randomUUID();
     const [ended] = await db.Session.update(
       { revokedAt: new Date(), rotatedToSessionId: successorId },
