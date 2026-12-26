@@ -857,10 +857,10 @@ describe('the publisher', () => {
     const pkg = require('../../package.json');
     const installed = (name) => JSON.parse(fs.readFileSync(path.join(__dirname, '../../node_modules', name, 'package.json'), 'utf8')).version;
     expect(pkg.dependencies['@socket.io/postgres-adapter']).toBe('0.5.0');
-    expect(pkg.dependencies['socket.io-adapter']).toBe('2.5.8');
+    expect(pkg.dependencies['socket.io-adapter']).toBe('2.5.9');
     expect(pkg.dependencies['socket.io']).toBe('4.8.4');
     expect(installed('@socket.io/postgres-adapter')).toBe('0.5.0');
-    expect(installed('socket.io-adapter')).toBe('2.5.8');
+    expect(installed('socket.io-adapter')).toBe('2.5.9');
     expect(installed('socket.io')).toBe('4.8.4');
     expect(pkg.dependencies['@socket.io/postgres-emitter']).toBeUndefined();
   });
