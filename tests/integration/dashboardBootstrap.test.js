@@ -162,3 +162,14 @@ describe('GET /workspaces/:id/bootstrap', () => {
     expect(res.status).toBe(422);
   });
 });
+
+describe('GET /workspaces/:id/setup-guide', () => {
+  it('ticks shipping once delivery is priced in the settings, with no zone or courier', async () => {
+    const { auth, workspace } = await setupWorkspaceWithProduct({ workspaceName: 'Guide Co' });
+    const shipping = async () => (await get(auth.accessToken, `/workspaces/${workspace.id}/setup-guide`)).body.steps.find((s) => s.key === 'shipping').done;
+    expect(await shipping()).toBe(false);
+    const row = await db.Workspace.findByPk(workspace.id);
+    await row.update({ settings: { ...row.settings, shipping_governorate_rates: { CAI: 7000 } } });
+    expect(await shipping()).toBe(true);
+  });
+});

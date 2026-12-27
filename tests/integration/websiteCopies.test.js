@@ -111,6 +111,29 @@ describe('kept copies of the store', () => {
     expect((await domain.reload()).websiteId).toBe(s.site.id);
   });
 
+  it('a new site started from a template shows its header, footer and colours only once it is published', async () => {
+    env.storeFeatures.push('store_copies');
+    const s = await store();
+    await s.setLook({ primaryColor: '#111111', footer: { text: 'Nile' }, xsLook: '05' });
+    await s.publish(s.site.id);
+
+    const fresh = (await request(app).post(s.list).set(s.H).send({ name: 'Atelier' })).body.website;
+    await request(app).post(`${s.list}/${fresh.id}/pages`).set(s.H).send({ path: '/', title: 'Home', pageType: 'home', draftData: words('Atelier') });
+    // As the gallery keeps it (TemplateSheet.tsx): the whole look, over nothing.
+    const look = { logoUrl: null, themeSettings: { primaryColor: '#333333', footer: { text: 'About Atelier' }, xsLook: '12' } };
+    expect((await request(app).patch(`${s.list}/${fresh.id}`).set(s.H).send({ lookDraft: { look, base: { logoUrl: '', themeSettings: {} } } })).status).toBe(200);
+    expect(await s.themeOf()).toEqual({ primaryColor: '#111111', footer: { text: 'Nile' }, xsLook: '05' });
+    expect(await s.shown()).toContain('Summer');
+
+    expect((await s.publish(fresh.id)).status).toBe(201);
+    expect(await s.themeOf()).toEqual(look.themeSettings);
+    expect(await s.shown()).toContain('Atelier');
+    // The store it replaced is kept with the look it had, and can come back.
+    const was = await db.Website.findByPk(s.site.id);
+    expect(was).toMatchObject({ status: 'draft' });
+    expect(was.lookDraft.look.themeSettings).toEqual({ primaryColor: '#111111', footer: { text: 'Nile' }, xsLook: '05' });
+  });
+
   it('a refused publish leaves the store as it was', async () => {
     env.storeFeatures.push('store_copies');
     const s = await store();

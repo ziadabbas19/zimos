@@ -27,6 +27,9 @@ const { DESTINATION_INDEPENDENT, RULES, settingsPriceShipping } = require('./shi
  *                        "confirmed on the call" line, as it always has.
  *   lineSavingsAmount    Σ (compare-at − price) × quantity, plus bundle and
  *                        combo savings: the cart sheet's "you saved", every store
+ *   shortVariantIds      the variants these items ask more pieces of than can
+ *                        be sold ([] = the order can be filled). Never how
+ *                        many are left; the order's own reservation decides.
  *   rewards              cart rewards (modules/cartRewards), only while they
  *                        are in force for the store and not in a funnel: the
  *                        bar's tiers, the reward these items get against the
@@ -102,6 +105,7 @@ async function quote(workspaceId, { country, region, items, funnelId = null, dis
     // combos took off them: the cart's "you saved", for every store whether or
     // not it gives rewards (the rewards' `savedAmount` adds the reward and code).
     lineSavingsAmount: require('../cartRewards/cartRewardCheckout').lineSavings(lines),
+    shortVariantIds: await require('../inventory/sellable').shortVariants(workspaceId, items),
   };
 
   // Cart rewards: not in a funnel's checkout, which prices its own way.

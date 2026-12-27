@@ -2,6 +2,7 @@
 
 const db = require('../../db/models');
 const paymentMethods = require('../payments/paymentMethodsService');
+const { settingsPriceShipping } = require('../shipping/shippingRules');
 
 /**
  * Setup guide (SPEC §18.6): the launch checklist, read from what the store
@@ -10,7 +11,8 @@ const paymentMethods = require('../payments/paymentMethodsService');
  *   product   an active product exists
  *   website   a website is published
  *   payment   the storefront offers at least one way to pay (COD counts)
- *   shipping  a courier account is connected or a shipping rate is set
+ *   shipping  a courier account is connected, or delivery is priced: a rate, or
+ *             the prices in the shipping settings
  *   domain    a custom domain is verified                      (optional)
  *   pixel     an ad pixel is added                             (optional)
  *   order     the store has received an order
@@ -41,7 +43,7 @@ async function setupGuide(workspaceId) {
     { key: 'product', done: product, optional: false },
     { key: 'website', done: website, optional: false },
     { key: 'payment', done: Array.isArray(methods) && methods.length > 0, optional: false },
-    { key: 'shipping', done: carrier || rate, optional: false },
+    { key: 'shipping', done: carrier || rate || settingsPriceShipping(settings), optional: false },
     { key: 'domain', done: domain, optional: true },
     { key: 'pixel', done: pixel || legacyPixels.some((v) => Boolean(v)), optional: true },
     { key: 'order', done: order, optional: false },

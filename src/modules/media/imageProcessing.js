@@ -21,7 +21,8 @@ const { AppError } = require('../../core/errors/AppError');
  * on what is sent. Shopper photos are resized and compressed until they fit
  * CUSTOMER_MAX_OUTPUT_BYTES. An animated or static GIF is never re-encoded —
  * that would flatten or re-palette it — its comment and XMP blocks are cut out
- * of the byte stream instead (stripGifMetadata).
+ * of the byte stream instead (stripGifMetadata). A WebP that moves is kept the
+ * same way (stripWebpMetadata).
  *
  * sharp is loaded on first use, not at require time: a deploy whose native
  * binary failed to install still boots and says so in the log
@@ -138,6 +139,29 @@ function stripGifMetadata(buffer) {
 }
 
 // ---------------------------------------------------------------------------
+// Animated WebP: the same, by its RIFF chunks
+// ---------------------------------------------------------------------------
+
+/** Its extended header (VP8X) has the animation flag. Re-encoding one keeps the first frame only. */
+const isAnimatedWebp = (b) => b.length > 20 && b.toString('latin1', 12, 16) === 'VP8X' && (b[20] & 0x02) !== 0;
+
+/** Drops the EXIF and XMP chunks of an extended WebP and their flags; frames and timing stay byte for byte. */
+function stripWebpMetadata(buffer) {
+  const chunks = [];
+  for (let i = 12; i + 8 <= buffer.length; ) {
+    const size = buffer.readUInt32LE(i + 4);
+    if (i + 8 + size > buffer.length) throw unreadable();
+    const end = Math.min(buffer.length, i + 8 + size + (size % 2));
+    if (!['EXIF', 'XMP '].includes(buffer.toString('latin1', i, i + 4))) chunks.push(buffer.subarray(i, end));
+    i = end;
+  }
+  const out = Buffer.concat([buffer.subarray(0, 12), ...chunks]);
+  out.writeUInt32LE(out.length - 8, 4);
+  out[20] &= ~0x0c;
+  return out;
+}
+
+// ---------------------------------------------------------------------------
 // Merchant images (media library)
 // ---------------------------------------------------------------------------
 
@@ -162,6 +186,11 @@ async function processMerchantImage(buffer, detected, { maxDimension, quality } 
   const sharp = requireSharp();
   const open = () => sharp(buffer, { failOn: 'error', limitInputPixels: MAX_INPUT_PIXELS });
   try {
+    if (detected.mime === 'image/webp' && isAnimatedWebp(buffer)) {
+      // Decoded once (its first frame) so a file that is no picture is still refused.
+      await open().raw().toBuffer();
+      return stripWebpMetadata(buffer);
+    }
     let pipeline = open().rotate();
     let lossy = KEEP_QUALITY;
     if (maxDimension) {
