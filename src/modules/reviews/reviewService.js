@@ -404,6 +404,14 @@ async function publicProductReviews(workspaceId, productId) {
   };
 }
 
+/** A list's products with `stars` ({ average, count }) on each that has a counted review; the others are left as they are. */
+async function withStars(workspaceId, products) {
+  if (products.length === 0 || (await reviewsLocked(workspaceId))) return products;
+  const ratings = await rating.productRatings(workspaceId, products.map((p) => p.id));
+  for (const product of products) if (ratings.has(product.id)) product.stars = ratings.get(product.id);
+  return products;
+}
+
 /** The store's stars, its latest published store reviews, and those brought from other sites. */
 async function publicStoreReviews(workspaceId) {
   if (await reviewsLocked(workspaceId)) return hidden();
@@ -438,6 +446,7 @@ module.exports = {
   deleteReview,
   publicAuthor,
   publicProductReviews,
+  withStars,
   publicStoreReviews,
   publicExternal,
   publicPhoto,

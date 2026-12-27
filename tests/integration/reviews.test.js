@@ -218,6 +218,19 @@ describe('what counts in the stars', () => {
     const pub = await publicProduct(workspace.id, product.id);
     expect(pub.body.product.rating).toMatchObject({ average: 3.5, count: 2, distribution: { 1: 0, 2: 1, 3: 0, 4: 0, 5: 1 } });
     expect(pub.body.product.reviews).toHaveLength(3);
+
+    // The lists carry the same stars for their cards: the plain one, and the one with search and filters.
+    for (const query of ['', '?sort=newest']) {
+      const list = await request(app).get(`/api/v1/store/${workspace.id}/products${query}`).expect(200);
+      expect(list.body.products.find((p) => p.id === product.id).stars).toEqual({ average: 3.5, count: 2 });
+    }
+  });
+
+  it('a list says nothing about the stars of a product nobody has counted for', async () => {
+    const { workspace, product } = await setupWorkspaceWithProduct();
+    await submitReview(workspace.id, product.id, { phone: PHONE, rating: 5 });
+    const list = await request(app).get(`/api/v1/store/${workspace.id}/products`).expect(200);
+    expect(list.body.products[0]).not.toHaveProperty('stars');
   });
 
   it('a review the merchant added by hand shows but does not count', async () => {
