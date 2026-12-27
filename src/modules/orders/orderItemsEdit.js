@@ -10,6 +10,7 @@ const { calculateTax, taxableLines } = require('../tax/taxService');
 const { recordAudit } = require('../audit/auditService');
 const { assertNotShipped } = require('./shipmentLifecycle');
 const { applyBundleTiers } = require('../bundles/bundlePricing');
+const orderRounding = require('./orderRounding');
 const orderService = require('./orderService');
 
 /**
@@ -183,8 +184,10 @@ async function apply(workspaceId, orderId, requested, req, transaction) {
   // A free-shipping code beats an offer's own shipping price.
   const offerShippingOverride = orderService.couponShipsFree(order) ? null : lines.find((l) => l.shippingOverride)?.shippingOverride || null;
 
-  let discountAmount = Number(order.discountAmount);
-  let discountsSnapshot = [...keptBundles, ...bundleSnapshots, ...(order.discountsSnapshot || []).filter((d) => !d || d.kind !== 'bundle')];
+  // What rounding took off is worked out again at the end, on the new total.
+  const rounded = orderRounding.split(order.discountsSnapshot);
+  let discountAmount = Number(order.discountAmount) - rounded.amount;
+  let discountsSnapshot = [...keptBundles, ...bundleSnapshots, ...rounded.rest.filter((d) => !d || d.kind !== 'bundle')];
   let placed = null;
   const redemption = await db.DiscountRedemption.findOne({ where: { orderId: order.id }, transaction });
   const discountRules = require('../discounts/discountRules');
@@ -241,7 +244,13 @@ async function apply(workspaceId, orderId, requested, req, transaction) {
     // The order's discount holds the reward's part too.
     discountAmount += rewardPart;
   }
-  const totalAmount = subtotal - discountAmount + shippingAmount + taxAmount;
+  let totalAmount = subtotal - discountAmount + shippingAmount + taxAmount;
+  const cut = rounded.amount > 0 ? orderRounding.cut(totalAmount) : 0;
+  if (cut > 0) {
+    discountsSnapshot = [...discountsSnapshot, orderRounding.entry(cut)];
+    discountAmount += cut;
+    totalAmount -= cut;
+  }
 
   // ---- write the lines
   const keptIds = new Set(lines.filter((l) => l.kept).map((l) => l.kept.id));

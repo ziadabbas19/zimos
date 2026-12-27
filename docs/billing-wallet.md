@@ -128,7 +128,7 @@ A transfer's proof, the same flow as paying an invoice
 `purpose = 'topup'`:
 
 - **The request:** `POST /workspaces/:id/billing/wallet/topups` with an
-  amount between `MIN_TOPUP_AMOUNT` (EGP 100) and `MAX_TOPUP_AMOUNT`
+  amount between `MIN_TOPUP_AMOUNT` (EGP 200) and `MAX_TOPUP_AMOUNT`
   (EGP 20,000).
 - **Waiting:** at most `MAX_OPEN_TOPUPS` (3).
 - **The credit:** the console credits **what arrived**, shown beside what was

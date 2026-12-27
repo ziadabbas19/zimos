@@ -12,8 +12,8 @@
 const AR = (dialect) => dialect !== 'english' && dialect !== 'french';
 
 function product({ input }) {
-  const name = String(input.name).trim();
   const ar = AR(input.dialect);
+  const name = String(input.name || '').trim() || (ar ? 'منتج من الصورة' : 'Product from the picture');
   return ar
     ? {
         name,

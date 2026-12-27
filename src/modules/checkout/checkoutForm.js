@@ -81,6 +81,8 @@ const DEFAULT_OPTIONS = Object.freeze({
   auto_select_variant: true,
   // The storefront's Arabic speaks to a woman ("اكتبي", "اختاري").
   address_feminine: false,
+  // A shopper's total drops its piastres (orders/orderRounding.js).
+  round_total: false,
 });
 
 const localized = (max) =>
@@ -114,6 +116,7 @@ const checkoutFormSettingsKeys = {
   auto_select_region: Joi.boolean().allow(null).optional(),
   auto_select_variant: Joi.boolean().allow(null).optional(),
   address_feminine: Joi.boolean().allow(null).optional(),
+  round_total: Joi.boolean().allow(null).optional(),
 };
 
 /** What the checkout body may carry for the fields with no column of their own. */
@@ -211,6 +214,7 @@ function resolveCheckoutForm(workspace) {
     auto_select_region: bool('auto_select_region'),
     auto_select_variant: bool('auto_select_variant'),
     address_feminine: bool('address_feminine'),
+    round_total: bool('round_total'),
   };
 }
 
