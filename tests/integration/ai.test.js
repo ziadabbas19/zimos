@@ -148,6 +148,18 @@ describe('AI_ENABLED on, sandbox provider', () => {
     expect(usage.body).toMatchObject({ used: 1, provider: { available: true, name: 'sandbox', sandbox: true }, daily: { limit: 50, used: 1, remaining: 49 } });
   });
 
+  it('names a product from its photos when it has no name yet, and still asks for one of the two', async () => {
+    const { auth, workspace } = await setupWorkspaceWithProduct();
+    const post = (input) => request(app).post(`/api/v1/workspaces/${workspace.id}/ai/jobs`).set(bearer(auth.accessToken)).send({ feature: 'product', input });
+    const { name, ...unnamed } = PRODUCT_INPUT;
+    expect(name).toBeTruthy();
+    const photos = ['https://cdn.example.com/bag.jpg'];
+    expect((await post({ ...unnamed, imageUrls: photos })).status).toBeLessThan(300);
+    expect((await post({ ...unnamed, name: '', imageUrls: photos })).status).toBeLessThan(300);
+    expect((await post(unnamed)).status).toBe(422);
+    expect((await post({ ...unnamed, name: '', imageUrls: [] })).status).toBe(422);
+  });
+
   it('keeps a job to its own store and needs a signed-in member', async () => {
     const { auth, workspace } = await setupWorkspaceWithProduct();
     const created = await request(app).post(`/api/v1/workspaces/${workspace.id}/ai/jobs`).set(bearer(auth.accessToken)).send({ feature: 'product', input: PRODUCT_INPUT });

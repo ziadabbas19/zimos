@@ -56,7 +56,7 @@ const shipmentLifecycle = require('../orders/shipmentLifecycle');
 
 const WALLET_CURRENCY = 'EGP';
 // Named limits (minor units). Changing one is a code change, on purpose.
-const MIN_TOPUP_AMOUNT = 10000; // EGP 100
+const MIN_TOPUP_AMOUNT = 20000; // EGP 200
 const MAX_TOPUP_AMOUNT = 2000000; // EGP 20,000
 const OVERDRAFT_LIMIT = 1000; // EGP 10 below zero
 const MAX_OPEN_TOPUPS = 3;

@@ -42,6 +42,7 @@ const { orderBumpUnavailable } = require('../checkout/orderBump');
 const wallet = require('../billing/walletService');
 const confirmFee = require('../billing/confirmFeeService');
 const orderLock = require('./orderLock');
+const orderRounding = require('./orderRounding');
 const outbox = require('../../core/outbox/outbox');
 const orderMeta = require('./orderMetaService');
 const { applyOrderFilters } = require('./orderFilters');
@@ -699,8 +700,19 @@ async function createOrder(workspaceId, payload, req, options = {}) {
       discountsSnapshot = [...discountsSnapshot, require('../cartRewards/cartRewardRules').snapshotEntry(given)];
     }
     // `discountAmount` stays the code's (or automatic discount's) own, for its redemption; the order's holds the reward's too.
-    const orderDiscountAmount = discountAmount + rewardDiscount + manualDiscount;
-    const totalAmount = subtotal - orderDiscountAmount + shippingAmount + taxAmount;
+    let orderDiscountAmount = discountAmount + rewardDiscount + manualDiscount;
+    let totalAmount = subtotal - orderDiscountAmount + shippingAmount + taxAmount;
+    // Whole pounds, where the store asks for them (orderRounding.js): a shopper's own order, not one staff priced
+    // nor an add-on that follows another order at the price it was offered for.
+    if (!req.user && !shippingOverride) {
+      const { settings } = (await db.Workspace.findByPk(workspaceId, { attributes: ['id', 'settings'], transaction })) || {};
+      const cut = orderRounding.enabled(settings) ? orderRounding.cut(totalAmount) : 0;
+      if (cut > 0) {
+        discountsSnapshot = [...discountsSnapshot, orderRounding.entry(cut)];
+        orderDiscountAmount += cut;
+        totalAmount -= cut;
+      }
+    }
 
     const order = await db.Order.create(
       {
@@ -981,8 +993,10 @@ async function addLineToOpenOrder(workspaceId, order, lineInput, { isUpsell = fa
 
   // The code the order was placed with, on the new subtotal. It was checked
   // and redeemed when the order was placed and is not checked again.
-  let discountAmount = before.discountAmount;
-  let discountsSnapshot = order.discountsSnapshot || [];
+  // What rounding took off is worked out again at the end, on the new total.
+  const rounded = orderRounding.split(order.discountsSnapshot);
+  let discountAmount = before.discountAmount - rounded.amount;
+  let discountsSnapshot = rounded.rest;
   let placed = null;
   const redemption = await db.DiscountRedemption.findOne({ where: { orderId: order.id }, transaction });
   const discountRules = require('../discounts/discountRules');
@@ -1031,7 +1045,13 @@ async function addLineToOpenOrder(workspaceId, order, lineInput, { isUpsell = fa
     // The order's discount holds the reward's part too.
     discountAmount += rewardPart;
   }
-  const totalAmount = subtotal - discountAmount + shippingAmount + taxAmount;
+  let totalAmount = subtotal - discountAmount + shippingAmount + taxAmount;
+  const cut = rounded.amount > 0 ? orderRounding.cut(totalAmount) : 0;
+  if (cut > 0) {
+    discountsSnapshot = [...discountsSnapshot, orderRounding.entry(cut)];
+    discountAmount += cut;
+    totalAmount -= cut;
+  }
 
   const item = await db.OrderItem.create(
     {

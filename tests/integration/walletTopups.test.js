@@ -71,7 +71,7 @@ describe('asking for a top-up', () => {
       expect([422]).toContain(res.status);
       if (requestedAmount > 0) {
         expect(res.body.error.code).toBe('TOPUP_AMOUNT_OUT_OF_RANGE');
-        expect(res.body.error.details).toMatchObject({ min: 10000, max: 2000000, currency: 'EGP' });
+        expect(res.body.error.details).toMatchObject({ min: 20000, max: 2000000, currency: 'EGP' });
       }
     }
     expect((await topup(store, { requestedAmount: wallet.MIN_TOPUP_AMOUNT })).status).toBe(201);
@@ -173,7 +173,7 @@ describe('the console’s balance panel', () => {
       balance: 0,
       onFeePlan: false,
       month: { fees: 0, orders: 0, timeZone: 'Africa/Cairo' },
-      limits: { minTopup: 10000, maxTopup: 2000000, maxOpenTopups: 3, lowOrders: 20 },
+      limits: { minTopup: 20000, maxTopup: 2000000, maxOpenTopups: 3, lowOrders: 20 },
       overdraft: 1000,
     });
   });

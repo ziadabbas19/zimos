@@ -83,7 +83,7 @@ function formatAmount(amount, currency, locale) {
   const { value, digits } = majorUnits(amount, currency);
   const whole = Number.isInteger(value);
   try {
-    return new Intl.NumberFormat(locale === 'ar' ? 'ar-EG' : 'en-EG', {
+    return new Intl.NumberFormat(locale === 'ar' ? 'ar-EG-u-nu-latn' : 'en-EG', {
       style: 'currency',
       currency,
       minimumFractionDigits: whole ? 0 : digits,

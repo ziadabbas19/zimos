@@ -17,9 +17,10 @@ const text = (max) => Joi.string().trim().max(max);
 const FEATURES = {
   product: {
     // v2: tells the model about the attached photos (aiService passes them as `images`).
-    prompt: 'product_content.v2',
+    // v3: names the product from them when the merchant has no name for it yet.
+    prompt: 'product_content.v3',
     input: Joi.object({
-      name: text(200).min(2).required(),
+      name: text(200).min(2).when('imageUrls', { is: Joi.array().min(1).required(), then: Joi.string().allow(''), otherwise: Joi.required() }),
       price: text(40).allow('', null),
       link: Joi.string().uri({ scheme: ['http', 'https'] }).max(1000).allow('', null),
       notes: text(2000).allow('', null),

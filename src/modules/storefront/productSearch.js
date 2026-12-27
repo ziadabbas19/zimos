@@ -55,6 +55,8 @@ const RELATED_FROM_TOP = 5;
 const NEAREST_THRESHOLD = 0.12;
 const SUGGEST_LIMIT = 8;
 const SUGGEST_COLLECTIONS = 3;
+// "Best selling" counts the pieces of the last this many days, so last year's favourite does not stay on top.
+const BEST_SELLING_DAYS = 90;
 const FACET_TAGS_LIMIT = 50;
 const FACET_OPTION_VALUES_LIMIT = 500;
 
@@ -65,6 +67,7 @@ const SORT_ORDER = {
   price_desc: 'min_price DESC NULLS LAST, created_at DESC, id DESC',
   name: 'lower(name) ASC, id ASC',
   position: 'coll_pos ASC NULLS LAST, priority DESC, created_at DESC, id DESC',
+  best_selling: 'units_sold DESC, priority DESC, created_at DESC, id DESC',
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -472,6 +475,15 @@ async function searchProducts(workspaceId, query) {
         'mm'
       )}::float8[]) AS m(id, score, sim) ON m.id = p.id`
     : '';
+  // Real orders only, counted once per listing rather than once per product.
+  const bySales = sort === 'best_selling';
+  const salesJoin = bySales
+    ? `LEFT JOIN (SELECT si.product_id, SUM(si.quantity) AS units
+                    FROM orders so JOIN order_items si ON si.order_id = so.id
+                   WHERE so.workspace_id = ${b.add(workspaceId, 'sw')} AND so.cancelled_at IS NULL AND so.is_test = FALSE
+                     AND so.created_at > NOW() - INTERVAL '${BEST_SELLING_DAYS} days'
+                   GROUP BY si.product_id) sales ON sales.product_id = p.id`
+    : '';
   const needsPrice = sort === 'price_asc' || sort === 'price_desc';
   const positionIn =
     resolved && sort === 'position'
@@ -491,8 +503,9 @@ async function searchProducts(workspaceId, query) {
                    : 'NULL::bigint'
                } AS min_price,
                ${positionIn} AS coll_pos,
+               ${bySales ? 'COALESCE(sales.units, 0)' : '0'} AS units_sold,
                COUNT(*) OVER () AS total
-          FROM products p ${relevanceJoin}
+          FROM products p ${relevanceJoin} ${salesJoin}
          WHERE ${conditions.join(' AND ')}
       ) listed
       ORDER BY ${order}
