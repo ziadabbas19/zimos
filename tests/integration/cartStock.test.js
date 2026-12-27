@@ -99,6 +99,27 @@ describe('the cart', () => {
   });
 });
 
+describe('the quote the order form asks', () => {
+  const quote = async (ctx, items) => (await request(app).post(`/api/v1/store/${ctx.workspace.id}/shipping-quote`).send({ country: 'EG', items }).expect(200)).body.quote;
+
+  it('names what it asks too many of, and still prices it', async () => {
+    const ctx = await store(4);
+    const pack = await offerOf(ctx, 3);
+    expect((await quote(ctx, [{ variantId: ctx.variant.id, quantity: 4 }])).shortVariantIds).toEqual([]);
+    const over = await quote(ctx, [{ variantId: ctx.variant.id, quantity: 5 }]);
+    expect(over.shortVariantIds).toEqual([ctx.variant.id]);
+    expect(over.subtotal).toBe(5000);
+    // Pieces of every line of the variant count together, as the order reserves them.
+    expect((await quote(ctx, [{ variantId: ctx.variant.id, offerId: pack.id, quantity: 1 }, { variantId: ctx.variant.id, quantity: 2 }])).shortVariantIds).toEqual([ctx.variant.id]);
+  });
+
+  it('has nothing to say about a variant that oversells', async () => {
+    const ctx = await store(1);
+    await db.ProductVariant.update({ allowOverselling: true }, { where: { id: ctx.variant.id } });
+    expect((await quote(ctx, [{ variantId: ctx.variant.id, quantity: 9 }])).shortVariantIds).toEqual([]);
+  });
+});
+
 describe('the product page', () => {
   it('offers only the quantities the stock can fill, and all of them again with stock', async () => {
     const ctx = await store(2);

@@ -338,3 +338,22 @@ describe('storefront catalog settings', () => {
     expect(optionWithoutName.status).toBe(422);
   });
 });
+
+describe('sitemap', () => {
+  it('lists a category once its listing shows a product, its own or one of a category under it', async () => {
+    const s = await store();
+    const make = (slug, extra = {}) => db.Collection.create({ workspaceId: s.id, name: slug, slug, ...extra });
+    const parent = await make('clothes');
+    const child = await make('dresses', { parentId: parent.id });
+    const drafts = await make('drafts');
+    await make('furniture');
+    const live = await product(s.id, { name: 'Dress' });
+    const draft = await product(s.id, { name: 'Later', status: 'draft' });
+    await db.ProductCollection.create({ productId: live.id, collectionId: child.id });
+    await db.ProductCollection.create({ productId: draft.id, collectionId: drafts.id });
+
+    const { entries } = (await request(app).get(`/api/v1/store/${s.id}/sitemap`)).body;
+    const listed = entries.map((e) => e.path).filter((path) => path.includes('?collection='));
+    expect(listed.sort()).toEqual(['/products?collection=clothes', '/products?collection=dresses']);
+  });
+});
