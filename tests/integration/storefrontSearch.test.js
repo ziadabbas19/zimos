@@ -274,6 +274,34 @@ describe('storefront filters, sort and facets', () => {
   });
 });
 
+describe('best selling', () => {
+  it('orders by the pieces sold lately, without cancelled orders or test ones', async () => {
+    const s = await store();
+    const hit = await product(s.id, { name: 'Hit' });
+    const some = await product(s.id, { name: 'Some' });
+    const cancelled = await product(s.id, { name: 'Cancelled' });
+    const old = await product(s.id, { name: 'Old' });
+    const sell = async (row, quantity, orderFields = {}) => {
+      const variant = await db.ProductVariant.findOne({ where: { productId: row.id } });
+      const placed = await request(app)
+        .post(`/api/v1/store/${s.id}/checkout`)
+        .set('Idempotency-Key', `bs-${row.id}`)
+        .send({ item: { variantId: variant.id, quantity }, contact: { fullName: 'Best Buyer', phone: `010${String(10000000 + (seq += 1))}` }, paymentMethod: 'cod' })
+        .expect(201);
+      const sets = Object.entries(orderFields).map(([column, value]) => `${column} = ${value}`);
+      if (sets.length) await db.sequelize.query(`UPDATE orders SET ${sets.join(', ')} WHERE id = :id`, { replacements: { id: placed.body.order.id } });
+    };
+    await sell(some, 1);
+    await sell(hit, 3);
+    await sell(cancelled, 5, { cancelled_at: 'NOW()' });
+    await sell(old, 4, { created_at: "NOW() - INTERVAL '200 days'" });
+    const res = await list(s.id, { sort: 'best_selling' });
+    expect(res.status).toBe(200);
+    expect(names(res).slice(0, 2)).toEqual(['Hit', 'Some']);
+    expect(names(res)).toHaveLength(4);
+  });
+});
+
 describe('storefront search suggestions', () => {
   it('returns at most eight, collections first, each with what a row needs', async () => {
     const s = await store();

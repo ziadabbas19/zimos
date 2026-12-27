@@ -16,6 +16,7 @@ const { FONT_CATALOG, isFontId } = require('./fontCatalog');
  *
  *   themeSettings.fonts (the whole store):
  *     { primaryAr, primaryEn,      the store's Arabic and English faces
+ *       headings: { ar, en },      the headings alone, over the store's faces
  *       header:   { ar, en },      the store name, menu and announcement bar
  *       products: { ar, en } }     product pages and product cards
  *     every key optional; absent or null = the store's look as it was before
@@ -55,7 +56,7 @@ function fontPairProblems(pair, field) {
   return problems;
 }
 
-const STORE_PAIRS = ['header', 'footer', 'products'];
+const STORE_PAIRS = ['headings', 'header', 'footer', 'products'];
 
 /** The problems with `themeSettings.fonts`; none for null or absent. */
 function storeFontsProblems(fonts, field = 'themeSettings.fonts') {
@@ -70,7 +71,7 @@ function storeFontsProblems(fonts, field = 'themeSettings.fonts') {
     } else if (STORE_PAIRS.includes(key)) {
       problems.push(...fontPairProblems(value, at));
     } else {
-      problems.push({ field: at, message: `Unknown key "${key}" — use primaryAr, primaryEn, header, footer or products` });
+      problems.push({ field: at, message: `Unknown key "${key}" — use primaryAr, primaryEn, headings, header, footer or products` });
     }
   }
   return problems;
