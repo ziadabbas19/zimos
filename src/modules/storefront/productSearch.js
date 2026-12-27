@@ -508,6 +508,8 @@ async function searchProducts(workspaceId, query) {
 
   // eslint-disable-next-line global-require
   if (filters.onOffer) await require('../bundles/bundlePricing').addBundleSavings(workspaceId, products);
+  // eslint-disable-next-line global-require
+  await require('../reviews/reviewService').withStars(workspaceId, products);
 
   const result = {
     products,

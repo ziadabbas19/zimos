@@ -55,7 +55,7 @@ async function listProducts(workspaceId, query = {}) {
   const hasMore = products.length > limit;
   const page = products.slice(0, limit);
 
-  return { products: page.map(toPublicProduct), nextCursor: hasMore ? page[page.length - 1].id : null };
+  return { products: await reviewService.withStars(workspaceId, page.map(toPublicProduct)), nextCursor: hasMore ? page[page.length - 1].id : null };
 }
 
 async function getProductBySlugOrId(workspaceId, idOrSlug) {
@@ -136,6 +136,8 @@ async function getStorefront(workspaceId) {
       // Opening hours, open now or not (null while off), and the usual delivery time in minutes.
       hours: require('../shipping/storeHours').publicHours(w.settings),
       etaMinutes: require('../shipping/storeHours').etaMinutes(w.settings),
+      // The days on the store's shipping rates, { min, max } or null (shipping/deliveryDays.js).
+      days: await require('../shipping/deliveryDays').publicDays(w.id),
     },
     // What the thank-you page shows after an order (settings.thank_you_page).
     thankYou: resolveThankYouPage(w.settings),

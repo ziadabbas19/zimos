@@ -8,6 +8,7 @@
 const { app, request, registerAndActivate, createWorkspace } = require('../helpers/factories');
 const db = require('../../src/db/models');
 const { calculateShippingAmount } = require('../../src/modules/shipping/shippingPricing');
+const { publicDays } = require('../../src/modules/shipping/deliveryDays');
 const { calculateTax } = require('../../src/modules/tax/taxService');
 
 const bearer = (t) => ({ Authorization: `Bearer ${t}` });
@@ -258,6 +259,26 @@ describe('shipping rate — is_active + estimated delivery via CRUD', () => {
     expect(patched.status).toBe(200);
     expect(patched.body.zone.isActive).toBe(false);
     expect(patched.body.zone.countries).toEqual(['EG', 'SA']);
+  });
+});
+
+describe('the days delivery takes, for the product page', () => {
+  it('span the active rates of the active zones, and are null while none says', async () => {
+    const { workspace } = await freshWorkspace();
+    const days = () => publicDays(workspace.id);
+    const zone = await makeZone(workspace.id);
+    await makeFlatRate(workspace.id, zone.id, 4000);
+    expect(await days()).toBeNull();
+
+    await makeFlatRate(workspace.id, zone.id, 5000, { estimatedDeliveryMinDays: 1, estimatedDeliveryMaxDays: 3 });
+    await makeFlatRate(workspace.id, zone.id, 6000, { estimatedDeliveryMaxDays: 5 });
+    await makeFlatRate(workspace.id, zone.id, 7000, { estimatedDeliveryMinDays: 9, estimatedDeliveryMaxDays: 12, isActive: false });
+    const closed = await makeZone(workspace.id, { isActive: false });
+    await makeFlatRate(workspace.id, closed.id, 7000, { estimatedDeliveryMinDays: 20, estimatedDeliveryMaxDays: 30 });
+    expect(await days()).toEqual({ min: 1, max: 5 });
+
+    const res = await request(app).get(`/api/v1/store/${workspace.id}`).expect(200);
+    expect(res.body.store.delivery.days).toEqual({ min: 1, max: 5 });
   });
 });
 
