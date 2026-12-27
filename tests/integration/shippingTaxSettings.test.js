@@ -280,6 +280,20 @@ describe('the days delivery takes, for the product page', () => {
     const res = await request(app).get(`/api/v1/store/${workspace.id}`).expect(200);
     expect(res.body.store.delivery.days).toEqual({ min: 1, max: 5 });
   });
+
+  it('are working days once a rate that shows them counts those', async () => {
+    const { workspace, H } = await freshWorkspace();
+    const zone = await makeZone(workspace.id);
+    // It writes no days, so it has no say in how they are counted.
+    await makeFlatRate(workspace.id, zone.id, 4000, { estimatedDeliveryWorkingDays: true });
+    const rate = await makeFlatRate(workspace.id, zone.id, 5000, { estimatedDeliveryMinDays: 3, estimatedDeliveryMaxDays: 7 });
+    expect(await publicDays(workspace.id)).toEqual({ min: 3, max: 7 });
+
+    const patched = await request(app).patch(`/api/v1/workspaces/${workspace.id}/shipping/rates/${rate.id}`).set(H).send({ estimatedDeliveryWorkingDays: true });
+    expect(patched.status).toBe(200);
+    expect(patched.body.rate.estimatedDeliveryWorkingDays).toBe(true);
+    expect(await publicDays(workspace.id)).toEqual({ min: 3, max: 7, workingDays: true });
+  });
 });
 
 describe('tax — shipping', () => {

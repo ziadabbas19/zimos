@@ -25,6 +25,8 @@ module.exports = (sequelize, DataTypes) => {
       // effect on the priced amount.
       estimatedDeliveryMinDays: { type: DataTypes.INTEGER, allowNull: true, field: 'estimated_delivery_min_days' },
       estimatedDeliveryMaxDays: { type: DataTypes.INTEGER, allowNull: true, field: 'estimated_delivery_max_days' },
+      // The estimate counts working days, not every day.
+      estimatedDeliveryWorkingDays: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false, field: 'estimated_delivery_working_days' },
     },
     { tableName: 'shipping_rates', indexes: [{ fields: ['zone_id'] }] }
   );
