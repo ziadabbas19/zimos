@@ -30,6 +30,7 @@ const MAX_SITES = 20;
 const LOOK_KEYS = Object.freeze([
   'storeTheme', 'primaryColor', 'primaryColorSource', 'primaryColorDark', 'secondaryColor', 'fontFamily', 'cornerRadius',
   'header', 'footer', 'storePages', 'xsLook', 'xsTokens', 'storeWords', 'fonts',
+  'mobileToolbar', 'toolbar',
 ]);
 
 const clone = (v) => JSON.parse(JSON.stringify(v === undefined ? null : v));

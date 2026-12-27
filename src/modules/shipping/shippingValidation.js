@@ -31,6 +31,7 @@ const rateFields = {
   // Nullable so a PATCH can clear a previously set estimate.
   estimatedDeliveryMinDays: Joi.number().integer().min(0).max(3650).allow(null),
   estimatedDeliveryMaxDays: Joi.number().integer().min(0).max(3650).allow(null),
+  estimatedDeliveryWorkingDays: Joi.boolean(),
 };
 
 const createZoneBody = Joi.object({
