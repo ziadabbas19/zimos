@@ -94,12 +94,25 @@ function publicGeneralSettings(settings) {
 
 const SITEMAP_PRODUCT_LIMIT = 5000;
 
+/** The categories whose listing shows a product: their own, or one of a category under them (storefront/productSearch.js). */
+async function filledCollections(workspaceId, collections) {
+  const rows = await db.sequelize.query(
+    `SELECT DISTINCT pc.collection_id AS id
+       FROM product_collections pc JOIN products p ON p.id = pc.product_id
+      WHERE p.workspace_id = :workspaceId AND p.status = 'active' AND ${require('../catalog/productPage').notHiddenSql('p')}`,
+    { replacements: { workspaceId }, type: db.sequelize.QueryTypes.SELECT }
+  );
+  const parentOf = new Map(collections.map((c) => [c.id, c.parentId || null]));
+  return new Set(rows.flatMap((row) => require('../catalog/collectionTree').ancestryOf(parentOf, row.id)));
+}
+
 /**
  * Every public address of a store, as paths relative to its origin, for the
  * storefront's sitemap.xml: home, the product listing, each active product,
  * the published and active website pages, and the legal policies the store
  * has written, and each category's listing (/products?collection=<slug>, its
- * canonical address). Anything marked noindex, and hidden categories, are left out.
+ * canonical address). Anything marked noindex, hidden categories, and categories
+ * whose listing would open empty (the ready-made ones a template brings) are left out.
  */
 async function storeSitemap(workspace) {
   const workspaceId = workspace.id;
@@ -115,8 +128,9 @@ async function storeSitemap(workspace) {
   // A product the merchant hid from search engines (seo.noindex) is left out.
   for (const p of products.filter((x) => !(x.seo && x.seo.noindex === true))) entries.push({ path: `/products/${p.slug || p.id}`, updatedAt: p.updatedAt });
 
-  const collections = await db.Collection.findAll({ where: { workspaceId, hidden: false }, attributes: ['slug', 'seo', 'updatedAt'], order: [['position', 'ASC']] });
-  for (const c of collections.filter((x) => !(x.seo && x.seo.noindex === true))) {
+  const collections = await db.Collection.findAll({ where: { workspaceId }, attributes: ['id', 'parentId', 'hidden', 'slug', 'seo', 'updatedAt'], order: [['position', 'ASC']] });
+  const filled = await filledCollections(workspaceId, collections);
+  for (const c of collections.filter((x) => !x.hidden && filled.has(x.id) && !(x.seo && x.seo.noindex === true))) {
     // Raw like the product paths: the storefront encodes the whole path (encodeURI).
     entries.push({ path: `/products?collection=${c.slug}`, updatedAt: c.updatedAt });
   }

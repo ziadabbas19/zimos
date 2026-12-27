@@ -12,9 +12,11 @@ const { InsufficientStockError } = require('../../core/errors/AppError');
  *
  * - Cart: a line that would pass the stock is refused as it is added or raised,
  *   not after the checkout form is filled in.
- * - Product page: a quantity offer the stock can't fill is not offered.
+ * - Product page: a quantity offer the stock can't fill is not offered, and its
+ *   order form hears from the quote (shipping/shippingQuoteService.js) which
+ *   variants it asks too many of, before the shopper fills it in.
  *
- * Neither says how many are left: the storefront never does (storefront/publicProduct.js).
+ * None says how many are left: the storefront never does (storefront/publicProduct.js).
  */
 
 /** Pieces of `variant` that can be sold now; Infinity when nothing holds it back. `product` carries `preorder`. */
@@ -38,27 +40,37 @@ async function piecesOf(workspaceId, lines) {
 }
 
 /**
- * Cart: 409 INSUFFICIENT_STOCK when `line` ({ variantId, offerId, quantity } or
- * { comboId, comboSelection, quantity }), with the cart's other lines of the
- * same variants, asks for more pieces than can be sold. `exceptItemId` is the
- * cart row `line` stands for.
+ * The variants `lines` ask more pieces of than can be sold. `held` gives the
+ * other lines to count with them (the rest of a cart); it is only asked when
+ * something holds one of these variants back.
  */
-async function assertCartStock(workspaceId, cartId, line, exceptItemId = null) {
+async function shortVariants(workspaceId, lines, held = null) {
   const wanted = new Map();
-  for (const piece of await piecesOf(workspaceId, [line])) wanted.set(piece.variantId, (wanted.get(piece.variantId) || 0) + piece.quantity);
+  for (const piece of await piecesOf(workspaceId, lines)) wanted.set(piece.variantId, (wanted.get(piece.variantId) || 0) + piece.quantity);
   const variants = await db.ProductVariant.findAll({
     where: { id: [...wanted.keys()], workspaceId },
     attributes: ['id', 'productId', 'stockOnHand', 'reservedStock', 'allowOverselling'],
     include: [{ model: db.Product, as: 'product', attributes: ['id', 'preorder'] }],
   });
   const limited = variants.map((v) => ({ id: v.id, pieces: sellablePieces(v, v.product) })).filter((v) => v.pieces !== Infinity);
-  if (limited.length === 0) return;
-  const others = await db.CartItem.findAll({
-    where: { cartId, ...(exceptItemId ? { id: { [Op.ne]: exceptItemId } } : {}) },
-    attributes: ['variantId', 'offerId', 'quantity', 'comboId', 'comboSelection'],
-  });
-  for (const piece of await piecesOf(workspaceId, others)) if (wanted.has(piece.variantId)) wanted.set(piece.variantId, wanted.get(piece.variantId) + piece.quantity);
-  if (limited.some((v) => wanted.get(v.id) > v.pieces)) throw new InsufficientStockError('This quantity is more than the store has in stock');
+  if (limited.length === 0) return [];
+  if (held) for (const piece of await piecesOf(workspaceId, await held())) if (wanted.has(piece.variantId)) wanted.set(piece.variantId, wanted.get(piece.variantId) + piece.quantity);
+  return limited.filter((v) => wanted.get(v.id) > v.pieces).map((v) => v.id);
+}
+
+/**
+ * Cart: 409 INSUFFICIENT_STOCK when `line` ({ variantId, offerId, quantity } or
+ * { comboId, comboSelection, quantity }), with the cart's other lines of the
+ * same variants, asks for more pieces than can be sold. `exceptItemId` is the
+ * cart row `line` stands for.
+ */
+async function assertCartStock(workspaceId, cartId, line, exceptItemId = null) {
+  const others = () =>
+    db.CartItem.findAll({
+      where: { cartId, ...(exceptItemId ? { id: { [Op.ne]: exceptItemId } } : {}) },
+      attributes: ['variantId', 'offerId', 'quantity', 'comboId', 'comboSelection'],
+    });
+  if ((await shortVariants(workspaceId, [line], others)).length > 0) throw new InsufficientStockError('This quantity is more than the store has in stock');
 }
 
 /**
@@ -83,4 +95,4 @@ function fillableBy(product) {
   };
 }
 
-module.exports = { sellablePieces, assertCartStock, fillableBy };
+module.exports = { sellablePieces, shortVariants, assertCartStock, fillableBy };

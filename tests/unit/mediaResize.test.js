@@ -57,6 +57,19 @@ describe('merchant image resize', () => {
     expect(withOpts.equals(without)).toBe(true);
   });
 
+  it('keeps a WebP that moves moving, without its EXIF', async () => {
+    const frames = await Promise.all(['#ff0000', '#0000ff'].map((background) => sharp({ create: { width: 700, height: 600, channels: 3, background } }).png().toBuffer()));
+    const input = await sharp(frames, { join: { animated: true } })
+      .withExif({ IFD0: { Copyright: 'secret-place' } })
+      .webp({ loop: 0, delay: [100, 100] })
+      .toBuffer();
+    expect(input.includes('secret-place')).toBe(true);
+    const out = await processMerchantImage(input, WEBP, { maxDimension: 600, quality: 85 });
+    expect((await sharp(out, { animated: true }).metadata()).pages).toBe(2);
+    expect(out.includes('secret-place')).toBe(false);
+    await expect(processMerchantImage(input.subarray(0, 60), WEBP, OPTS)).rejects.toMatchObject({ code: 'IMAGE_UNREADABLE' });
+  });
+
   it('does not resize at all without options (scripts/strip-media-exif.js)', async () => {
     const out = await processMerchantImage(await solid(3000, 1500).jpeg().toBuffer(), JPEG);
     expect(await size(out)).toMatchObject({ width: 3000, height: 1500 });

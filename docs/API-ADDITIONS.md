@@ -618,6 +618,16 @@ device (`push/pushDigest.js`). Off: nothing of it, and the bell is as before.
 - `GET /store/:ws/products/:id`: `offers` and `bundle.tiers` leave out the quantities the
   product's stock can't fill (`bundle` is `null` when none is left); a sold-out product
   keeps them.
+- `POST /store/:ws/shipping-quote`: `shortVariantIds`, the variants the quoted lines ask
+  more of than can be sold, counted the same way. How many are left is not said.
+
+### Categories in the sitemap, delivery in the setup guide, pictures that move
+- `GET /store/:ws/sitemap`: a category is listed only when its listing shows a product (its
+  own, or one of a category under it).
+- `GET /workspaces/:ws/setup-guide`: `shipping` is done as well when delivery is priced in
+  the shipping settings (governorates, a default price, a free-shipping amount, weight).
+- `POST /workspaces/:ws/media`: a WebP that moves is stored as sent, less its EXIF and XMP;
+  it was flattened to its first frame.
 
 ### Cart rewards bar look and icons (migration 750)
 - `cart_reward_settings.bar_appearance` JSONB NULL: `{ mode: inherit | custom,
