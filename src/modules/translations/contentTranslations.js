@@ -114,6 +114,8 @@ function translateTree(tree, byKey) {
  * `title` and `text` strings of themeSettings.header and .footer — the menu
  * and its lists, the header's parts, the announcement's lines, the footer's
  * groups, columns and bottom line — never their colours, sizes, links or ids.
+ * The words on the product cards' button (themeSettings.xsTokens.cardView, the
+ * storefront's lib/xsCard.ts) are offered with them.
  * Saved settings are live at once, so they need no publishing to be offered.
  */
 const SHELL_PARTS = ['header', 'footer'];
@@ -142,16 +144,22 @@ function walkShell(node, visit) {
   }
 }
 
-/** The header's and footer's texts, each once, in reading order. */
+/** The words on the product cards' button, "" when the merchant wrote none. */
+const cardWordsOf = (themeSettings) => {
+  const words = isObject(themeSettings.xsTokens) ? themeSettings.xsTokens.cardView : null;
+  return typeof words === 'string' ? words.trim() : '';
+};
+
+/** The header's and footer's texts, each once, in reading order, then the product cards' button. */
 function shellTextsOf(themeSettings) {
   const seen = new Map();
   if (!isObject(themeSettings)) return seen;
-  for (const part of SHELL_PARTS) {
-    walkShell(themeSettings[part], (text) => {
-      const key = keyOf(text);
-      if (!seen.has(key)) seen.set(key, text.trim());
-    });
-  }
+  const add = (text) => {
+    const key = keyOf(text);
+    if (!seen.has(key)) seen.set(key, text.trim());
+  };
+  for (const part of SHELL_PARTS) walkShell(themeSettings[part], add);
+  if (cardWordsOf(themeSettings)) add(cardWordsOf(themeSettings));
   return seen;
 }
 
@@ -167,6 +175,8 @@ function translateShell(themeSettings, byKey) {
       if (next) set(next);
     });
   }
+  const cardView = cardWordsOf(themeSettings) && byKey.get(keyOf(cardWordsOf(themeSettings)));
+  if (cardView) copy.xsTokens = { ...themeSettings.xsTokens, cardView };
   return copy;
 }
 
