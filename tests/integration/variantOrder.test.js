@@ -2,7 +2,7 @@
 
 // The order a merchant gives a product's variants (catalog/variantOrder.js):
 // the store, the dashboard, a copy and an export all follow it, and a product
-// nobody ordered stays as it was.
+// nobody ordered shows them in the order they were made.
 
 const { app, request, setupWorkspaceWithProduct, createWorkspace } = require('../helpers/factories');
 const db = require('../../src/db/models');
@@ -61,6 +61,19 @@ describe("the order of a product's variants", () => {
     expect(colours((await ctx.inStore()).variants)).toEqual(['Pink', 'Black', 'Navy', 'Red']);
     await ctx.reorder(['Navy']).expect(200);
     expect(colours((await ctx.inStore()).variants)).toEqual(['Navy', 'Pink', 'Black', 'Red']);
+  });
+
+  it('is the order they were made in until one is set, whatever is sold', async () => {
+    const ctx = await store();
+    expect(colours((await ctx.inStore()).variants)).toEqual(['Navy', 'Pink', 'Black']);
+
+    // A sale or a new price writes the row again, and the database then gives it last.
+    await db.ProductVariant.update({ stockOnHand: 9 }, { where: { id: ctx.ids.Navy } });
+    await ctx.api('patch', `/variants/${ctx.ids.Pink}`).send({ priceAmount: 45000 }).expect(200);
+
+    expect(colours((await ctx.inStore()).variants)).toEqual(['Navy', 'Pink', 'Black']);
+    const own = await ctx.api('get', `/products/${ctx.product.id}`).expect(200);
+    expect(colours(own.body.product.variants)).toEqual(['Navy', 'Pink', 'Black']);
   });
 
   it('writes no place on a product nobody ordered', async () => {
