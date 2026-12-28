@@ -62,7 +62,15 @@ function checked(schema, body) {
   return value;
 }
 
-const media = (urls) => urls.map((url) => ({ url }));
+/**
+ * An address the product already has keeps all that is known of it: that it is
+ * a video, its cover, its small copies. With the address alone the store takes
+ * a video for a picture. A new address is only an address.
+ */
+const media = (urls, had) => {
+  const known = new Map((Array.isArray(had) ? had : []).filter((m) => m && m.url).map((m) => [m.url, m]));
+  return urls.map((url) => known.get(url) || { url });
+};
 const full = async (workspaceId, productId) => ({ product: productFull(await catalog.getProduct(workspaceId, productId)) });
 
 /** Sets the count on the shelf, through the one path that writes a stock movement. */
@@ -144,10 +152,11 @@ async function createProduct({ workspaceId, args, req }) {
 
 async function updateProduct({ workspaceId, args, req }) {
   const { productId, imageUrls, ...fields } = args;
+  const had = imageUrls ? (await catalog.getProduct(workspaceId, productId)).media : null;
   const product = await catalog.updateProduct(
     workspaceId,
     productId,
-    checked(catalogSchemas.productUpdate.body, { ...fields, ...(imageUrls ? { media: media(imageUrls) } : {}) }),
+    checked(catalogSchemas.productUpdate.body, { ...fields, ...(imageUrls ? { media: media(imageUrls, had) } : {}) }),
     req
   );
   if (imageUrls) await queueCopy(product, req.user.id);
@@ -235,7 +244,7 @@ module.exports = [
     name: 'update_product',
     title: 'Edit a product',
     description:
-      'Changes a product\'s name, description, status, tags, search details or pictures. Only what is sent changes, and shoppers see it at once when the product is on sale. imageUrls replaces all the pictures. Prices and stock are on the variants: update_variant.',
+      'Changes a product\'s name, description, status, tags, search details or pictures. Only what is sent changes, and shoppers see it at once when the product is on sale. imageUrls replaces all the pictures and videos: send back every address to keep. Prices and stock are on the variants: update_variant.',
     scope: 'products:update',
     permission: PERMISSIONS.PRODUCTS_MANAGE,
     destructive: true,

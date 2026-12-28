@@ -148,6 +148,26 @@ describe('products', () => {
     expect(listed.value.products).toHaveLength(1);
   });
 
+  it('keeps a video a video when the pictures change places, and gives back what was lost before', async () => {
+    const { workspace, secret } = await connected();
+    const product = await db.Product.findOne({ where: { workspaceId: workspace.id } });
+    // Under /xs/ a picture is Zimos's own, so nothing is fetched to be copied. A video never is.
+    const picture = { url: 'https://cdn.example.com/xs/01/a.jpg', path: '/a.jpg', size: 10, mimeType: 'image/jpeg' };
+    const video = { url: 'https://www.instagram.com/reel/Abc123/embed/', path: '', size: 0, mimeType: 'video/embed', posterUrl: 'https://cdn.example.com/cover.jpg' };
+    await product.update({ media: [picture, video] });
+
+    const added = 'https://cdn.example.com/xs/01/new.jpg';
+    await call(secret, 'update_product', { productId: product.id, imageUrls: [video.url, added, picture.url] });
+    expect((await product.reload()).media).toEqual([video, { url: added }, picture]);
+
+    // As it was saved before: the addresses alone. Migration 774 reads the rest from the audit log.
+    await product.update({ media: [{ url: picture.url }, { url: added }, { url: video.url }] });
+    const { up } = require('../../src/db/migrations/774-product-media-details');
+    await up(db.sequelize.getQueryInterface());
+    await up(db.sequelize.getQueryInterface());
+    expect((await product.reload()).media).toEqual([picture, { url: added }, video]);
+  });
+
   it('adds sizes in one call, and refuses a half-described one before writing anything', async () => {
     const { workspace, secret } = await connected();
     const base = { name: 'Hoodie', price: 500, status: 'active', optionNames: ['Size', 'Colour'] };
