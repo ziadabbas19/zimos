@@ -18,8 +18,10 @@ const remoteImage = require('../../media/remoteImage');
 // of 2000 products is 2000 jobs, and each picture is a download of up to MAX_BYTES and a re-encode.
 const MAX_COPIED = 20;
 
+// A video is not a picture to copy: a pasted one is the address of its player.
+const isPicture = (item) => Boolean(item) && (!item.mimeType || String(item.mimeType).startsWith('image/'));
 const remoteUrls = (media) =>
-  [...new Set((Array.isArray(media) ? media : []).map((item) => item && item.url).filter(remoteImage.isRemoteImage))].slice(0, MAX_COPIED);
+  [...new Set((Array.isArray(media) ? media : []).filter(isPicture).map((item) => item.url).filter(remoteImage.isRemoteImage))].slice(0, MAX_COPIED);
 
 async function queueCopy(product, userId) {
   if (remoteUrls(product.media).length === 0) return;
