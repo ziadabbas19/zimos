@@ -10,6 +10,7 @@ const latinLetters = require('../../core/utils/latinLetters');
 const inventoryService = require('../inventory/inventoryService');
 const { resolveProductShipping } = require('../shipping/shippingRules');
 const { MAX_COLLECTION_DEPTH, findTreeProblem } = require('./collectionTree');
+const { inOrder } = require('./variantOrder');
 const { bumpProblem } = require('../checkout/orderBump');
 const { escapeLike } = require('../storefront/productSearch');
 
@@ -215,6 +216,8 @@ async function getProduct(workspaceId, productId) {
     ],
   });
   if (!product) throw new NotFoundError('Product');
+  // In the merchant's order, as the store shows them.
+  product.dataValues.variants = product.variants = inOrder(product.variants);
   return product;
 }
 

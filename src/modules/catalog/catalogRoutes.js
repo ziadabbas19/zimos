@@ -41,6 +41,8 @@ router.delete(
 
 // --- Variants -------------------------------------------------------------
 router.post('/products/:productId/variants', validate(schemas.variant), canManage, controller.createVariant);
+// Their order on the product's page, first to last (variantOrder.js).
+router.put('/products/:productId/variants/order', validate(schemas.variantOrder), canManage, controller.reorderVariants);
 router.get('/variants/:variantId', validate(schemas.variantGet), canView, controller.getVariant);
 router.patch('/variants/:variantId', validate(schemas.variantUpdate), canManage, controller.updateVariant);
 router.delete('/variants/:variantId', validate(schemas.variantDelete), canManage, controller.deleteVariant);

@@ -10,6 +10,7 @@ const { queueCopy } = require('./productImages');
 const inventoryService = require('../../inventory/inventoryService');
 const catalogService = require('../catalogService');
 const schemas = require('../catalogValidation');
+const { inOrder } = require('../variantOrder');
 
 /*
  * Moving products in and out of a store (SPEC §7.5):
@@ -108,7 +109,7 @@ async function exportProducts(workspaceId) {
     version: TRANSFER_VERSION,
     exportedAt: new Date().toISOString(),
     products: products.map((product) => {
-      const variants = [...product.variants].sort((a, b) => a.createdAt - b.createdAt);
+      const variants = inOrder([...product.variants].sort((a, b) => a.createdAt - b.createdAt));
       const indexOf = new Map(variants.map((v, i) => [v.id, i]));
       return {
         ...pick(product.toJSON(), PRODUCT_FIELDS),

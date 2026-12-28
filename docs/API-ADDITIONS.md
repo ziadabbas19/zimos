@@ -574,6 +574,12 @@ device (`push/pushDigest.js`). Off: nothing of it, and the bell is as before.
   when two would end up the same. Past orders keep the words they were placed with; a
   storefront filter on the old name is chosen again in the catalog settings.
 
+### The order of a product's variants
+- `PUT /products/:id/variants/order { variantIds }` → `{ variantIds }` (migration 775): first
+  to last; the ones left out follow in the order they had. The store opens on the first, and
+  lists colours and sizes as the variants first name them. 422 `VARIANT_NOT_IN_PRODUCT` for a
+  variant of another product. A product nobody ordered stays as it was.
+
 ### Products on an offer
 - `GET /store/:id/products?onOffer=true`: only products on an active bundle or in an
   active combo. Each then carries `bundleSaving: { quantity, fullAmount, totalAmount } | null`,
