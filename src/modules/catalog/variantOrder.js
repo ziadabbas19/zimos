@@ -9,13 +9,17 @@ const { recordAudit } = require('../audit/auditService');
  * The order a product's variants stand in. The first one is what the store
  * opens on, and the page's colours and sizes are listed as the variants first
  * name them, so moving a variant up moves its colour up. A product nobody
- * ordered has no positions and keeps the order the database gives.
+ * ordered has no positions: its variants stand in the order they were made.
  */
 
-/** Variants by their place; one without (added after the order was set) goes last, and equals stay as they came. */
+/**
+ * Variants by their place; one without (nobody ordered the product, or it was
+ * added after) goes last, the oldest first. Never the order the database gave
+ * them in: that changes whenever a row is written, so one sale moved a size.
+ */
 function inOrder(variants) {
   const place = (variant) => (Number.isInteger(variant.position) ? variant.position : Number.MAX_SAFE_INTEGER);
-  return [...(variants || [])].sort((a, b) => place(a) - place(b));
+  return [...(variants || [])].sort((a, b) => place(a) - place(b) || a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
 }
 
 /** The display settings' own list of values, in the order the variants now name them. */
