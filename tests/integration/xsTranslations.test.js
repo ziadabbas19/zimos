@@ -115,6 +115,17 @@ describe("an imported template's words to translate", () => {
     expect((await ctx.store()).body.store.themeSettings).toEqual(SHELL);
   });
 
+  it("offers the words on the product cards' button with them, and puts them in the shopper's language", async () => {
+    const ctx = await setup();
+    const themeSettings = { ...SHELL, xsTokens: { card: 'button', cardView: 'اختاري {option}' } };
+    await db.Workspace.update({ themeSettings }, { where: { id: ctx.workspace.id } });
+    expect(sources((await ctx.content('shell')).body)).toContain('اختاري {option}');
+    const saved = await ctx.save({ entityType: 'shell', entityId: ctx.workspace.id, texts: { [keyOf('اختاري {option}')]: 'Choose {option}' } });
+    expect(saved.status).toBe(200);
+    expect((await ctx.store('en')).body.store.themeSettings.xsTokens).toEqual({ card: 'button', cardView: 'Choose {option}' });
+    expect((await ctx.store('ar')).body.store.themeSettings).toEqual(themeSettings);
+  });
+
   it("puts the bands' new words in the shopper's language", async () => {
     const ctx = await setup();
     const texts = { [keyOf('كل المنتجات')]: 'All products', [keyOf('مديرة التصميم')]: 'Design lead', [keyOf('شحن سريع')]: 'Fast shipping' };

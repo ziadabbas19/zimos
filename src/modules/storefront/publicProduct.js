@@ -2,6 +2,7 @@
 
 const db = require('../../db/models');
 const { resolvePageSettings, resolveCms, effectiveVariantPrice } = require('../catalog/productPage');
+const { inOrder } = require('../catalog/variantOrder');
 
 /**
  * The shopper-facing shape of a product: only status='active' rows and only
@@ -68,7 +69,7 @@ function toPublicProduct(product) {
     media: product.media,
     tags: product.tags,
     seo: product.seo,
-    variants: (product.variants || []).map((variant) => toPublicVariant(variant, product)),
+    variants: inOrder(product.variants).map((variant) => toPublicVariant(variant, product)),
     // How each option is drawn (buttons, dropdown, colour swatches, images).
     options: Array.isArray(product.options) ? product.options : [],
     priority: product.priority || 0,

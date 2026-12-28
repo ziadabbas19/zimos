@@ -4,6 +4,7 @@ const db = require('../../db/models');
 const { AppError, NotFoundError, ValidationError } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
 const inventoryService = require('../inventory/inventoryService');
+const { inOrder } = require('./variantOrder');
 
 const { Op } = db.Sequelize;
 
@@ -359,7 +360,7 @@ async function duplicateProduct(workspaceId, productId, req, { slugFor, generate
     }
 
     const variantMap = new Map();
-    for (const variant of source.variants) {
+    for (const variant of inOrder(source.variants)) {
       if (variant.status !== 'active') continue;
       const { id: oldId, createdAt: c, updatedAt: u, productId: p, sku, stockOnHand, reservedStock, version, ...rest } = variant.toJSON();
       const created = await db.ProductVariant.create(

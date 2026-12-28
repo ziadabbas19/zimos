@@ -33,6 +33,8 @@ module.exports = (sequelize, DataTypes) => {
       // The variant's own picture (migration 195); null = the product's.
       imageUrl: { type: DataTypes.STRING(1000), allowNull: true, field: 'image_url' },
       dimensions: { type: DataTypes.JSONB, allowNull: true },
+      // Its place on the product once the merchant set an order (migration 775, catalog/variantOrder.js); null = unordered.
+      position: { type: DataTypes.INTEGER, allowNull: true },
       status: {
         type: DataTypes.ENUM('active', 'archived'),
         allowNull: false,

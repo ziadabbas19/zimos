@@ -97,6 +97,13 @@ const optionRename = {
   }),
 };
 
+const variantOrder = {
+  params: Joi.object({ workspaceId: uuid.required(), productId: uuid.required() }),
+  body: Joi.object({
+    variantIds: Joi.array().items(uuid.required()).min(1).max(2000).unique().required(),
+  }),
+};
+
 const productGet = {
   params: Joi.object({ workspaceId: uuid.required(), productId: uuid.required() }),
 };
@@ -347,4 +354,5 @@ module.exports = {
   removeFromCollection,
   collectionReorder,
   collectionProductOrder,
+  variantOrder,
 };

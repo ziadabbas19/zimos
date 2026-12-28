@@ -29,6 +29,10 @@ const renameOption = asyncHandler(async (req, res) => {
   res.json({ product: await require('./optionRename').renameOption(req.tenant.workspaceId, req.params.productId, req.body, req) });
 });
 
+const reorderVariants = asyncHandler(async (req, res) => {
+  res.json(await require('./variantOrder').reorderVariants(req.tenant.workspaceId, req.params.productId, req.body.variantIds, req));
+});
+
 const deleteProduct = asyncHandler(async (req, res) => {
   res.json(await service.deleteProduct(req.tenant.workspaceId, req.params.productId, req));
 });
@@ -159,6 +163,7 @@ module.exports = {
   getProduct,
   updateProduct,
   renameOption,
+  reorderVariants,
   deleteProduct,
   restoreProduct,
   deleteProductPermanently,
