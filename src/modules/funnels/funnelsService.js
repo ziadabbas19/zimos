@@ -50,7 +50,8 @@ function deepClone(v) {
 
 async function ensureUniqueSubdomain(base) {
   let root = slugify(base).replace(/[^a-z0-9-]/g, '').replace(/^-+|-+$/g, '');
-  if (root.length < 3) root = `${root || 'funnel'}-funnel`;
+  // A name with no Latin letters (an Arabic one) leaves nothing: plain "funnel", numbered below.
+  if (root.length < 3) root = root ? `${root}-funnel` : 'funnel';
   root = root.slice(0, 55);
   let candidate = root;
   let n = 1;
@@ -969,8 +970,9 @@ async function createFollowOnOrder(workspaceId, funnelId, step, session, req, tr
     // The buyer's own accepted add-on to the order they just placed: it
     // shares that order's customer and often its variant, so duplicate_order
     // would flag (or refuse) every upsell. The original order already went
-    // through the storefront rules. No second pay-per-order fee (Q14).
-    { transaction, skipFraudRules: true, chargeFee: false, source: 'upsell' }
+    // through the storefront rules. One purchase split in two: the shopper paid
+    // the shipping with the first order, and there is no second pay-per-order fee (Q14).
+    { transaction, skipFraudRules: true, shippingOverride: { amount: 0 }, chargeFee: false, source: 'upsell' }
   );
   return { order, originalId: original.id };
 }

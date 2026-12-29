@@ -11,6 +11,7 @@ const { zonedParts } = require('../../../core/utils/zonedMonth');
 const { accessFor } = require('../../workspaces/workspaceAccessService');
 const pagesService = require('../../pages/pagesService');
 const { ALLOWED_ELEMENT_TYPES, ELEMENT_PROP_RULES } = require('../../pages/pageTree');
+const { screenErrors } = require('../../pages/xsElements');
 const { liveLook, withDraft, editLookDraft } = require('../../pages/lookDraft');
 const { SAVED_SECTION_LINK_KEY } = require('../../savedSections/savedSectionsService');
 const { storeOriginOf } = require('../../domains/primaryHost');
@@ -88,11 +89,20 @@ const sectionOut = (section, brief) => ({
   }),
 });
 
-const newSection = (blocks) => ({
-  id: nodeId(),
-  type: 'section',
-  rows: [{ id: nodeId(), type: 'row', columns: [{ id: nodeId(), type: 'column', span: 12, elements: blocks.map((b) => ({ id: nodeId(), type: b.type, props: b.props })) }] }],
-});
+/** Refuses a setting given by screen where the store reads one value: saved, it would quietly draw the default. */
+function checkScreens(blocks) {
+  const errors = blocks.flatMap((b) => screenErrors(b.type, b.props));
+  if (errors.length > 0) throw new ValidationError(errors);
+}
+
+function newSection(blocks) {
+  checkScreens(blocks);
+  return {
+    id: nodeId(),
+    type: 'section',
+    rows: [{ id: nodeId(), type: 'row', columns: [{ id: nodeId(), type: 'column', span: 12, elements: blocks.map((b) => ({ id: nodeId(), type: b.type, props: b.props })) }] }],
+  };
+}
 
 function indexOfSection(tree, sectionId, field = 'sectionId') {
   const index = tree.sections.findIndex((s) => s.id === sectionId);
@@ -181,6 +191,7 @@ const updateBlock = ({ workspaceId, args, req }) =>
       if (NOT_FOR_ASSISTANTS.has(el.type)) {
         throw new AppError('HTML_BLOCK', 'This block holds the merchant\'s own HTML: it is edited from the website editor.', 409);
       }
+      checkScreens([{ type: el.type, props: args.props }]);
       const props = { ...(el.props || {}) };
       for (const [key, value] of Object.entries(args.props)) {
         if (value === null) delete props[key];

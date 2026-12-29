@@ -422,7 +422,7 @@ describe('funnel offer fallback', () => {
     expect(await db.OrderItem.count({ where: { orderId: order.id } })).toBe(1);
   });
 
-  it('keeps the old behaviour exactly with the flag off', async () => {
+  it('with the flag off places the upsell as its own order, with no second shipping fee', async () => {
     const ctx = await setup({ merge: false });
     await ctx.api('patch', '').send({ settings: { default_shipping_rate_amount: 5000 } });
     const order = await checkout(ctx);
@@ -432,8 +432,10 @@ describe('funnel offer fallback', () => {
     expect(res.status).toBe(200);
     expect(res.body.mergedOrder).toBeUndefined();
     const followOn = await db.Order.findByPk(res.body.followOnOrder.id);
-    // Charged shipping like any order, as before.
-    expect(Number(followOn.shippingAmount)).toBe(5000);
+    // The first order paid the shipping; the add-on costs what the offer said.
+    expect(Number(order.shippingAmount)).toBe(5000);
+    expect(Number(followOn.shippingAmount)).toBe(0);
+    expect(Number(followOn.totalAmount)).toBe(7000);
     expect(await db.FunnelOfferAcceptance.count()).toBe(0);
     expect(await db.OrderItem.count({ where: { orderId: order.id } })).toBe(1);
   });

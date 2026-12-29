@@ -43,8 +43,9 @@ async function createFollowOn(workspaceId, original, line, transaction) {
     { user: null, headers: {}, ip: null },
     // The buyer's own add-on to the order they just paid: the original went
     // through the storefront rules, and duplicate_order would flag every upsell.
-    // No second pay-per-order fee (Q14).
-    { transaction, skipFraudRules: true, chargeFee: false, source: 'upsell' }
+    // One purchase split in two: the shopper paid the shipping with the first
+    // order, and there is no second pay-per-order fee (Q14).
+    { transaction, skipFraudRules: true, shippingOverride: { amount: 0 }, chargeFee: false, source: 'upsell' }
   );
   await order.update({ linkedFromOrderId: original.id }, { transaction });
   const item = await db.OrderItem.findOne({ where: { orderId: order.id }, transaction });

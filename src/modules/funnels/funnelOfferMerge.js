@@ -283,7 +283,7 @@ async function acceptOffer({ workspaceId, funnelId, step, session, req, variantI
     return { merged: publicOrder(order, order.items), addedItemId: item.id };
   }
 
-  // Too late to join it: its own order, as before, without a second shipping fee.
+  // Too late to join it: its own order, as with the merge off, without a second shipping fee.
   const { order: followOn } = await orderService.createOrder(
     workspaceId,
     {

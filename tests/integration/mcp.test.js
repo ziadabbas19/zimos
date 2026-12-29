@@ -212,6 +212,16 @@ describe('the store', () => {
     const edited = await call(secret, 'update_page_block', { pageId: homeId, blockId: 'e1', props: { text: 'خصم الصيف' } });
     expect(edited.value.block.props.text).toBe('خصم الصيف');
     const added = await call(secret, 'add_page_section', { pageId: homeId, blocks: [{ type: 'heading', props: { text: 'Second' } }], position: 'start' });
+    // A setting the store reads one value of is not taken by screen: it would be saved and never drawn.
+    const byScreen = await call(secret, 'add_page_section', { pageId: homeId, blocks: [{ type: 'xs_banners', props: { layout: { base: 'grid', mobile: 'slider' } } }] });
+    expect(byScreen).toMatchObject({ failed: true });
+    expect(JSON.stringify(byScreen.value)).toContain('phoneLayout');
+    const slider = { type: 'xs_products', props: { layout: { base: 'grid', mobile: 'slider' } } };
+    expect((await call(secret, 'create_page', { path: 'by-screen', title: 'By screen', blocks: [slider] })).failed).toBe(true);
+    const banners = await call(secret, 'add_page_section', { pageId: homeId, blocks: [{ type: 'xs_banners', props: { columns: { base: 4, mobile: 2 }, phoneLayout: 'slider' } }] });
+    expect(banners.failed).toBe(false);
+    const bannersId = banners.value.section.sectionId;
+    expect((await call(secret, 'remove_page_section', { pageId: homeId, sectionId: bannersId })).failed).toBe(false);
     const sectionId = added.value.section.sectionId;
     let page = (await call(secret, 'get_page', { pageId: homeId })).value;
     expect(page.sections.map((s) => s.sectionId)).toEqual([sectionId, 's1']);
