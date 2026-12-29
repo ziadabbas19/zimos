@@ -60,9 +60,12 @@ async function abandonMinutes(workspaceId) {
   return abandonMinutesOf(workspace && workspace.settings);
 }
 
-// All three assume checkout_sessions is aliased `cs` and $abandonMinutes is bound.
-const INACTIVE_SQL = `cs.last_activity_at < now() - make_interval(mins => $abandonMinutes::int)`;
-const LOST_SQL = `(cs.status <> 'converted' AND (cs.lost_reason IS NOT NULL OR ${INACTIVE_SQL}))`;
+// All of these assume checkout_sessions is aliased `cs`; `minutes` is how the query names its bound abandonMinutes.
+const inactiveSql = (minutes) => `cs.last_activity_at < now() - make_interval(mins => ${minutes}::int)`;
+/** A lost order, for any query that counts them (the dashboard's Home does): one rule, so no two screens disagree. */
+const lostSql = (minutes) => `(cs.status <> 'converted' AND (cs.lost_reason IS NOT NULL OR ${inactiveSql(minutes)}))`;
+const INACTIVE_SQL = inactiveSql('$abandonMinutes');
+const LOST_SQL = lostSql('$abandonMinutes');
 const STATUS_SQL = `CASE
       WHEN cs.status = 'converted' THEN 'converted'
       WHEN cs.awaiting_otp AND cs.last_activity_at >= now() - interval '${OTP_WAIT_MINUTES} minutes' THEN 'awaiting_otp'
@@ -792,6 +795,8 @@ module.exports = {
   RECOVERY_STATUSES,
   TABS,
   abandonMinutesOf,
+  abandonMinutes,
+  lostSql,
   list,
   getOne,
   stats,

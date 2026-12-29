@@ -209,6 +209,46 @@ describe('/analytics/reports board', () => {
     expect(home.metrics).toMatchObject({ sales: { value: total }, averageOrderValue: { value: Math.round(total / 5) }, ...Object.fromEntries(Object.entries(down).map(([key, value]) => [key, { value }])) });
   });
 
+  it("counts on Home and in the reports the lost orders the Lost orders page lists, on the day each was left", async () => {
+    const leave = async ({ minutes, ...values }) => {
+      const res = await request(app)
+        .post(`/api/v1/store/${ctx.workspace.id}/checkout-sessions`)
+        .send({ contact: { fullName: 'Left Early', phone: '01066660001' }, items: [{ variantId: ctx.variant.id, quantity: 1 }], visitorId: crypto.randomUUID() });
+      expect(res.status).toBe(200);
+      const at = new Date(Date.now() - minutes * 60000);
+      await db.CheckoutSession.update({ lastActivityAt: at, ...values }, { where: { id: res.body.session.id } });
+      return res.body.session.id;
+    };
+    const quiet = await leave({ minutes: 2 * 1440 });
+    const refused = await leave({ minutes: 1, lostReason: 'blocked' });
+    await leave({ minutes: 20 }); // still inside the 30 minutes this store waits
+    const converted = await leave({ minutes: 1440, status: 'converted' });
+    await leave({ minutes: 9 * 1440 }); // the week before
+    await db.Workspace.update({ settings: { fraud_rules: { abandoned_after_minutes: 30 } } }, { where: { id: ctx.workspace.id } });
+
+    const ws = `/api/v1/workspaces/${ctx.workspace.id}`;
+    const read = (path, query) => request(app).get(`${ws}${path}`).set(bearer(ctx.auth.accessToken)).query(query);
+    const range = week();
+    const listed = (await read('/checkout-sessions', range)).body.sessions.map((row) => row.id);
+    expect(listed.sort()).toEqual([quiet, refused].sort());
+    const { metrics, series } = (await read('/analytics/overview', range)).body.overview;
+    expect(metrics.lostOrders).toEqual({ value: 2, previous: 1 });
+    expect(series.reduce((all, day) => all + day.lost, 0)).toBe(2);
+    expect((await read('/checkout-sessions/stats', range)).body.lost).toBe(2);
+
+    // The reports say the same, and what came back beside it: one of the three that were lost.
+    await db.CheckoutSession.update({ recoveryStatus: 'recovered' }, { where: { id: converted } });
+    await db.CheckoutSession.update({ recoveryStatus: 'contacted' }, { where: { id: refused } });
+    const { subtotalAmount } = await db.CheckoutSession.findByPk(quiet);
+    const { kpis } = (await get('/sales', range)).body.report;
+    expect(kpis.abandonedCheckouts).toMatchObject({ value: 2, previous: 1 });
+    expect(kpis.abandonedValue.value).toBe(2 * Number(subtotalAmount));
+    expect(kpis.recoveredCheckouts.value).toBe(1);
+    expect(kpis.recoveryRate.value).toBe(33.3);
+    const { insights } = (await get('/insights', range)).body.insights;
+    expect(insights.find((row) => row.key === 'abandoned_uncontacted').params).toEqual({ count: 1, value: Number(subtotalAmount) });
+  });
+
   it('says day by day how many of the buyers had bought before', async () => {
     await place(ctx, { at: ago(40) });
     await place(ctx, { at: ago(2) });

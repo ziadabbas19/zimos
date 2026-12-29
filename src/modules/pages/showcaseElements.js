@@ -198,6 +198,7 @@ function propRules(check) {
       height: check.intRange(200, 900),
       heightTablet: check.intRange(200, 900),
       heightMobile: check.intRange(200, 900),
+      phoneText: check.oneOf('over', 'under'),
       wave: bool,
     },
   };

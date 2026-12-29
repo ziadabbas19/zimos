@@ -25,7 +25,8 @@ const base = require('../currencies/baseAmounts');
  *   confirmation rate confirmed COD orders ÷ COD orders whose call ended (only COD has a call)
  *   delivery rate     delivered ÷ parcels that ended (arrived, came back, could not be delivered)
  *   conversion rate   visits that ended in an order ÷ visits
- *   lost rate         abandoned checkouts ÷ visits
+ *   lost orders       what the Lost orders page lists as lost (lostOrderService), on the day of the shopper's last step
+ *   lost rate         lost orders ÷ visits
  *
  * The lists under them (sources, governorates, products, funnels) count the
  * orders that still stand.
@@ -64,7 +65,8 @@ function orderColumns() {
 /** Every number of one window, plus its per-day rows. */
 async function collectWindow(workspaceId, { start, end, tz, funnelId }) {
   const cols = orderColumns();
-  const replacements = { workspaceId, start, end, tz, funnelId: funnelId || null };
+  const { lostSql, abandonMinutes } = require('../checkoutSessions/lostOrderService');
+  const replacements = { workspaceId, start, end, tz, funnelId: funnelId || null, abandonMinutes: await abandonMinutes(workspaceId) };
   const run = (sql) => db.sequelize.query(sql, { replacements, type: db.Sequelize.QueryTypes.SELECT });
   const orderFunnel = funnelId ? 'AND o.funnel_id = :funnelId' : '';
   const eventFunnel = funnelId ? 'AND e.funnel_id = :funnelId' : '';
@@ -97,12 +99,12 @@ async function collectWindow(workspaceId, { start, end, tz, funnelId }) {
       count(*) FILTER (WHERE stage IN ${ENDED_STAGES}) AS ended,
       count(*) FILTER (WHERE stage = 'delivered') AS delivered`;
   // A funnel checkout stores its funnel in the session's attribution.
-  const lostFunnel = funnelId ? "AND c.attribution->>'funnelId' = :funnelId" : '';
+  const lostFunnel = funnelId ? "AND cs.attribution->>'funnelId' = :funnelId" : '';
   const LOST = `
-    SELECT to_char(c.created_at AT TIME ZONE :tz, 'YYYY-MM-DD') AS day
-      FROM checkout_sessions c
-     WHERE c.workspace_id = :workspaceId AND c.created_at >= :start AND c.created_at < :end
-       AND c.status = 'abandoned' ${lostFunnel}`;
+    SELECT to_char(cs.last_activity_at AT TIME ZONE :tz, 'YYYY-MM-DD') AS day
+      FROM checkout_sessions cs
+     WHERE cs.workspace_id = :workspaceId AND cs.last_activity_at >= :start AND cs.last_activity_at < :end
+       AND ${lostSql(':abandonMinutes')} ${lostFunnel}`;
 
   // Event numbers: whole days from analytics_daily, the edges from raw events (analyticsDaily.js).
   const events = require('./analyticsDaily').eventNumbers(workspaceId, { start, end, tz, funnelId });
