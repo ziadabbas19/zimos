@@ -28,6 +28,9 @@ const orderLock = require('../orders/orderLock');
  *   delivery rate     delivered ÷ orders that left with a courier
  *   orders fulfilled  the orders of the range that left with a courier
  *   return rate       returned or failed ÷ orders that left with a courier
+ *   lost orders       (abandonedCheckouts) what the Lost orders page lists as
+ *                     lost (lostOrderService), by the shopper's last step
+ *   recovery rate     recovered ÷ lost and recovered together
  *
  * Every split of total sales adds up to it, so it counts every order as well.
  * What a product or a customer brought in counts live orders only.
@@ -198,8 +201,9 @@ const DELIVERY_AGG = `
       coalesce(sum(total) FILTER (WHERE stage = 'delivered'), 0) AS delivered_sales`;
 
 /** Every headline number of one window. */
-async function salesTotals(sql) {
+async function salesTotals(sql, minutes) {
   const { run, ORDERS, EVENTS } = sql;
+  const { lostSql } = require('../checkoutSessions/lostOrderService');
   const [[o], [e], [items], [lost], [customers]] = await Promise.all([
     run(`
       WITH ord AS (${ORDERS})
@@ -223,13 +227,17 @@ async function salesTotals(sql) {
         FROM ord JOIN order_items i ON i.order_id = ord.id
        WHERE ord.live`),
     run(`
-      SELECT count(*) AS abandoned,
-             coalesce(sum(c.subtotal_amount), 0) AS abandoned_value,
-             count(*) FILTER (WHERE c.recovery_status = 'recovered') AS recovered,
-             count(*) FILTER (WHERE c.recovery_status = 'not_contacted') AS not_contacted
-        FROM checkout_sessions c
-       WHERE c.workspace_id = :workspaceId AND c.created_at >= :start AND c.created_at < :end
-         AND (c.status = 'abandoned' OR c.recovery_status = 'recovered')`),
+      WITH left_behind AS (
+        SELECT cs.subtotal_amount AS value, cs.recovery_status, ${lostSql(':abandonMinutes')} AS lost
+          FROM checkout_sessions cs
+         WHERE cs.workspace_id = :workspaceId AND cs.last_activity_at >= :start AND cs.last_activity_at < :end)
+      SELECT count(*) FILTER (WHERE lost) AS abandoned,
+             coalesce(sum(value) FILTER (WHERE lost), 0) AS abandoned_value,
+             count(*) FILTER (WHERE recovery_status = 'recovered') AS recovered,
+             count(*) FILTER (WHERE lost OR recovery_status = 'recovered') AS lost_or_recovered,
+             count(*) FILTER (WHERE lost AND recovery_status = 'not_contacted') AS not_contacted,
+             coalesce(sum(value) FILTER (WHERE lost AND recovery_status = 'not_contacted'), 0) AS not_contacted_value
+        FROM left_behind`, { abandonMinutes: minutes }),
     // New = the customer's first ever order falls inside the window.
     run(`
       WITH ord AS (${ORDERS}),
@@ -287,8 +295,9 @@ async function salesTotals(sql) {
       abandonedCheckouts: abandoned,
       abandonedValue: toNumber(lost.abandoned_value),
       recoveredCheckouts: toNumber(lost.recovered),
-      recoveryRate: rate(toNumber(lost.recovered), abandoned),
+      recoveryRate: rate(toNumber(lost.recovered), toNumber(lost.lost_or_recovered)),
       uncontactedCheckouts: toNumber(lost.not_contacted),
+      uncontactedValue: toNumber(lost.not_contacted_value),
     },
     funnel: {
       sessions,
@@ -442,12 +451,13 @@ async function getSalesReport(workspaceId, query = {}) {
   const before = previousWindow(ctx.window, compare, query);
   const now = windowSql(workspaceId, ctx.window, ctx.tz);
   const prev = before ? windowSql(workspaceId, before, ctx.tz) : null;
+  const minutes = await require('../checkoutSessions/lostOrderService').abandonMinutes(workspaceId);
 
   const [totals, series, breakdowns, prevTotals, prevSeries] = await Promise.all([
-    salesTotals(now),
+    salesTotals(now, minutes),
     salesSeries(now, unit),
     salesBreakdowns(now),
-    prev ? salesTotals(prev) : null,
+    prev ? salesTotals(prev, minutes) : null,
     prev ? salesSeries(prev, unit) : null,
   ]);
 
@@ -834,7 +844,7 @@ async function getInsights(workspaceId, query = {}) {
     insights.push({
       key: 'abandoned_uncontacted',
       tone: 'warn',
-      params: { count: k.uncontactedCheckouts.value, value: k.abandonedValue.value },
+      params: { count: k.uncontactedCheckouts.value, value: k.uncontactedValue.value },
     });
   }
 

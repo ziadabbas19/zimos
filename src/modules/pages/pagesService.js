@@ -61,14 +61,21 @@ function assertPathNotReserved(path) {
   throw new AppError('PAGE_PATH_RESERVED', message, 422, [{ field: 'path', message, reserved: first }]);
 }
 
-async function ensureUniqueSubdomain(base) {
+/**
+ * The first free address for a new site. Two sites named alike at the same
+ * moment (every Arabic name starts from the same "site-site") would both be
+ * told the same one is free, and the second refused with a 409: the lock,
+ * held until the caller's transaction ends, makes the second wait and see it taken.
+ */
+async function ensureUniqueSubdomain(base, transaction) {
   let root = slugify(base).replace(/[^a-z0-9-]/g, '').replace(/^-+|-+$/g, '');
   if (root.length < 3) root = `${root || 'site'}-site`;
   root = root.slice(0, 55);
+  await db.sequelize.query('SELECT pg_advisory_xact_lock(hashtext($key))', { bind: { key: `website.subdomain:${root}` }, transaction });
   let candidate = root;
   let n = 1;
   // subdomain is globally unique, so this is not workspace-scoped.
-  while (await db.Website.findOne({ where: { subdomain: candidate }, attributes: ['id'] })) {
+  while (await db.Website.findOne({ where: { subdomain: candidate }, attributes: ['id'], transaction })) {
     candidate = `${root}-${++n}`;
   }
   return candidate;
@@ -109,7 +116,7 @@ async function createWebsite(workspaceId, data, req) {
       if (!templateVersion) throw new NotFoundError('TemplateVersion');
     }
 
-    const subdomain = await ensureUniqueSubdomain(data.subdomain || data.name);
+    const subdomain = await ensureUniqueSubdomain(data.subdomain || data.name, t);
 
     // Template's globalStyles is the starting point; any globalStyles the
     // merchant sent in THIS request override it per key (not the other way).

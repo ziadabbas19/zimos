@@ -66,6 +66,22 @@ async function setup() {
 }
 
 describe('Page engine — website & page CRUD', () => {
+  it('gives sites named alike at the same moment an address each, instead of refusing one', async () => {
+    const auth = await registerAndActivate();
+    const shops = [];
+    for (const name of ['Shop one', 'Shop two', 'Shop three']) shops.push(await createWorkspace(auth.accessToken, name));
+    const made = await Promise.all(
+      shops.map((shop, i) =>
+        request(app)
+          .post(`/api/v1/workspaces/${shop.id}/websites`)
+          .set({ Authorization: `Bearer ${auth.accessToken}` })
+          .send({ name: ['متجر الأناقة', 'متجر الأدوات', 'متجر الهدايا'][i] })
+      )
+    );
+    expect(made.map((res) => res.status)).toEqual([201, 201, 201]);
+    expect(new Set(made.map((res) => res.body.website.subdomain)).size).toBe(3);
+  });
+
   it('creates a draft website with an auto subdomain and a page scoped to the workspace', async () => {
     const ctx = await setup();
     expect(ctx.website.status).toBe('draft');
