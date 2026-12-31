@@ -24,7 +24,7 @@ const update = (settings, req) => workspaceService.updateWorkspace({ workspaceId
 // PATCH /workspaces/:id (workspaces/workspaceService.updateWorkspace): the
 // route asks for website.edit, which an Editor has. The keys that price
 // delivery are also written by the shipping settings endpoint, which asks for
-// shipping.manage — so they ask for it here too.
+// shipping.manage — so they ask for it here too, and the tax switch for tax.manage.
 describe('store settings: shipping keys', () => {
   let workspace;
   beforeEach(() => {
@@ -64,8 +64,10 @@ describe('store settings: shipping keys', () => {
     expect(outcome && outcome.message).not.toBe('Changing shipping settings requires the shipping.manage permission');
   });
 
-  it('leaves the tax switch to the route permission, as before', async () => {
-    const outcome = await update({ tax_enabled: false }, reqWith(PERMISSIONS.WEBSITE_EDIT)).then(
+  it('the tax switch asks for tax.manage, as the tax page does', async () => {
+    await expect(update({ tax_enabled: false }, reqWith(PERMISSIONS.WEBSITE_EDIT))).rejects.toMatchObject({ statusCode: 403 });
+    expect(workspace.update).not.toHaveBeenCalled();
+    const outcome = await update({ tax_enabled: false }, reqWith(PERMISSIONS.WEBSITE_EDIT, PERMISSIONS.TAX_MANAGE)).then(
       () => null,
       (err) => err
     );

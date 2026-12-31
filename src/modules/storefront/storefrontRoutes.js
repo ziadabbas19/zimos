@@ -120,7 +120,7 @@ router.post(
   refuseDraftOrders,
   // Phone verification, when the store asks for it — modules/risk/checkoutOtp.
   checkoutOtp.guardCheckout,
-  idempotent('storefront.checkout')(checkoutController.checkout),
+  idempotent('storefront.checkout', { answerFor: checkoutController.placed })(checkoutController.checkout),
   // A refused checkout is kept as a lost order (checkoutSessions/lostOrderService).
   lostOrders.captureRefusal
 );

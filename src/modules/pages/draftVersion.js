@@ -12,6 +12,10 @@ const { ConflictError } = require('../../core/errors/AppError');
  *
  * The version is of the content, so nothing is stored for it, and a change of
  * the page's name or a publish is not a newer draft.
+ *
+ * What else is saved whole is guarded the same way, as CHANGED_ELSEWHERE: a
+ * blog post, a course's outline and details, a saved section, a split test's
+ * versions.
  */
 
 /** JSONB gives keys back in an order of its own: the same content reads the same however it is ordered. */
@@ -29,7 +33,7 @@ const versionOf = (draft) =>
  * stored one's. A client that sends none is not checked, and a save of what is
  * stored already takes nothing away.
  */
-function assertNotNewer(held, stored, next, message, code) {
+function assertNotNewer(held, stored, next, message = 'This was changed somewhere else', code = 'CHANGED_ELSEWHERE') {
   if (held === undefined) return;
   const now = versionOf(stored);
   if (now !== held && now !== versionOf(next)) throw new ConflictError(message, code);

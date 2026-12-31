@@ -14,6 +14,9 @@ const phoneList = Joi.array()
   .max(500)
   .unique();
 
+/** When a coupon starts or ends: a moment, or a day alone (kept as the day; discountDates.js turns it into a moment of the store's day). */
+const couponDate = () => Joi.alternatives().try(Joi.string().pattern(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/), Joi.date().iso());
+
 /**
  * The merchant's controls on a coupon (migration 730, discountRules.js). Left
  * out, a new coupon gets the column's default, which is the old behaviour;
@@ -40,6 +43,7 @@ const controls = () => ({
 
 module.exports = {
   controls,
+  couponDate,
   create: {
     params: Joi.object({ workspaceId: uuid.required() }),
     body: Joi.object({
@@ -52,8 +56,8 @@ module.exports = {
       collectionRestrictions: Joi.array().items(uuid).default([]),
       customerRestrictions: Joi.array().items(uuid).default([]),
       funnelRestrictions: Joi.array().items(uuid).default([]),
-      startsAt: Joi.date().iso().optional(),
-      endsAt: Joi.date().iso().optional(),
+      startsAt: couponDate().optional(),
+      endsAt: couponDate().optional(),
       usageLimit: Joi.number().integer().min(1).optional(),
       perCustomerLimit: Joi.number().integer().min(1).optional(),
       stackable: Joi.boolean().default(false),
@@ -85,8 +89,8 @@ module.exports = {
       collectionRestrictions: Joi.array().items(uuid).optional(),
       customerRestrictions: Joi.array().items(uuid).optional(),
       funnelRestrictions: Joi.array().items(uuid).optional(),
-      startsAt: Joi.date().iso().allow(null).optional(),
-      endsAt: Joi.date().iso().allow(null).optional(),
+      startsAt: couponDate().allow(null).optional(),
+      endsAt: couponDate().allow(null).optional(),
       usageLimit: Joi.number().integer().min(1).allow(null).optional(),
       perCustomerLimit: Joi.number().integer().min(1).allow(null).optional(),
       stackable: Joi.boolean().optional(),

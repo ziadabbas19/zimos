@@ -33,7 +33,7 @@ const schemas = {
   },
   update: {
     params: Joi.object({ workspaceId: uuid.required(), sectionId: uuid.required() }),
-    body: Joi.object({ name: name.optional(), type: type.optional(), section: section.optional() }).min(1),
+    body: Joi.object({ name: name.optional(), type: type.optional(), section: section.optional(), version: Joi.string().hex().length(16).optional() }).min(1),
   },
   one: { params: Joi.object({ workspaceId: uuid.required(), sectionId: uuid.required() }) },
 };

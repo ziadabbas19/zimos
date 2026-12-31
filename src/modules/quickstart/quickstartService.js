@@ -118,7 +118,13 @@ async function updateBranding(workspaceId, patch, req) {
         'themeSettings is too large'
       );
     }
-    next.themeSettings = blob; // opaque — stored as-is, never interpreted
+    // A paid or withdrawn theme can't be switched on this way either (themes/themesCatalog.js).
+    await require('../themes/themesCatalog').assertThemeAllowed(
+      workspaceId,
+      blob.storeTheme,
+      (workspace.themeSettings && workspace.themeSettings.storeTheme) || 'original'
+    );
+    next.themeSettings = blob; // otherwise opaque — stored as-is
   }
   await workspace.update(next);
 
@@ -200,15 +206,14 @@ function productCardImage(p) {
   return '';
 }
 
+/** What this page charges: it orders one of the product's first variant (resolveCheckoutVariant), never an offer. */
 function productPriceMinor(p) {
-  const offer = (p.offers || []).find((o) => o.isDefault) || (p.offers || [])[0];
-  if (offer && offer.priceAmount != null) return offer.priceAmount;
   const v = (p.variants || [])[0];
   return v ? v.priceAmount : 0;
 }
 function productCurrency(p) {
   const v = (p.variants || [])[0];
-  return (v && v.currency) || ((p.offers || [])[0] && p.offers[0].currency) || 'EGP';
+  return (v && v.currency) || 'EGP';
 }
 
 /*

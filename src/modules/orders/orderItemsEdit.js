@@ -10,6 +10,7 @@ const { calculateTax, taxableLines } = require('../tax/taxService');
 const { recordAudit } = require('../audit/auditService');
 const { assertNotShipped } = require('./shipmentLifecycle');
 const { applyBundleTiers } = require('../bundles/bundlePricing');
+const { customFieldsDelta } = require('../catalog/customFieldPricing');
 const orderRounding = require('./orderRounding');
 const orderService = require('./orderService');
 
@@ -19,12 +20,13 @@ const orderService = require('./orderService');
  * shown before anything is saved.
  *
  * The request is the whole new list of lines. A line the order already has
- * (same variant and offer) keeps the price it was sold at, whatever the
- * catalogue says today; a new line is priced from the catalogue like any
- * order line. The order is then priced again as createOrder would price it:
- * the discount code on the new subtotal, shipping (weight, free-shipping
- * threshold), tax, total. Stock follows in the same transaction — more is
- * reserved, less is released — and the invoice is brought to the new total.
+ * (named by its `orderItemId`, or the same variant and offer) keeps the price
+ * it was sold at, whatever the catalogue says today; a new line is priced from
+ * the catalogue like any order line. The order is then priced again as
+ * createOrder would price it: the discount code on the new subtotal, shipping
+ * (weight, free-shipping threshold), tax, total. Stock follows in the same
+ * transaction — more is reserved, less is released — and the invoice is
+ * brought to the new total.
  *
  * The preview is the same code run in a transaction that is rolled back, so
  * it cannot disagree with the save and it reports the same errors (out of
@@ -43,6 +45,42 @@ const totalsOf = (order) => ({
   taxAmount: String(order.taxAmount),
   totalAmount: String(order.totalAmount),
 });
+
+/**
+ * The order line each requested line keeps, or null for a new one, in the
+ * request's order. One product can be on an order twice, with other choices or
+ * details, so a line is kept by its id when it is named; a line without one
+ * takes the first line of its variant and offer that is still free.
+ */
+function keptLines(existing, requested) {
+  const taken = new Set();
+  const take = (item) => {
+    taken.add(item.id);
+    return item;
+  };
+  const named = requested.map((line) => {
+    if (!line.orderItemId) return null;
+    const item = existing.find((i) => i.id === line.orderItemId && keyOf(i) === keyOf(line));
+    if (!item) throw new ValidationError([{ field: 'items.orderItemId', message: 'This line is not on the order any more' }]);
+    if (taken.has(item.id)) throw new ValidationError([{ field: 'items.orderItemId', message: 'The same line appears twice' }]);
+    return take(item);
+  });
+  const seen = new Set();
+  return requested.map((line, index) => {
+    if (named[index]) return named[index];
+    if (seen.has(keyOf(line))) {
+      throw new ValidationError([{ field: 'items', message: 'The same product and offer appears twice; change its quantity instead' }]);
+    }
+    seen.add(keyOf(line));
+    const free = existing.find((i) => keyOf(i) === keyOf(line) && !taken.has(i.id));
+    return free ? take(free) : null;
+  });
+}
+
+/** What of a line's unit price is priced extras, as it was sold: custom fields and menu choices. */
+const extrasOf = (item) =>
+  customFieldsDelta(null, item.customizations) +
+  (item.optionsSnapshot || []).reduce((sum, group) => sum + group.choices.reduce((total, choice) => total + Number(choice.priceDeltaAmount || 0), 0), 0);
 
 /** What a line holds in stock: its offer's lines × quantity, or its variant × quantity. */
 async function consumedBy(workspaceId, line, transaction) {
@@ -66,14 +104,6 @@ async function apply(workspaceId, orderId, requested, req, transaction) {
     throw new AppError('ORDER_ALREADY_PAID', 'This order has been paid; correct it with a refund instead of editing its items', 409);
   }
 
-  const seen = new Set();
-  for (const line of requested) {
-    if (seen.has(keyOf(line))) {
-      throw new ValidationError([{ field: 'items', message: 'The same product and offer appears twice; change its quantity instead' }]);
-    }
-    seen.add(keyOf(line));
-  }
-
   const existing = await db.OrderItem.findAll({ where: { orderId: order.id }, order: [['createdAt', 'ASC'], ['id', 'ASC']], transaction });
   // A combo's lines share its price; editing them one by one would break it (modules/combos).
   if (existing.some((item) => item.comboKey)) {
@@ -81,8 +111,7 @@ async function apply(workspaceId, orderId, requested, req, transaction) {
   }
   const before = totalsOf(order);
   const beforeItems = existing.map((i) => ({ name: i.productNameSnapshot, quantity: i.quantity }));
-  const existingByKey = new Map();
-  for (const item of existing) if (!existingByKey.has(keyOf(item))) existingByKey.set(keyOf(item), item);
+  const keptByIndex = keptLines(existing, requested);
 
   // ---- stock: what the order held, what it will hold
   const held = new Map();
@@ -92,8 +121,8 @@ async function apply(workspaceId, orderId, requested, req, transaction) {
 
   // ---- the new lines
   const lines = [];
-  for (const wanted of requested) {
-    const kept = existingByKey.get(keyOf(wanted));
+  for (const [index, wanted] of requested.entries()) {
+    const kept = keptByIndex[index];
     if (kept) {
       const facts = await orderService
         .priceLine(workspaceId, wanted, transaction, { forSale: false })
@@ -109,6 +138,7 @@ async function apply(workspaceId, orderId, requested, req, transaction) {
         freeGift: !kept.offerId && Number(kept.unitPriceAmount) === 0 && Boolean(kept.offerNameSnapshot),
         quantity: wanted.quantity,
         unitPriceAmount: Number(kept.unitPriceAmount),
+        extrasAmount: extrasOf(kept),
         // Full price here; the bundle tiers below take their saving off again, unless the product
         // is untouched (below).
         lineTotalAmount: Number(kept.unitPriceAmount) * wanted.quantity,
@@ -220,15 +250,14 @@ async function apply(workspaceId, orderId, requested, req, transaction) {
     offerShippingOverride: manualShipping ? { amount: Number(order.shippingAmount) } : offerShippingOverride,
     weightLines: lines.map((l) => ({ quantity: l.quantity, units: l.weightUnits })),
     productLines: lines.map((l) => l.shippingRule),
+    funnelId: order.funnelId || null,
     transaction,
   });
-  // The shipping option the shopper picked, at its price for the new order; standard when the store no
-  // longer offers it. Shipping typed in by hand stays as typed.
+  // By the order's own pickup, delivery area or shipping option. Shipping typed in by hand stays as typed.
   const keptShipping = order.shippingSnapshot || {};
-  const option = !manualShipping && keptShipping.option && keptShipping.option.key
-    ? await require('../shipping/shippingOptions').choose(workspaceId, keptShipping.option.key, shipping, transaction).catch(() => null)
-    : null;
-  const shippingAmount = option ? option.amount : shipping.amount;
+  const { amount: shippingAmount, option } = manualShipping
+    ? { amount: shipping.amount, option: null }
+    : await orderService.redelivery(workspaceId, order, shipping, transaction);
   const { taxAmount } = await calculateTax(workspaceId, {
     country: address ? address.country : null,
     region: address ? address.province : null,
@@ -304,7 +333,7 @@ async function apply(workspaceId, orderId, requested, req, transaction) {
       weightTierSnapshot: shipping.tier,
       weightEstimated: shipping.weightEstimated,
       // Only the option is re-priced; the zone, pickup and granted free shipping stay.
-      ...(keptShipping.option ? { shippingSnapshot: { ...keptShipping, option: option ? option.snapshot : undefined } } : {}),
+      ...(keptShipping.option ? { shippingSnapshot: { ...keptShipping, option: option || undefined } } : {}),
     },
     { transaction }
   );
@@ -403,7 +432,8 @@ async function refundQuote(workspaceId, orderId, { lines }) {
     if (line.quantity > item.quantity) {
       throw new ValidationError([{ field: 'lines.quantity', message: `At most ${item.quantity} can be refunded for this line` }]);
     }
-    const gross = Number(item.unitPriceAmount) * line.quantity;
+    // What these units were sold for: a bundle's or combo's saving is off the line already.
+    const gross = Math.round((Number(item.lineTotalAmount) * line.quantity) / item.quantity);
     const share = subtotal > 0 ? Math.round((discount * gross) / subtotal) : 0;
     amount += gross - share;
     out.push({ orderItemId: item.id, name: item.productNameSnapshot, quantity: line.quantity, amount: String(gross - share) });

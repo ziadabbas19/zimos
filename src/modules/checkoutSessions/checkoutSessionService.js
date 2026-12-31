@@ -11,6 +11,7 @@ const logger = require('../../core/utils/logger');
 const { recordAudit } = require('../audit/auditService');
 const { priceLine } = require('../orders/orderService');
 const { STATUS_SQL } = require('./checkoutSessionStatus');
+const { lineInput, priceCombo } = require('./checkoutSessionLines');
 
 // How far back an order reaches to convert sessions by phone alone — the
 // shopper who started on their phone and finished on a laptop. Older sessions
@@ -47,7 +48,7 @@ async function capture(workspaceId, { contact, items, source = 'store', visitorI
   const priced = [];
   // A product A/B test's price for this visitor (catalog/productTests.js), as the order will charge it.
   const pinned = await require('../catalog/productTests').pinPrices(workspaceId, items, visitorId);
-  for (const item of pinned) priced.push(await priceLine(workspaceId, item));
+  for (const item of pinned) priced.push(item.comboId ? await priceCombo(workspaceId, item) : await priceLine(workspaceId, item));
 
   const snapshot = priced.map((line) => ({
     productId: line.productId,
@@ -67,10 +68,10 @@ async function capture(workspaceId, { contact, items, source = 'store', visitorI
 
   const [row] = await db.sequelize.query(
     `INSERT INTO checkout_sessions
-       (id, workspace_id, visitor_id, contact_fields, phone_normalized, items, subtotal_amount, currency, source,
+       (id, workspace_id, visitor_id, contact_fields, phone_normalized, items, checkout_payload, subtotal_amount, currency, source,
         ip_address, ip_country, last_activity_at, created_at, updated_at)
      VALUES
-       ($id, $workspaceId, $visitorId, $contactFields::jsonb, $phoneNormalized, $items::jsonb, $subtotal, $currency,
+       ($id, $workspaceId, $visitorId, $contactFields::jsonb, $phoneNormalized, $items::jsonb, $payload::jsonb, $subtotal, $currency,
         $source, $ipAddress, $ipCountry, now(), now(), now())
      ON CONFLICT (workspace_id, visitor_id) WHERE status = 'in_progress' AND visitor_id IS NOT NULL
      DO UPDATE SET
@@ -81,6 +82,8 @@ async function capture(workspaceId, { contact, items, source = 'store', visitorI
                              ELSE EXCLUDED.contact_fields END,
        phone_normalized = COALESCE(EXCLUDED.phone_normalized, checkout_sessions.phone_normalized),
        items = EXCLUDED.items,
+       -- Only the lines: a refused checkout's address and notes stay.
+       checkout_payload = COALESCE(checkout_sessions.checkout_payload, '{}'::jsonb) || EXCLUDED.checkout_payload,
        subtotal_amount = EXCLUDED.subtotal_amount,
        currency = EXCLUDED.currency,
        source = EXCLUDED.source,
@@ -98,6 +101,7 @@ async function capture(workspaceId, { contact, items, source = 'store', visitorI
         contactFields: JSON.stringify(contactFields),
         phoneNormalized,
         items: JSON.stringify(snapshot),
+        payload: JSON.stringify({ items: items.map(lineInput) }),
         subtotal: add(...priced.map((line) => line.lineTotalAmount)),
         // Like createOrder: the order's currency is its first line's.
         currency: priced[0].currency,
@@ -233,6 +237,38 @@ async function convertAfterOrder(workspaceId, order, options = {}) {
   }
 }
 
+/**
+ * Whether the shopper of this checkout has bought since they left it: a sale
+ * under the same phone or email, newer than the session's last activity. Asked
+ * just before a reminder goes out, for the orders convertForOrder cannot tie to
+ * the session (another phone, an old session). A cancelled or refused order is
+ * not a purchase, so the reminder still goes.
+ */
+const orderedSince = (session) =>
+  boughtAfter('checkout_sessions', 'last_activity_at', session.id, { phone: session.phoneNormalized, email: (session.contactFields || {}).email });
+
+/** The same for an online order whose payment never came: the shopper may have ordered again, paying another way. */
+const orderedAgain = (order) =>
+  boughtAfter('orders', 'created_at', order.id, { phone: normalizePhone((order.contactSnapshot || {}).phone), email: (order.contactSnapshot || {}).email });
+
+async function boughtAfter(table, column, id, contact) {
+  const email = String(contact.email || '').trim().toLowerCase() || null;
+  const phone = contact.phone || null;
+  if (!phone && !email) return false;
+  const rows = await db.sequelize.query(
+    `SELECT 1
+       FROM ${table} origin
+       JOIN orders o ON o.workspace_id = origin.workspace_id AND o.created_at > origin.${column}
+       LEFT JOIN customers c ON c.id = o.customer_id
+      WHERE origin.id = $id
+        AND o.completed_at IS NOT NULL AND o.cancelled_at IS NULL AND o.confirmation_state <> 'rejected' AND o.is_test = FALSE
+        AND (c.phone_normalized = $phone OR lower(trim(o.contact_snapshot->>'email')) = $email)
+      LIMIT 1`,
+    { bind: { id, phone, email }, type: QueryTypes.SELECT }
+  );
+  return rows.length > 0;
+}
+
 const SESSION_SELECT = `
   SELECT cs.id, ${STATUS_SQL} AS status, cs.recovery_status, cs.contact_fields, cs.phone_normalized, cs.items,
          cs.subtotal_amount, cs.currency, cs.source, cs.last_activity_at, cs.contacted_at, cs.created_at,
@@ -360,6 +396,8 @@ module.exports = {
   capture,
   convertForOrder,
   convertAfterOrder,
+  orderedSince,
+  orderedAgain,
   getSession,
   listSessions,
   updateRecoveryStatus,

@@ -140,7 +140,11 @@ const orderRow = (r) => {
   };
 };
 
-/** The top `limit` rows of one order dimension by sales, or exactly the rows in `keys`. */
+/**
+ * The top `limit` rows of one order dimension by sales, or exactly the rows in
+ * `keys`. The governorate is optional at checkout: the orders without one are
+ * a row of their own, key null, so that the split adds up to the orders.
+ */
 async function orderRows(sql, dim, { limit = 8, keys = null } = {}) {
   const { run, ORDERS } = sql;
   const units = 'LEFT JOIN LATERAL (SELECT sum(i.quantity) AS units FROM order_items i WHERE i.order_id = ord.id) q ON TRUE';
@@ -156,12 +160,13 @@ async function orderRows(sql, dim, { limit = 8, keys = null } = {}) {
           GROUP BY i.product_id, ord.id, ord.live, ord.stage`
       : `SELECT ord.${ORDER_DIMENSIONS[dim]}::text AS key, NULL::text AS name, ord.live, ord.stage, ord.total, ord.subtotal, ord.discount, ord.refunded, q.units
            FROM ord ${units}`;
+  const kept = dim === 'governorate' ? `(${KEEP} OR (d.key IS NULL AND CAST(:keys AS jsonb)->d.dim @> '[null]'))` : `d.key IS NOT NULL AND ${KEEP}`;
   const rows = await run(
     `
     WITH ord AS (${ORDERS}), lines AS (${lines})
     SELECT d.key, max(d.name) AS name, ${ORDER_NUMBERS}
       FROM (SELECT lines.*, '${dim}'::text AS dim FROM lines) d
-     WHERE d.key IS NOT NULL AND ${KEEP}
+     WHERE ${kept}
      GROUP BY d.key
      ORDER BY sales DESC, orders DESC, d.key
      LIMIT :limit`,

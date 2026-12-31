@@ -431,6 +431,8 @@ describe('the commission ledger', () => {
     expect(paid.body).toMatchObject({ handled: true, status: 'paid' });
     const sub = await subOf(wid);
     expect(sub.status).toBe('active');
+    // Its month is counted from the payment, not from when the charge was written.
+    await first.reload();
     expect(new Date(sub.currentPeriodEnd).getTime()).toBe(new Date(first.periodEnd).getTime());
 
     // Renewal: the next period continues from the first.

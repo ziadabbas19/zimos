@@ -1,6 +1,7 @@
 'use strict';
 const Joi = require('joi');
 const joiEmail = require('../../core/utils/joiEmail');
+const joiPhone = require('../../core/utils/joiPhone');
 const { refusesHidden } = require('../../core/utils/refusesHidden');
 const { STAGES } = require('./orderStage');
 const { ORDER_SORT_KEYS, DEFAULT_ORDER_SORT } = require('./orderSort');
@@ -55,8 +56,8 @@ const tagList = Joi.array().items(Joi.string().trim().min(1).max(40)).max(20);
 
 const contact = Joi.object({
   fullName: Joi.string().max(200).required(),
-  phone: Joi.string().max(32).required(),
-  alternatePhone: Joi.string().max(32).allow(null, '').optional(),
+  phone: joiPhone().required(),
+  alternatePhone: joiPhone().allow(null, '').optional(),
   email: joiEmail().allow(null, '').optional(),
 });
 
@@ -110,7 +111,7 @@ module.exports = {
         )
         .min(1)
         .required(),
-      contact: Joi.object({ fullName: Joi.string().max(200).allow(''), phone: Joi.string().max(32).allow('') })
+      contact: Joi.object({ fullName: Joi.string().max(200).allow(''), phone: joiPhone().allow('') })
         .unknown(true)
         .optional(),
       shippingAddress: Joi.object({
@@ -207,6 +208,8 @@ module.exports = {
       items: Joi.array()
         .items(
           Joi.object({
+            // The order's own line this one is, for a product that is on it twice.
+            orderItemId: uuid.optional(),
             variantId: uuid.required(),
             offerId: uuid.allow(null).optional(),
             quantity: Joi.number().integer().min(1).max(10000).required(),

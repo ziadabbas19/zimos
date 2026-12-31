@@ -12,6 +12,7 @@ const { requirePermission } = require('../../core/middleware/rbac');
 const { PERMISSIONS } = require('../../core/security/permissions');
 const { NotFoundError } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
+const { changeWorkspace } = require('./workspaceSettings');
 
 /**
  * Account settings (SPEC §17.3) that had no home yet:
@@ -79,16 +80,16 @@ async function load(workspaceId) {
 }
 
 async function save(workspaceId, input, req) {
-  const workspace = await load(workspaceId);
-  const before = accountOf(workspace);
-  const stored = { ...((workspace.settings && workspace.settings.account) || {}) };
-  if (input.contactFormEmail !== undefined) stored.contact_form_email = clean(input.contactFormEmail);
-  if (input.legal) stored.legal = { ...(stored.legal || {}), ...Object.fromEntries(Object.entries(input.legal).map(([k, v]) => [k, clean(v)])) };
-  const values = { settings: { ...(workspace.settings || {}), account: stored } };
-  if (input.timezone) values.timezone = input.timezone;
-  await workspace.update(values);
+  let before;
+  const workspace = await changeWorkspace(workspaceId, (current) => {
+    before = accountOf(current);
+    const stored = { ...((current.settings && current.settings.account) || {}) };
+    if (input.contactFormEmail !== undefined) stored.contact_form_email = clean(input.contactFormEmail);
+    if (input.legal) stored.legal = { ...(stored.legal || {}), ...Object.fromEntries(Object.entries(input.legal).map(([k, v]) => [k, clean(v)])) };
+    return { settings: { ...(current.settings || {}), account: stored }, ...(input.timezone ? { timezone: input.timezone } : {}) };
+  });
   // Daily rollups are counted on the store's days: a new clock recounts them (analytics/analyticsDaily.js).
-  if (values.timezone && values.timezone !== before.timezone) await db.AnalyticsDaily.destroy({ where: { workspaceId } });
+  if (input.timezone && input.timezone !== before.timezone) await db.AnalyticsDaily.destroy({ where: { workspaceId } });
   const after = accountOf(workspace);
   await recordAudit({ workspaceId, actorUserId: req.user.id, action: 'workspace.account_settings_update', entityType: 'Workspace', entityId: workspaceId, before, after, req });
   return after;

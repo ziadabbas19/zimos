@@ -3,7 +3,14 @@
 const crypto = require('crypto');
 const Joi = require('joi');
 const carrierHttp = require('./carrierHttp');
-const { CarrierAuthError, CarrierPermissionError, CarrierError, sanitizeCarrierMessage } = require('./carrierErrors');
+const {
+  CarrierAuthError,
+  CarrierPermissionError,
+  CarrierError,
+  bookingUnclear,
+  checkBeforeRebooking,
+  sanitizeCarrierMessage,
+} = require('./carrierErrors');
 const { AppError } = require('../../../core/errors/AppError');
 const { assertInt } = require('../../../core/utils/money');
 const { normalizePhone } = require('../../../core/utils/phone');
@@ -194,7 +201,7 @@ function baseUrl(creds) {
   return BASE_URLS[creds.environment] || BASE_URLS.production;
 }
 
-function failFrom(res, creds, path) {
+function failFrom(res, creds, path, action) {
   const body = res.json || {};
   const code = body.code != null ? String(body.code) : null;
   if (code === CODE_HEADER_SIGNATURE) return new CarrierAuthError(NAME, 'the API account or private key');
@@ -211,7 +218,9 @@ function failFrom(res, creds, path) {
     );
   }
   const message = sanitizeCarrierMessage(body.msg, secretsOf(creds));
-  return new CarrierError(message ? `${NAME}: ${message}` : `${NAME} returned HTTP ${res.status}`, {
+  const said = message ? `${NAME}: ${message}` : `${NAME} returned HTTP ${res.status}`;
+  const unclear = action === 'create' && bookingUnclear(res);
+  return new CarrierError(unclear ? `${said.replace(/[.\s]+$/, '')}. ${checkBeforeRebooking('J&T', 'order')}` : said, {
     carrierErrorCode: code,
     carrierMessage: message || null,
     httpStatus: res.status,
@@ -242,8 +251,7 @@ async function call(creds, { path, payload, business = false, retry = false, act
   } catch (err) {
     if (action === 'create') {
       throw new CarrierError(
-        `${NAME} did not respond (${err.message || 'network error'}). The order may still have been created — ` +
-          'check your J&T dashboard before booking this order again.'
+        `${NAME} did not respond (${err.message || 'network error'}). ${checkBeforeRebooking('J&T', 'order')}`
       );
     }
     throw new CarrierError(`${NAME} did not respond (${err.message || 'network error'})`);
@@ -251,7 +259,7 @@ async function call(creds, { path, payload, business = false, retry = false, act
   // getLocation's sample answers code "10" with msg "success"; every other
   // sample answers "1" (UNVERIFIED 5).
   const ok = res.ok && res.json && (String(res.json.code) === CODE_OK || (res.json.msg === 'success' && res.json.data != null));
-  if (!ok) throw failFrom(res, creds, path);
+  if (!ok) throw failFrom(res, creds, path, action);
   return res.json.data;
 }
 
@@ -707,7 +715,9 @@ async function createShipment(creds, input) {
   } catch (err) {
     throw addressRejection(err, address, carrierSettings) || err;
   }
-  if (!data || !data.billCode) throw new CarrierError(`${NAME} accepted the order but returned no waybill number`);
+  if (!data || !data.billCode) {
+    throw new CarrierError(`${NAME} accepted the order but returned no waybill number. ${checkBeforeRebooking('J&T', 'order')}`);
+  }
   return {
     trackingNumber: String(data.billCode),
     // cancelOrder takes this, not the waybill number.

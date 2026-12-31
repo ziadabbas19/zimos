@@ -1,6 +1,7 @@
 'use strict';
 
 const db = require('../../../db/models');
+const { changeWorkspace } = require('../../workspaces/workspaceSettings');
 const { context, windowSql, salesSeries } = require('../reportsService');
 
 /**
@@ -46,14 +47,17 @@ async function getTargets(workspaceId) {
 
 /** A metric left out keeps its target; null or 0 takes it away. */
 async function saveTargets(workspaceId, change) {
-  const workspace = await db.Workspace.findByPk(workspaceId);
-  const before = workspace.analyticsTargets || {};
-  const after = { ...before };
-  for (const [metric, value] of Object.entries(change)) {
-    if (value) after[metric] = value;
-    else delete after[metric];
-  }
-  await workspace.update({ analyticsTargets: Object.keys(after).length > 0 ? after : null });
+  let before;
+  let after;
+  await changeWorkspace(workspaceId, (workspace) => {
+    before = workspace.analyticsTargets || {};
+    after = { ...before };
+    for (const [metric, value] of Object.entries(change)) {
+      if (value) after[metric] = value;
+      else delete after[metric];
+    }
+    return { analyticsTargets: Object.keys(after).length > 0 ? after : null };
+  });
   return { before, after };
 }
 

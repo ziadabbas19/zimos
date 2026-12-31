@@ -107,6 +107,8 @@ const updateStep = {
     stepType: stepTypeEnum.optional(),
     name: Joi.string().min(1).max(200).optional(),
     builderData: treeData.optional(),
+    // The version of the page the save was made over (pages/draftVersion.js); without it the save is not checked.
+    draftVersion: Joi.string().hex().length(16).optional(),
     offerId: uuid.allow(null).optional(),
     bumpOfferId: uuid.allow(null).optional(),
     seo: seo.optional(),

@@ -385,3 +385,46 @@ describe('sitemap', () => {
     expect(listed.sort()).toEqual(['/products?collection=clothes', '/products?collection=dresses']);
   });
 });
+
+describe('what an Arabic keyboard types, and what is hidden', () => {
+  it('finds a number typed or saved in Arabic digits either way, in the store and in the dashboard', async () => {
+    const s = await store();
+    await product(s.id, { name: 'ايفون 15' });
+    await product(s.id, { name: 'سماعة ٢٠' });
+    for (const [typed, found] of [['ايفون ١٥', 'ايفون 15'], ['ايفون 15', 'ايفون 15'], ['سماعة 20', 'سماعة ٢٠'], ['سماعة ٢٠', 'سماعة ٢٠'], ['سماعة ۲۰', 'سماعة ٢٠']]) {
+      expect([typed, names(await list(s.id, { search: typed }))[0]]).toEqual([typed, found]);
+      const board = await request(app).get(`/api/v1/workspaces/${s.id}/search`).set('Authorization', `Bearer ${s.owner.accessToken}`).query({ q: typed });
+      expect([typed, board.body.products.map((p) => p.name)]).toEqual([typed, [found]]);
+    }
+  });
+
+  it('a phone typed in Arabic digits finds the customer', async () => {
+    const s = await store();
+    await db.Customer.create({ workspaceId: s.id, phoneNormalized: '201012345678', phoneRaw: '01012345678', fullName: 'Mona' });
+    const H = { Authorization: `Bearer ${s.owner.accessToken}` };
+    const board = await request(app).get(`/api/v1/workspaces/${s.id}/search`).set(H).query({ q: '٠١٠١٢٣٤٥٦٧٨' });
+    expect(board.body.customers.map((c) => c.fullName)).toEqual(['Mona']);
+    const contacts = await request(app).get(`/api/v1/workspaces/${s.id}/contacts`).set(H).query({ q: '٠١٠١٢٣٤٥٦٧٨' });
+    expect(contacts.status).toBe(200);
+    expect(contacts.body.contacts.map((c) => c.fullName)).toEqual(['Mona']);
+  });
+
+  it('does not suggest a hidden collection', async () => {
+    const s = await store();
+    await collection(s.id, 'Shoes');
+    const hidden = await collection(s.id, 'Shoes Secret');
+    await hidden.update({ hidden: true });
+    const res = await request(app).get(`/api/v1/store/${s.id}/products/suggest`).query({ q: 'shoes' });
+    expect(res.body.collections.map((c) => c.name)).toEqual(['Shoes']);
+  });
+
+  it('filters by an option value that has a comma in it, and still splits joined ones', async () => {
+    const s = await store();
+    await product(s.id, { name: 'Long', variants: [{ options: { Size: '30,5 cm' } }] });
+    await product(s.id, { name: 'Medium', variants: [{ options: { Size: 'M' } }] });
+    await product(s.id, { name: 'Large', variants: [{ options: { Size: 'L' } }] });
+    expect(names(await list(s.id, { 'option[Size]': '30,5 cm' }))).toEqual(['Long']);
+    expect(names(await list(s.id, { 'option[Size]': ['30,5 cm', 'M'] })).sort()).toEqual(['Long', 'Medium']);
+    expect(names(await list(s.id, { 'option[Size]': 'M,L' })).sort()).toEqual(['Large', 'Medium']);
+  });
+});

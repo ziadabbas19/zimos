@@ -11,7 +11,6 @@ const {
   ValidationError,
 } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
-const { isVerified } = require('../auth/signupPolicy');
 const {
   ALL_PLATFORM_PERMISSIONS,
   PLATFORM_PERMISSIONS,
@@ -309,8 +308,9 @@ async function grantRoleInTransaction({ email, role: roleKey, permissions }, req
     );
   }
   // Active is no longer enough: a new account is active before its email is
-  // confirmed, and anyone can sign up with an address they don't own.
-  if (user.status !== 'active' || !isVerified(user)) {
+  // confirmed, and anyone can sign up with an address they don't own (and
+  // confirm a phone of their own on it).
+  if (user.status !== 'active' || !user.emailVerifiedAt) {
     throw new ConflictError(
       user.status === 'suspended'
         ? 'That account is suspended and cannot be given console access.'

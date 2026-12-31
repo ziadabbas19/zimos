@@ -52,13 +52,17 @@ async function isEnabled(workspaceId, transaction = null) {
 /**
  * Called by createOrder, inside its transaction, once the order row exists.
  * Queues the check for a `moderate` order of a store that has the feature.
- * Never throws.
+ * Never throws, and runs in a savepoint: a query refused here would otherwise
+ * leave the order's own transaction unusable.
  */
 async function queueFor(workspaceId, orderId, riskLevel, transaction) {
   try {
-    if (!aiEnabled() || riskLevel !== 'moderate' || !(await isEnabled(workspaceId, transaction))) return false;
-    await queue.add('ai', JOB_NAME, { orderId }, { transaction, workspaceId, dedupeKey: `ai-order-check:${orderId}` });
-    return true;
+    if (!aiEnabled() || riskLevel !== 'moderate') return false;
+    return await db.sequelize.transaction({ transaction }, async () => {
+      if (!(await isEnabled(workspaceId, transaction))) return false;
+      await queue.add('ai', JOB_NAME, { orderId }, { transaction, workspaceId, dedupeKey: `ai-order-check:${orderId}` });
+      return true;
+    });
   } catch (err) {
     logger.error('Could not queue the AI order check', { workspaceId, orderId, message: err.message });
     return false;

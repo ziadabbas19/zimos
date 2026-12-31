@@ -18,6 +18,8 @@ module.exports = (sequelize, DataTypes) => {
         allowNull: false,
         defaultValue: 'active',
       },
+      // The order it became (cart/cartService.markConverted).
+      convertedOrderId: { type: DataTypes.UUID, allowNull: true, field: 'converted_order_id' },
       attribution: { type: DataTypes.JSONB, allowNull: false, defaultValue: {} },
       // Who last added to it: the cart is priced for them (catalog/productTests.js).
       visitorId: { type: DataTypes.STRING(64), allowNull: true, field: 'visitor_id' },

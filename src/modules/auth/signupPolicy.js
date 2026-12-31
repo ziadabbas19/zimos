@@ -67,6 +67,7 @@ async function signupOptions() {
   };
 }
 
+/** Confirmed by email or by phone: enough to use one's own store. Whether the person owns the email address is `emailVerifiedAt` alone. */
 const isVerified = (user) => Boolean(user.emailVerifiedAt || user.phoneVerifiedAt);
 
 /** A Google account still to pick a plan, while a plan is required. */

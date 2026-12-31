@@ -51,13 +51,21 @@ async function systemRequest(workspaceId) {
   };
 }
 
+/** The unsubscribe link of a marketing message; null for an order update. */
+async function unsubscribeLink(step, subject, { workspaceId, trigger }) {
+  const guard = require('./marketingGuard');
+  if (!guard.isMarketing(trigger) && !guard.asksReview(step)) return null;
+  const base = await require('../domains/primaryHost').storeOriginOf(subject.workspace && subject.workspace.slug ? subject.workspace : null);
+  return require('../notifications/marketingUnsubscribe').linkForSubject(base, workspaceId, subject);
+}
+
 const requireOrder = (subject, what) => {
   if (subject.kind !== 'order') throw new Error(`${what} needs an order`);
   return subject.order;
 };
 
-// Appended to a marketing SMS that does not already say how to stop.
-const STOP_LINE = 'للإيقاف أرسل: إيقاف';
+// Meta refuses a template with an empty value: a parcel with no waybill, a cart left before a name was typed.
+const EMPTY = '—';
 
 const RUNNERS = {
   async whatsapp_template(step, subject, { workspaceId }) {
@@ -68,7 +76,7 @@ const RUNNERS = {
       to: subject.phone,
       // Lets the customer's quick-reply to this message find its order.
       orderId: subject.kind === 'order' ? subject.order.id : null,
-      template: { name: step.template, language: step.language || 'ar', params: (step.params || []).map((p) => render(p, subject.vars)) },
+      template: { name: step.template, language: step.language || 'ar', params: (step.params || []).map((p) => render(p, subject.vars).trim() || EMPTY) },
     });
     return `whatsapp_template ${step.template}`;
   },
@@ -76,19 +84,23 @@ const RUNNERS = {
   async sms(step, subject, { workspaceId, trigger }) {
     if (!subject.phone) throw new Error('no phone number');
     let body = render(step.body, subject.vars).slice(0, 600);
-    // A marketing SMS says how to stop them (SPEC §6.4); a STOP reply is honoured by marketingGuard.
-    if (require('./marketingGuard').isMarketing(trigger) && !/stop|إيقاف|ايقاف/i.test(body)) body = `${body.slice(0, 570)}\n${STOP_LINE}`;
+    // A marketing SMS says how to stop them (SPEC §6.4) with a link: a reply to an SMS reaches nobody.
+    const unsubscribeUrl = await unsubscribeLink(step, subject, { workspaceId, trigger });
+    if (unsubscribeUrl) {
+      const line = `\nللإيقاف: ${unsubscribeUrl}`;
+      body = `${body.slice(0, 600 - line.length)}${line}`;
+    }
     const sent = await notify.sms({ recipient: subject.phone, template: 'automation_sms', data: { body }, workspaceId, orderId: subject.kind === 'order' ? subject.order.id : null });
     if (sent.status !== 'sent') throw new Error(sent.error || 'the SMS provider refused the message');
     return 'sms';
   },
 
-  async email(step, subject, { workspaceId }) {
+  async email(step, subject, { workspaceId, trigger }) {
     if (!subject.email) throw new Error('no email address');
     const sent = await notify.email({
       recipient: subject.email,
       template: 'automation_message',
-      data: { subject: render(step.subject, subject.vars).slice(0, 200), body: render(step.body, subject.vars).slice(0, 5000), storeName: subject.vars.store_name },
+      data: { subject: render(step.subject, subject.vars).slice(0, 200), body: render(step.body, subject.vars).slice(0, 5000), storeName: subject.vars.store_name, unsubscribeUrl: await unsubscribeLink(step, subject, { workspaceId, trigger }) },
       workspaceId,
       orderId: subject.kind === 'order' ? subject.order.id : null,
     });

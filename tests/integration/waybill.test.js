@@ -163,6 +163,20 @@ describe('waybill PDF: Arabic text', () => {
     expect(latinText(pdf)).toContain('01012345678');
   });
 
+  it('asks the courier for what is left to pay, not for what a gift card or credit already paid', async () => {
+    const { auth, workspace, variant } = await setupWorkspaceWithProduct({ stock: 10, price: 25000 });
+    const order = await placeOrder(auth.accessToken, workspace.id, variant.id);
+    await db.Order.update({ amountPaid: 9000 }, { where: { id: order.id } });
+    const left = (Number(order.totalAmount) - 9000) / 100;
+    const total = Number(order.totalAmount) / 100;
+
+    const model = await waybillService.computeWaybillModel(workspace.id, order.id);
+    expect(model.qrPayload).toMatch(new RegExp(`^COD: .*${left}`, 'm'));
+    const text = latinText(await waybillService.generateWaybillPdf(workspace.id, order.id));
+    expect(text).toContain(`${left}.00`);
+    expect(text).not.toContain(`${total}.00`);
+  });
+
   it('renders a mixed Arabic/English address and keeps it intact in the QR text', async () => {
     const { auth, workspace, variant } = await setupWorkspaceWithProduct({ stock: 10 });
     const order = await placeOrder(auth.accessToken, workspace.id, variant.id, 'cod', MIXED);

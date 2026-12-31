@@ -159,6 +159,21 @@ describe('polling', () => {
     expect((await reload(b.shipment.id)).pollFailures).toBe(1);
   });
 
+  it('a status that cannot be saved is a failed read for that parcel only', async () => {
+    const store = await connectedStore('fakepoll');
+    const a = await book(store, 'fakepoll');
+    const b = await book(store, 'fakepoll');
+    fakes.setStatus(a.shipment.waybillNumber, 'in_transit');
+    fakes.setStatus(b.shipment.waybillNumber, 'in_transit');
+    const find = db.Shipment.findOne.bind(db.Shipment);
+    const spy = jest.spyOn(db.Shipment, 'findOne').mockImplementationOnce(() => Promise.reject(new Error('lock timeout'))).mockImplementation(find);
+
+    const result = await sync.syncDue({ now: new Date(Date.now() + HOUR) });
+    spy.mockRestore();
+    expect(result).toMatchObject({ claimed: 2, changed: 1, failed: 1 });
+    expect([(await reload(a.shipment.id)).pollFailures, (await reload(b.shipment.id)).pollFailures].sort()).toEqual([0, 1]);
+  });
+
   it('stops polling once the account is disconnected', async () => {
     const store = await connectedStore('fakepoll');
     const { shipment } = await book(store, 'fakepoll');

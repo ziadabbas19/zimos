@@ -978,6 +978,32 @@ describe('carrier HTTP timeouts', () => {
   });
 });
 
+describe('a create whose answer does not say whether the delivery exists', () => {
+  const answering = (answer) => async (opts) =>
+    opts.method === 'POST' && new URL(opts.url).pathname.endsWith('/deliveries') ? answer : fakeBosta(opts);
+  const answer = (status, json) => ({ status, ok: status < 400, json, text: json ? JSON.stringify(json) : '<html>', headers: new Map() });
+
+  it.each([
+    ['a 5xx', answer(503, { success: false, message: 'Internal error.' }), /^Bosta: Internal error\. The delivery may still have been created/],
+    ['a page instead of an answer', answer(200, null), /returned HTTP 200\. The delivery may still have been created/],
+    ['no tracking number', answer(200, { success: true, data: {} }), /no tracking number\. The delivery may still have been created/],
+  ])('%s: says where to look before booking again, and records nothing', async (name, given, message) => {
+    const ctx = await readyToBook();
+    httpSpy.mockImplementation(answering(given));
+    const res = await createShipment(ctx.token, ctx.workspace.id, ctx.order.id);
+    expect([res.status, res.body.error.code]).toEqual([424, 'CARRIER_ERROR']);
+    expect(res.body.error.message).toMatch(message);
+    expect(await db.Shipment.count({ where: { orderId: ctx.order.id } })).toBe(0);
+  });
+
+  it('a plain refusal says only why', async () => {
+    const ctx = await readyToBook();
+    httpSpy.mockImplementation(answering(answer(400, { success: false, message: 'Wrong district' })));
+    const res = await createShipment(ctx.token, ctx.workspace.id, ctx.order.id);
+    expect(res.body.error.message).toBe('Bosta: Wrong district');
+  });
+});
+
 describe('the cities list is loaded before the order is locked', () => {
   const isCitiesFetch = (opts) => new URL(opts.url).pathname.endsWith('/cities/getAllDistricts');
 

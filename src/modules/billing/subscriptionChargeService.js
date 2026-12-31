@@ -12,7 +12,18 @@ const specialTerms = require('./specialTermsService');
 const manualPricing = require('./manualPricing');
 const planSwitches = require('./planSwitchSettlement');
 const switchRules = require('./planSwitchRules');
+const { EXPIRY_WARNING_DAYS } = require('../workspaces/workspaceAccessService');
 const realtimeEvents = require('../realtime/realtimeEvents');
+
+// A period ending further away than this is the placeholder of a free or
+// pay-per-order plan (goLiveService.FREE_PLAN_YEARS), not time somebody paid for.
+const OPEN_ENDED_MS = 50 * 365 * switchRules.DAY_MS;
+
+// How long before the period ends a merchant can take the next one for
+// nothing: from when the dashboard starts telling them it is about to end.
+const FREE_RENEWAL_LEAD_MS = EXPIRY_WARNING_DAYS * switchRules.DAY_MS;
+
+const time = (value) => new Date(value).getTime();
 
 /**
  * Subscription charges: one billing_invoices row per charge, the first and
@@ -48,6 +59,24 @@ const realtimeEvents = require('../realtime/realtimeEvents');
  * full plan price, carries no code, and earns nothing. A charge priced with
  * no active code is not given one at payment — a code attached or
  * reactivated later applies from the next charge.
+ *
+ * The period a charge buys. One rule for every charge that isn't a move, both
+ * when it is written (`nextChargeTerms`) and again when it is paid
+ * (`settlePaid`): one full period of its cycle, starting when the time the
+ * store already holds runs out, or now if it holds none (`coveredUntil`).
+ *   - What an active store holds is its own period end, whoever set it: a
+ *     payment, free months, the console's Activate or Extend. An earlier
+ *     charge says nothing more: a yearly one replaced by a monthly plan, or
+ *     ended in the console, no longer covers anybody.
+ *   - Trial days are not added: paying during a trial starts now.
+ *   - The open-ended period of a free or pay-per-order plan is a placeholder,
+ *     not time held.
+ *   - The dates on an unpaid charge are only what was expected. Paid late, it
+ *     starts at the payment, so the gap is not billed and the store is not
+ *     left locked after paying; paid after the period moved, it starts at the
+ *     period's end as it is now.
+ *   - A payment never shortens the period. One paid again after a reversal,
+ *     which left the period as it was, keeps the period it had.
  */
 
 
@@ -123,6 +152,48 @@ async function frozenPayable(invoice, frozen, transaction) {
 }
 
 /**
+ * When the time this store already holds runs out (ms; see the top of the
+ * file), 0 when it holds none. An active store holds its period, unless the
+ * payment behind that very period was reversed: then only up to its start.
+ * Any other status (a trial, past due) holds what was paid for or given free,
+ * and never more than its period. `invoice` is the charge being paid.
+ */
+async function coveredUntil(subscription, transaction, { now, invoice = null }) {
+  const end = time(subscription.currentPeriodEnd);
+  if (subscription.status === 'active' && end - now.getTime() < OPEN_ENDED_MS) {
+    const unpaid = await db.BillingInvoice.findOne({
+      where: {
+        subscriptionId: subscription.id,
+        status: ['pending', 'void', 'failed'],
+        periodStart: subscription.currentPeriodStart,
+        periodEnd: subscription.currentPeriodEnd,
+      },
+      attributes: ['periodStart'],
+      transaction,
+    });
+    return unpaid ? time(unpaid.periodStart) : end;
+  }
+  const lastPaid = await db.BillingInvoice.findOne({
+    where: { subscriptionId: subscription.id, status: 'paid', ...(invoice ? { id: { [db.Sequelize.Op.ne]: invoice.id } } : {}) },
+    order: [['periodEnd', 'DESC']],
+    attributes: ['periodEnd'],
+    transaction,
+  });
+  const compEnd = await specialTerms.compCoveredUntil(subscription.id, transaction);
+  return Math.min(end, Math.max(lastPaid ? time(lastPaid.periodEnd) : 0, compEnd ? compEnd.getTime() : 0));
+}
+
+/** The period `invoice` buys if it is paid now: { periodStart, periodEnd }. The cycle is the one it was priced for. */
+async function periodBought(invoice, subscription, transaction, now = new Date()) {
+  const { periodStart, periodEnd } = invoice;
+  const holdsIt = time(subscription.currentPeriodStart) === time(periodStart) && time(subscription.currentPeriodEnd) === time(periodEnd);
+  if (holdsIt && time(periodEnd) > now.getTime()) return { periodStart, periodEnd };
+  const start = new Date(Math.max(now.getTime(), await coveredUntil(subscription, transaction, { now, invoice })));
+  const { cycle } = switchRules.periodTerms({ periodStart, periodEnd, billingCycle: subscription.billingCycle });
+  return { periodStart: start, periodEnd: addBillingPeriod(start, cycle) };
+}
+
+/**
  * The next charge of a subscription with no pending one: its plan, period
  * and price, as createCharge writes it and quoteCharge shows it. 409 NO_PLAN
  * or PLAN_IS_FREE. The special-terms price override is locked only with
@@ -135,14 +206,7 @@ async function nextChargeTerms(subscription, transaction, { now, lock = false })
   const current = subscription.planId ? await db.Plan.findByPk(subscription.planId, { transaction }) : null;
   if (!current) throw new ConflictError('This subscription has no plan to charge for.', 'NO_PLAN');
 
-  const lastPaid = await db.BillingInvoice.findOne({
-    where: { subscriptionId: subscription.id, status: 'paid' },
-    order: [['periodEnd', 'DESC']],
-    transaction,
-  });
-  const compEnd = await specialTerms.compCoveredUntil(subscription.id, transaction);
-  const coveredUntil = Math.max(lastPaid ? new Date(lastPaid.periodEnd).getTime() : 0, compEnd ? compEnd.getTime() : 0);
-  const periodStart = coveredUntil > now.getTime() ? new Date(coveredUntil) : now;
+  const periodStart = new Date(Math.max(now.getTime(), await coveredUntil(subscription, transaction, { now })));
 
   const scheduled = await planSwitches.scheduledFor(subscription, periodStart, transaction);
   const plan = scheduled ? scheduled.plan : current;
@@ -165,17 +229,57 @@ async function nextChargeTerms(subscription, transaction, { now, lock = false })
  * already holding a pending invoice gets that one back (`created: false`):
  * one open charge at a time, which a unique index also enforces.
  *
- * The period continues from whatever covers the subscription last — the last
- * paid charge, or a special-terms free-months window — while that is still
- * running; otherwise it starts now. So comped months are never billed. A
+ * The period continues from the time the store already holds (see the top of
+ * the file) while that is still running; otherwise it starts now. So comped
+ * months are never billed. A
  * special-terms price override prices the charge and uses up one of its
  * charges. With `req`, a created charge is audited: as a platform-level entry
  * for the console's action, in the workspace when `byMerchant` (the merchant
  * pressing Pay, see onlineBillingService, or sending a transfer's proof, see
- * paymentProofService).
+ * paymentProofService). A charge that comes to nothing is settled at once
+ * (`settleNothingDue`) and comes back paid. A merchant gets such a period only
+ * when the one they hold is about to end: nothing stops the next press, so
+ * each would add another free period (409 NOTHING_TO_PAY, no charge written).
  */
 async function createCharge(workspaceId, options = {}) {
-  return db.sequelize.transaction((transaction) => createChargeInTransaction(workspaceId, options, transaction));
+  const result = await db.sequelize.transaction((transaction) => createChargeInTransaction(workspaceId, options, transaction));
+  if ((await payableNow(result.invoice)).amount > 0) return result;
+  return { ...result, invoice: await settleNothingDue(result.invoice.id, options) };
+}
+
+/**
+ * A pending charge a code (or a special price) brings to nothing: paid at
+ * once, through `settlePaid` like any other, since no gateway and no transfer
+ * can pay zero and the store would be left owing it. Its payment source stays
+ * empty: no money came from anywhere. Left alone while a transfer sent for it
+ * at another price waits for its review. Resolves the charge as it now is.
+ */
+async function settleNothingDue(invoiceId, { req = null, byMerchant = false } = {}) {
+  return db.sequelize.transaction(async (transaction) => {
+    const invoice = await db.BillingInvoice.findByPk(invoiceId, { transaction, lock: transaction.LOCK.UPDATE });
+    if (invoice.status !== 'pending' || (await payableNow(invoice, transaction)).amount > 0) return invoice;
+    if (await db.PaymentProof.count({ where: { billingInvoiceId: invoice.id, status: 'pending' }, transaction })) return invoice;
+
+    await db.BillingPaymentAttempt.update(
+      { status: 'superseded' },
+      { where: { billingInvoiceId: invoice.id, status: db.BillingPaymentAttempt.IN_PROGRESS }, transaction }
+    );
+    const before = chargeAuditState(invoice);
+    await settlePaid(invoice, { paidAt: new Date(), amountPaid: 0, source: null }, transaction);
+    await recordAudit({
+      workspaceId: byMerchant || !req ? invoice.workspaceId : null,
+      actorUserId: req ? req.user.id : null,
+      action: 'billing_invoice.nothing_due',
+      entityType: 'BillingInvoice',
+      entityId: invoice.id,
+      before,
+      after: chargeAuditState(invoice),
+      metadata: { workspaceId: invoice.workspaceId },
+      req,
+      transaction,
+    });
+    return invoice;
+  });
 }
 
 /** createCharge inside the caller's transaction (a proof that writes its charge). */
@@ -200,6 +304,10 @@ async function createChargeInTransaction(workspaceId, { now = new Date(), req = 
   }
 
   const { pricing, override, periodStart, periodEnd } = await nextChargeTerms(subscription, transaction, { now, lock: true });
+  // Decided here, under the subscription's lock: of two presses at once, the second sees the period the first one got.
+  if (byMerchant && !(Number(pricing.amount) > 0) && time(periodStart) - now.getTime() > FREE_RENEWAL_LEAD_MS) {
+    throw new ConflictError('Nothing is due yet: the current period is already covered.', 'NOTHING_TO_PAY');
+  }
   if (pricing.specialTermsId) await override.increment('chargesUsed', { by: 1, transaction });
 
   const invoice = await db.BillingInvoice.create(
@@ -321,7 +429,8 @@ function chargeAuditState(invoice) {
  *   - marks it paid, with what was received (`amountPaid`, defaulting to the
  *     amount due), where the payment came from (`source`: 'gateway' | 'manual')
  *     and, for a manual one, who recorded it and when;
- *   - makes the subscription active for the invoice's period;
+ *   - makes the subscription active for the period the charge buys, dated
+ *     now (`periodBought`), which is written on the charge too;
  *   - writes the commission ledger row if a usable code is still on it.
  *
  * `frozen` is an online payment's price, fixed when the merchant pressed Pay
@@ -423,8 +532,9 @@ async function settlePaid(
     }
     if (sw) await planSwitches.markApplied(sw, transaction);
   } else {
-    // A late payment for an earlier period never moves the period backwards.
-    const extendsPeriod = new Date(invoice.periodEnd) > new Date(subscription.currentPeriodEnd);
+    await invoice.update(await periodBought(invoice, subscription, transaction), { transaction });
+    // Never backwards (a trial, or an open-ended period, longer than what was bought).
+    const extendsPeriod = time(invoice.periodEnd) > time(subscription.currentPeriodEnd);
     await subscription.update(
       {
         status: 'active',

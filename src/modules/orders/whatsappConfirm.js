@@ -65,7 +65,7 @@ async function whatsappConfirm(workspaceId, orderId, req) {
         {
           to: phone,
           orderId: order.id,
-          template: { name: TEMPLATE, language: 'ar', params: [vars.customer_name, vars.order_number, vars.order_total] },
+          template: { name: TEMPLATE, language: 'ar', params: [vars.customer_name || '—', vars.order_number, vars.order_total] },
         },
         req
       );

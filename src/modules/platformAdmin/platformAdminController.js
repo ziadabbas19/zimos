@@ -84,9 +84,10 @@ const setBillingCycle = asyncHandler(async (req, res) => {
 });
 
 // 201 with the grant and the refreshed billing view.
+// 201 for a grant made now; 200 when an Idempotency-Key gave an earlier one back.
 const grantSpecialTerms = asyncHandler(async (req, res) => {
-  const term = await specialTerms.grant(req.params.workspaceId, req.body, req);
-  res.status(201).json({ term, ...(await charges.listCharges(req.params.workspaceId)) });
+  const { term, replayed } = await specialTerms.grant(req.params.workspaceId, req.body, req);
+  res.status(replayed ? 200 : 201).json({ term, replayed, ...(await charges.listCharges(req.params.workspaceId)) });
 });
 
 // A pending charge voided with a reason. 409 CHARGE_ALREADY_PAID /

@@ -15,6 +15,7 @@ const { PERMISSIONS } = require('../../core/security/permissions');
 const { ValidationError } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
 const { requireStoreFeature, storeFeatureOn } = require('../../core/middleware/storeFeatures');
+const { changeSetting } = require('../workspaces/workspaceSettings');
 
 /*
  * Scheduled summary reports. settings.scheduled_reports =
@@ -133,10 +134,14 @@ function emailData(workspace, report, locale) {
 async function sendTo(workspace, report, members) {
   const notify = require('../notifications/notify');
   let sent = 0;
+  let failure = null;
   for (const m of members) {
     const r = await notify.email({ recipient: m.email, template: 'summary_report', workspaceId: workspace.id, data: emailData(workspace, report, m.locale || workspace.defaultLocale) });
     if (r.status === 'sent') sent += 1;
+    else if (r.status === 'failed' && !r.permanent) failure = r.error;
   }
+  // It reached nobody because the provider was down: the claim is given back and the next run tries again.
+  if (sent === 0 && failure) throw new Error(`the report could not be sent: ${failure}`);
   return sent;
 }
 
@@ -215,10 +220,12 @@ router.put(
     if ((req.body.daily.enabled || req.body.weekly.enabled) && !req.body.recipientUserIds.length) {
       throw new ValidationError([{ field: 'recipientUserIds', message: 'Choose who gets the report' }]);
     }
-    const workspace = await db.Workspace.findByPk(req.tenant.workspaceId);
-    const before = settingsOf(workspace);
-    const next = { daily: { ...before.daily, ...req.body.daily }, weekly: { ...before.weekly, ...req.body.weekly }, recipientUserIds: req.body.recipientUserIds };
-    await workspace.update({ settings: { ...(workspace.settings || {}), scheduled_reports: next } });
+    let before;
+    const workspace = await changeSetting(req.tenant.workspaceId, 'scheduled_reports', (current) => {
+      before = settingsOf(current);
+      return { daily: { ...before.daily, ...req.body.daily }, weekly: { ...before.weekly, ...req.body.weekly }, recipientUserIds: req.body.recipientUserIds };
+    });
+    const next = workspace.settings.scheduled_reports;
     await recordAudit({ workspaceId: workspace.id, actorUserId: req.user.id, action: 'scheduled_reports.update', entityType: 'Workspace', entityId: workspace.id, before, after: next, req });
     res.json(await viewFor(workspace.id));
   })
@@ -234,7 +241,7 @@ router.get('/preview', requirePermission(PERMISSIONS.ANALYTICS_VIEW), validate({
 router.post('/send-test', requirePermission(PERMISSIONS.ANALYTICS_VIEW), validate({ params: ws, body: kindQ }), asyncHandler(async (req, res) => {
   const workspace = await db.Workspace.findByPk(req.tenant.workspaceId, { attributes: ['id', 'name', 'timezone', 'defaultLocale'] });
   const report = await build(workspace, req.body.kind);
-  const sent = await sendTo(workspace, report, [{ email: req.user.email, locale: req.user.locale }]);
+  const sent = await sendTo(workspace, report, [{ email: req.user.email, locale: req.user.locale }]).catch(() => 0);
   res.json({ sent: sent === 1, email: req.user.email });
 }));
 

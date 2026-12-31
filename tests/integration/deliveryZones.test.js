@@ -6,6 +6,7 @@
 
 const { app, request, setupWorkspaceWithProduct } = require('../helpers/factories');
 const db = require('../../src/db/models');
+const { addLineToOpenOrder } = require('../../src/modules/orders/orderService');
 
 let phoneSeq = 0;
 const nextPhone = () => `0104${String(7000000 + (phoneSeq += 1)).padStart(7, '0')}`;
@@ -102,6 +103,43 @@ describe('delivery zones', () => {
     const enough = await checkout(ctx, { deliveryZoneId: far.id, item: { variantId: ctx.variant.id, quantity: 3 } });
     expect(enough.status).toBe(201);
     expect(Number(enough.body.order.shippingAmount)).toBe(3500);
+  });
+
+  it('keep their fee when the order changes: its items edited, or a line joining it', async () => {
+    const ctx = await setup();
+    const near = await zone(ctx, { name: 'Near', feeAmount: 1500 });
+    await ctx.api('patch', '/shipping/settings').send({ deliveryZonesEnabled: true });
+    const { id } = (await checkout(ctx, { deliveryZoneId: near.id })).body.order;
+    // The area costs more for the next shopper; this one was told 15.
+    await ctx.api('patch', `/delivery-zones/${near.id}`).send({ feeAmount: 9000 });
+
+    await ctx.api('put', `/orders/${id}/items`).send({ items: [{ variantId: ctx.variant.id, quantity: 2 }] }).expect(200);
+    let order = await db.Order.findByPk(id);
+    expect([Number(order.shippingAmount), Number(order.totalAmount)]).toEqual([1500, 21500]);
+
+    await db.sequelize.transaction((t) => addLineToOpenOrder(ctx.ws, order, { variantId: ctx.variant.id, quantity: 1 }, { isUpsell: true }, t));
+    order = await db.Order.findByPk(id);
+    expect([Number(order.shippingAmount), Number(order.totalAmount)]).toEqual([1500, 31500]);
+    expect(order.shippingSnapshot.zone.name).toBe('Near');
+  });
+
+  it('leave the chosen option and pickup as they are when the order changes', async () => {
+    const ctx = await setup();
+    await ctx.api('put', '/shipping/options').send({ extra: [{ key: 'express', nameEn: 'Express', mode: 'add', amount: 4000 }] }).expect(200);
+    const express = (await checkout(ctx, { shippingOption: 'express' })).body.order;
+    expect(Number(express.shippingAmount)).toBe(8000);
+    let order = await db.Order.findByPk(express.id);
+    await db.sequelize.transaction((t) => addLineToOpenOrder(ctx.ws, order, { variantId: ctx.variant.id, quantity: 1 }, { isUpsell: true }, t));
+    order = await db.Order.findByPk(express.id);
+    expect([Number(order.shippingAmount), order.shippingSnapshot.option.key]).toEqual([8000, 'express']);
+
+    const workspace = await db.Workspace.findByPk(ctx.ws);
+    await workspace.update({ settings: { ...workspace.settings, store_pickup: { enabled: true, address: '1 St', hours: '9-5' } } });
+    const picked = await checkout(ctx, { deliveryMethod: 'pickup', shippingAddress: undefined });
+    expect(picked.status).toBe(201);
+    await ctx.api('put', `/orders/${picked.body.order.id}/items`).send({ items: [{ variantId: ctx.variant.id, quantity: 2 }] }).expect(200);
+    order = await db.Order.findByPk(picked.body.order.id);
+    expect([Number(order.shippingAmount), Number(order.totalAmount)]).toEqual([0, 20000]);
   });
 
   it('lets the free-shipping threshold win, and binds neither pickup nor staff orders', async () => {

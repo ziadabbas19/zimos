@@ -815,6 +815,17 @@ Optional: without it the save is not checked, as before. A page's name, menus
 or a publish do not change its version, and saving what is stored already is
 never refused. No migration.
 
+What else is saved whole takes `version` in the body the same way, and answers
+409 `CHANGED_ELSEWHERE` over a newer one:
+
+| Save | Version |
+|---|---|
+| `PATCH /blog/posts/:id` | `post.version` |
+| `PATCH /courses/:courseId` (its details; publishing it is not a newer version) | `course.version` |
+| `PUT /courses/:courseId/outline` `{ modules }` | `course.outlineVersion` |
+| `PATCH /saved-sections/:sectionId` `{ section }` | `savedSection.version` |
+| `PATCH /experiments/:experimentId` `{ variants }` | `experiment.version` (on reads with the pages) |
+
 ### Any number of ad pixels — `POST /tracking-pixels/bulk`
 
 `{ pixels: [{ platform, pixelId, label, … }] }`, up to 50, each as for

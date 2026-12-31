@@ -262,6 +262,12 @@ async function handleWebhook(workspaceId, payload) {
         const phoneNormalized = normalizePhone(msg.from);
         if (!phoneNormalized) continue;
         if (msg.id && (await db.WhatsappMessage.findOne({ where: { workspaceId, waMessageId: msg.id }, attributes: ['id'] }))) continue;
+        // Both before the message is saved, and both safe to repeat: if one fails Meta sends the
+        // message again, where a saved one would be skipped as already seen and the reply lost.
+        // A tap on "Confirm order" / "Cancel" confirms or cancels the order (quickReplyConfirmation.js).
+        await require('./quickReplyConfirmation').enqueue(workspaceId, msg, phoneNormalized);
+        // STOP withdraws marketing consent (optOut.js).
+        await require('./optOut').handleInbound(workspaceId, msg, phoneNormalized);
         const conversation = await upsertConversation(workspaceId, phoneNormalized, { customerName: names[msg.from] });
         const body = msg.type === 'text' ? msg.text && msg.text.body : msg.type === 'button' ? msg.button && msg.button.text : msg.type === 'interactive' ? JSON.stringify(msg.interactive) : `[${msg.type}]`;
         const at = msg.timestamp ? new Date(Number(msg.timestamp) * 1000) : new Date();
@@ -280,10 +286,6 @@ async function handleWebhook(workspaceId, payload) {
           unreadCount: conversation.unreadCount + 1,
           status: 'open',
         });
-        // A tap on "Confirm order" / "Cancel" confirms or cancels the order (quickReplyConfirmation.js).
-        await require('./quickReplyConfirmation').enqueue(workspaceId, msg, phoneNormalized);
-        // STOP withdraws marketing consent (optOut.js).
-        await require('./optOut').handleInbound(workspaceId, msg, phoneNormalized);
         // A typed message gets the customer service bot's answer when AI is on and the store has the bot on (bot/botService.js).
         if (msg.type === 'text') await require('./bot/botService').enqueue(workspaceId, conversation.id, inbound.id, msg.id || null);
         inboxEvents.publish(workspaceId, { conversationId: conversation.id, reason: 'message_in' });

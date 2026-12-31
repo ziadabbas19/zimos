@@ -14,6 +14,7 @@ const { requirePermission } = require('../../core/middleware/rbac');
 const { PERMISSIONS } = require('../../core/security/permissions');
 const { AppError, NotFoundError } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
+const { changeSetting } = require('../workspaces/workspaceSettings');
 const auth = require('./shopperAuth');
 const { clientIp } = require('../../core/middleware/clientIp');
 const { requireStoreFeature } = require('../../core/middleware/storeFeatures');
@@ -65,7 +66,12 @@ async function updateMe(customer, body) {
     if (changes.email !== (customer.email || null)) changes.emailVerifiedAt = null;
   }
   if (body.marketingConsent !== undefined) changes.marketingConsent = body.marketingConsent;
-  await customer.update(changes);
+  const consented = Boolean(customer.marketingConsent);
+  await db.sequelize.transaction(async (transaction) => {
+    await customer.update(changes, { transaction });
+    // Offers switched off stop the store's automations too, not only its email campaigns.
+    if (consented !== Boolean(customer.marketingConsent)) await require('../notifications/marketingUnsubscribe').consentChanged(customer, { by: 'account' }, transaction);
+  });
   // Turned on here: an earlier unsubscribe of the address is lifted too (emailCampaigns/consent.js; nothing while off).
   if (body.marketingConsent === true) await require('../emailCampaigns/consent').recordAccountConsent(customer);
   return me(customer);
@@ -290,10 +296,12 @@ staff.put(
   '/',
   validate({ params: ws, body: Joi.object({ enabled: Joi.boolean().required(), channels: Joi.array().items(Joi.string().valid(...CHANNELS)).min(1).unique() }) }),
   asyncHandler(async (req, res) => {
-    const workspace = await db.Workspace.findByPk(req.tenant.workspaceId);
-    const before = settingsOf(workspace);
-    const next = { enabled: req.body.enabled, channels: req.body.channels || before.channels };
-    await workspace.update({ settings: { ...(workspace.settings || {}), shopper_accounts: next } });
+    let before;
+    const workspace = await changeSetting(req.tenant.workspaceId, 'shopper_accounts', (current) => {
+      before = settingsOf(current);
+      return { enabled: req.body.enabled, channels: req.body.channels || before.channels };
+    });
+    const next = workspace.settings.shopper_accounts;
     await recordAudit({ workspaceId: workspace.id, actorUserId: req.user.id, action: 'shopper_accounts.update', entityType: 'Workspace', entityId: workspace.id, before, after: next, req });
     res.json(next);
   })

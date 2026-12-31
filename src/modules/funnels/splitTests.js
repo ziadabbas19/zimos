@@ -13,6 +13,7 @@ const { PERMISSIONS } = require('../../core/security/permissions');
 const { NotFoundError, ValidationError, ConflictError } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
 const { validatePageTree } = require('../pages/pageTree');
+const { versionOf, assertNotNewer } = require('../pages/draftVersion');
 const logger = require('../../core/utils/logger');
 
 /**
@@ -88,6 +89,8 @@ function present(experiment, { withPages = false } = {}) {
       weight: v.weight,
       ...(withPages && v.key !== CONTROL_KEY ? { builderData: (v.data && v.data.builderData) || null } : {}),
     })),
+    // Given back with a save of the versions, which is refused over newer ones (pages/draftVersion.js).
+    ...(withPages ? { version: versionOf(experiment.variants) } : {}),
     createdAt: experiment.createdAt,
     updatedAt: experiment.updatedAt,
   };
@@ -186,8 +189,8 @@ function bestBy(metric, variants) {
 
 // --- staff ----------------------------------------------------------------
 
-async function load(workspaceId, id, transaction) {
-  const experiment = await db.Experiment.findOne({ where: { id, workspaceId, subjectType: 'funnel_step' }, transaction });
+async function load(workspaceId, id, transaction, lock) {
+  const experiment = await db.Experiment.findOne({ where: { id, workspaceId, subjectType: 'funnel_step' }, transaction, lock });
   if (!experiment) throw new NotFoundError('Split test');
   return experiment;
 }
@@ -234,22 +237,31 @@ async function create(workspaceId, body, req) {
 }
 
 async function update(workspaceId, id, body, req) {
-  const experiment = await load(workspaceId, id);
+  return db.sequelize.transaction((t) => saveTest(workspaceId, id, body, req, t));
+}
+
+async function saveTest(workspaceId, id, body, req, t) {
+  // The versions are saved over the ones they were made from: of two at once, the second waits and is checked.
+  const experiment = await load(workspaceId, id, t, t.LOCK.UPDATE);
   const before = auditView(experiment);
   const patch = {};
   if (body.name !== undefined) patch.name = body.name;
   if (body.autoWinner !== undefined) patch.autoWinner = body.autoWinner;
   if (body.variants !== undefined) {
     if (experiment.status === 'completed') throw new ConflictError('A finished test cannot be changed', 'SPLIT_TEST_COMPLETED');
-    patch.variants = await require('./splitTestCountdowns').forSave(workspaceId, experiment.funnelId, cleanVariants(body.variants));
+    const variants = cleanVariants(body.variants);
+    assertNotNewer(body.version, experiment.variants, variants);
+    patch.variants = await require('./splitTestCountdowns').forSave(workspaceId, experiment.funnelId, variants, t);
   }
   if (body.status !== undefined) {
     // Reopening a finished test forgets its winner; finishing one needs a winner (POST …/winner).
     if (body.status === 'completed') throw new ValidationError([{ field: 'status', message: 'Pick a winner to finish the test' }]);
     patch.status = body.status;
     patch.winnerVariantKey = null;
+    // Started again: with the code its "HTML code" sections have now.
+    if (body.status === 'running' && !patch.variants) patch.variants = await require('./splitTestCountdowns').forSave(workspaceId, experiment.funnelId, experiment.variants, t);
   }
-  await experiment.update(patch);
+  await experiment.update(patch, { transaction: t });
   await recordAudit({
     workspaceId,
     actorUserId: req.user.id,
@@ -260,6 +272,7 @@ async function update(workspaceId, id, body, req) {
     // The pages themselves only when this change replaced them.
     after: auditView(experiment, { withPages: body.variants !== undefined }),
     req,
+    transaction: t,
   });
   return present(experiment, { withPages: true });
 }
@@ -335,6 +348,8 @@ async function maybeAutoWinner(experiment) {
   if (!auto || auto.enabled !== true || !Number.isInteger(auto.afterVisits)) return;
   const visits = await db.ExperimentAssignment.count({ where: { experimentId: experiment.id } });
   if (visits < auto.afterVisits) return;
+  // Nobody bought: there is nothing to choose by (a page after the last sale can stay so).
+  if (!(await db.ExperimentAssignment.count({ where: { experimentId: experiment.id, orderId: { [db.Sequelize.Op.ne]: null } } }))) return;
   const { variants } = await results(experiment);
   const best = bestBy(METRICS.includes(auto.metric) ? auto.metric : 'conversion_rate', variants);
   if (best) await chooseWinner(experiment.workspaceId, experiment.id, best.key, null);
@@ -373,11 +388,15 @@ async function applyToPayload(workspaceId, payload, session) {
   }
 }
 
-/** Credits an order placed in the funnel to the visitor's variant in each of its tests. */
-async function recordOrder(workspaceId, funnelId, visitorId, orderId, transaction) {
+/**
+ * Credits an order placed in the funnel to the visitor's variant in each of its
+ * tests. `stepKey`: an accepted offer, credited to the test of that step alone
+ * (an offer refused on the way sold nothing).
+ */
+async function recordOrder(workspaceId, funnelId, visitorId, orderId, transaction, { stepKey } = {}) {
   try {
     const experiments = await db.Experiment.findAll({
-      where: { workspaceId, subjectType: 'funnel_step', funnelId, status: 'running' },
+      where: { workspaceId, subjectType: 'funnel_step', funnelId, status: 'running', ...(stepKey ? { stepKey } : {}) },
       attributes: ['id'],
       transaction,
     });
@@ -426,6 +445,7 @@ const schemas = {
       variants: Joi.array().items(variant).min(2).max(5).optional(),
       autoWinner: autoWinner.allow(null).optional(),
       status: Joi.string().valid(...STATUSES).optional(),
+      version: Joi.string().hex().length(16).optional(),
     }).min(1),
   },
   winner: { params, body: Joi.object({ variantKey: Joi.string().trim().uppercase().pattern(/^[A-Z]$/).required() }) },

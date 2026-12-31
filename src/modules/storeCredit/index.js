@@ -12,8 +12,10 @@ const { requirePermission } = require('../../core/middleware/rbac');
 const { PERMISSIONS } = require('../../core/security/permissions');
 const { AppError, NotFoundError } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
+const { changeSetting } = require('../workspaces/workspaceSettings');
 const svc = require('./storeCreditService');
 const { requireStoreFeature } = require('../../core/middleware/storeFeatures');
+const { forViewer } = require('../../core/utils/phoneMask');
 
 // Store credit — see storeCreditService.js. Off (STORE_FEATURES without store_credit): 404.
 
@@ -25,11 +27,10 @@ const ws = { workspaceId: Joi.string().uuid().required() };
 const cust = Joi.object({ ...ws, customerId: Joi.string().uuid().required() });
 staff.get('/', requirePermission(PERMISSIONS.CUSTOMERS_VIEW), validate({ params: Joi.object(ws) }), asyncHandler(async (req, res) => {
   const workspace = await db.Workspace.findByPk(req.tenant.workspaceId, { attributes: ['id', 'settings'] });
-  res.json({ spendingEnabled: svc.spendingOn(workspace), ...(await svc.listHolders(req.tenant.workspaceId)) });
+  res.json(forViewer(req, { spendingEnabled: svc.spendingOn(workspace), ...(await svc.listHolders(req.tenant.workspaceId)) }));
 }));
 staff.put('/settings', requirePermission(PERMISSIONS.DISCOUNTS_MANAGE), validate({ params: Joi.object(ws), body: Joi.object({ enabled: Joi.boolean().required() }) }), asyncHandler(async (req, res) => {
-  const workspace = await db.Workspace.findByPk(req.tenant.workspaceId);
-  await workspace.update({ settings: { ...(workspace.settings || {}), store_credit: { enabled: req.body.enabled } } });
+  const workspace = await changeSetting(req.tenant.workspaceId, 'store_credit', () => ({ enabled: req.body.enabled }));
   await recordAudit({ workspaceId: workspace.id, actorUserId: req.user.id, action: 'store_credit.settings', entityType: 'Workspace', entityId: workspace.id, after: req.body, req });
   res.json({ spendingEnabled: svc.spendingOn(workspace) });
 }));

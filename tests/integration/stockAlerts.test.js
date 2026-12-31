@@ -16,8 +16,8 @@ const subscribe = (workspaceId, body) => request(app).post(`/api/v1/store/${work
 
 async function soldOut() {
   const setup = await setupWorkspaceWithProduct({ stock: 0 });
-  const email = jest.spyOn(notify, 'email').mockResolvedValue({});
-  const sms = jest.spyOn(notify, 'sms').mockResolvedValue({});
+  const email = jest.spyOn(notify, 'email').mockResolvedValue({ status: 'sent' });
+  const sms = jest.spyOn(notify, 'sms').mockResolvedValue({ status: 'sent' });
   const sent = (spy) => spy.mock.calls.filter(([opts]) => opts.template === 'back_in_stock');
   return { ...setup, email, sms, sent };
 }
@@ -66,5 +66,38 @@ describe('back-in-stock alerts', () => {
     await row.update({ stockOnHand: 0 });
     await row.update({ stockOnHand: 4 });
     expect(sent(email)).toHaveLength(1);
+  });
+
+  it('two restocks at the same moment tell a shopper once', async () => {
+    env.storeFeatures.push('stock_alerts');
+    const { workspace, variant, email, sent } = await soldOut();
+    expect((await subscribe(workspace.id, { variantId: variant.id, email: 'once@example.com' })).status).toBe(201);
+    await db.ProductVariant.update({ stockOnHand: 3 }, { where: { id: variant.id }, hooks: false });
+    const { notify } = require('../../src/modules/stockAlerts');
+    const event = { workspaceId: workspace.id, payload: { variantId: variant.id } };
+    await Promise.all([notify(event), notify(event), notify(event)]);
+    expect(sent(email)).toHaveLength(1);
+  });
+
+  it('a shopper the provider could not reach goes on waiting, and is told when the job runs again', async () => {
+    env.storeFeatures.push('stock_alerts');
+    const { workspace, variant, email, sms, sent } = await soldOut();
+    for (const body of [{ email: 'a@example.com' }, { email: 'b@example.com' }, { phone: '01001234567' }]) {
+      expect((await subscribe(workspace.id, { variantId: variant.id, ...body })).status).toBe(201);
+    }
+    const waiting = async () => (await db.StockAlert.findAll({ where: { variantId: variant.id, status: 'waiting' } })).map((a) => a.target).sort();
+    email.mockImplementation(async ({ recipient }) => (recipient === 'a@example.com' ? { status: 'failed', error: 'timed out' } : { status: 'sent' }));
+    // The number itself is refused: nothing to wait for, and it holds up nobody.
+    sms.mockResolvedValue({ status: 'failed', error: 'invalid number', permanent: true });
+    await (await db.ProductVariant.findByPk(variant.id)).update({ stockOnHand: 3 });
+    expect(await waiting()).toEqual(['201001234567', 'a@example.com']);
+
+    const again = () => require('../../src/modules/stockAlerts').notify({ workspaceId: workspace.id, payload: { variantId: variant.id } });
+    await expect(again()).rejects.toThrow('could not be sent');
+    email.mockResolvedValue({ status: 'sent' });
+    await again();
+    expect(await waiting()).toEqual(['201001234567']);
+    // b was told once.
+    expect(sent(email).map(([o]) => o.recipient).filter((r) => r === 'b@example.com')).toHaveLength(1);
   });
 });

@@ -220,4 +220,4 @@ async function keepDomains(workspaceId, websiteId, transaction) {
   if (live && live.id !== websiteId) await db.Domain.update({ websiteId: live.id }, { where: { workspaceId, websiteId }, transaction });
 }
 
-module.exports = { FEATURE, MAX_SITES, LOOK_KEYS, copiesOn, wholeLook, copySite, lockStore, takeOver, publishLook, storeSite, keepDomains };
+module.exports = { FEATURE, MAX_SITES, LOOK_KEYS, copiesOn, wholeLook, copySite, lockStore, takeOver, publishLook, storeSite, keepDomains, ownBlocks };

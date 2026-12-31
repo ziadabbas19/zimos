@@ -5,6 +5,7 @@
 const mockExperiment = { findOne: jest.fn(), findAll: jest.fn(), create: jest.fn() };
 jest.mock('../../src/db/models', () => ({
   Sequelize: { Op: {} },
+  sequelize: { transaction: (run) => run({ LOCK: { UPDATE: 'UPDATE' } }) },
   Experiment: mockExperiment,
   ExperimentAssignment: { destroy: jest.fn().mockResolvedValue(0), count: jest.fn().mockResolvedValue(0), findAll: jest.fn().mockResolvedValue([]) },
   FunnelStep: { findOne: jest.fn().mockResolvedValue({ id: 'step-1' }) },

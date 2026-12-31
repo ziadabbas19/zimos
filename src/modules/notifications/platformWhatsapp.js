@@ -40,7 +40,7 @@ const param = (value, max) => String(value || '').replace(/\s+/g, ' ').trim().sl
 async function send({ to, template, data = {} }) {
   const { phoneNumberId, token, codeTemplate, languages, alertTemplate, alertLanguage } = config();
   if (!phoneNumberId || !token) {
-    throw new Error('The platform WhatsApp number is not configured (WHATSAPP_PLATFORM_PHONE_NUMBER_ID / WHATSAPP_PLATFORM_TOKEN)');
+    throw Object.assign(new Error('The platform WhatsApp number is not configured (WHATSAPP_PLATFORM_PHONE_NUMBER_ID / WHATSAPP_PLATFORM_TOKEN)'), { permanent: true });
   }
   const recipient = String(to).replace(/^\+/, '');
   if (data.code) {

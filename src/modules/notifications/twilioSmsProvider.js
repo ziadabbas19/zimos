@@ -12,7 +12,7 @@ let client = null;
 function getClient() {
   const { accountSid, authToken } = env.notifications.twilio;
   if (!accountSid || !authToken) {
-    throw new Error('Twilio SMS provider is not configured (TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN)');
+    throw Object.assign(new Error('Twilio SMS provider is not configured (TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN)'), { permanent: true });
   }
   if (!client) client = twilio(accountSid, authToken);
   return client;

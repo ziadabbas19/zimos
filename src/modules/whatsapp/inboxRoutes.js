@@ -31,22 +31,26 @@ const router = Router({ mergeParams: true });
  * ticket names the store and the teammate, and both are checked again here.
  */
 const stream = Router({ mergeParams: true });
+
+/** Whether the teammate the ticket names is still in the store, with a role that reads the inbox. */
+async function mayListen({ workspaceId, userId }) {
+  const membership = await db.Membership.findOne({ where: { workspaceId, userId, status: 'active' }, include: [{ model: db.Role, as: 'role' }] });
+  const permissions = membership && membership.role ? membership.role.permissions : [];
+  return permissions.includes('*') || permissions.includes(PERMISSIONS.ORDERS_CONFIRM);
+}
+
 stream.get(
   '/:workspaceId',
   validate({ params: Joi.object(ws), query: Joi.object({ ticket: Joi.string().max(400).required() }) }),
   asyncHandler(async (req, res) => {
     const ticket = inboxEvents.readTicket(req.query.ticket);
     if (!ticket || ticket.workspaceId !== req.params.workspaceId) throw new AuthenticationError('The stream ticket is missing or has expired');
-    const membership = await db.Membership.findOne({
-      where: { workspaceId: ticket.workspaceId, userId: ticket.userId, status: 'active' },
-      include: [{ model: db.Role, as: 'role' }],
-    });
-    const permissions = membership ? membership.role.permissions : [];
-    if (!permissions.includes('*') && !permissions.includes(PERMISSIONS.ORDERS_CONFIRM)) throw new AuthenticationError('The stream ticket is missing or has expired');
+    if (!(await mayListen(ticket))) throw new AuthenticationError('The stream ticket is missing or has expired');
     // The stream ends with the session it was opened under (core/security/sessionGate.js).
     if (!(await sessionGate.isActive(ticket.sid))) throw new AuthenticationError('The stream ticket is missing or has expired');
     sessionGate.closeWhenEnded(req, res, ticket.sid);
-    await inboxEvents.stream(ticket.workspaceId, req, res);
+    // And with their place in the store: asked again while it is open.
+    await inboxEvents.stream(ticket.workspaceId, req, res, { allowed: () => mayListen(ticket) });
   })
 );
 

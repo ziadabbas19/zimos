@@ -223,4 +223,62 @@ describe('HTML blocks', () => {
     await s.save(BLOCK, '<p>two</p>');
     expect((await s.read('copy2026block')).body.block.html).toBe('<p>one</p>');
   });
+
+  describe('in a funnel', () => {
+    async function funnel(s) {
+      const base = `/api/v1/workspaces/${s.workspace.id}`;
+      const row = (await request(app).post(`${base}/funnels`).set(s.H).send({ name: 'Funnel' })).body.funnel;
+      const url = `${base}/funnels/${row.id}`;
+      await request(app).post(`${url}/steps`).set(s.H).send({ key: 'landing', stepType: 'landing', name: 'L', builderData: pageWith(BLOCK) });
+      return { base, id: row.id, url, publish: () => request(app).post(`${url}/publish`).set(s.H).send({}) };
+    }
+
+    it("a split test's page shows its code, as it was when the test was saved, and keeps it", async () => {
+      const s = await site();
+      await s.save(BLOCK, '<p>original</p>');
+      await s.save('testb2026box', '<p>version B</p>');
+      const f = await funnel(s);
+      expect((await f.publish()).status).toBe(201);
+      const started = await request(app)
+        .post(`${f.base}/experiments`)
+        .set(s.H)
+        .send({ funnelId: f.id, stepKey: 'landing', name: 'Test', variants: [{ key: 'A', weight: 0 }, { key: 'B', weight: 100, builderData: pageWith('testb2026box') }] });
+      expect(started.status).toBe(201);
+
+      const seen = async () => {
+        const { step } = (await request(app).post(`/api/v1/store/${s.workspace.id}/funnels/${f.id}/sessions`).send({ visitorId: 'v1' })).body;
+        const { props } = step.tree.sections[0].rows[0].columns[0].elements[0];
+        const res = await request(app).get(`/api/v1/store/${s.workspace.id}/html-blocks/${props.blockId}?v=${props.version}`);
+        return res.status === 200 ? res.body.block.html : null;
+      };
+      expect(await seen()).toBe('<p>version B</p>');
+
+      // Edited since: it goes live with the funnel's next publish, however old the block is.
+      await s.save('testb2026box', '<p>version B again</p>');
+      expect(await seen()).toBe('<p>version B</p>');
+      await db.sequelize.query("UPDATE html_blocks SET updated_at = NOW() - INTERVAL '2 days' WHERE workspace_id = :ws", { replacements: { ws: s.workspace.id } });
+      expect((await f.publish()).status).toBe(201);
+      expect(await seen()).toBe('<p>version B again</p>');
+      expect(await db.HtmlBlock.count({ where: { workspaceId: s.workspace.id, blockId: 'testb2026box' } })).toBe(1);
+    });
+
+    it('imported by its code: an own block, with the code only in the store that wrote it', async () => {
+      const s = await site();
+      await s.save(BLOCK, '<p>mine</p>');
+      const f = await funnel(s);
+      const { shareCode } = (await request(app).post(`${f.url}/share`).set(s.H).send({})).body;
+      expect(shareCode).toBeTruthy();
+      const other = await site();
+      const importedInto = async (store) => {
+        const res = await request(app).post(`/api/v1/workspaces/${store.workspace.id}/funnels/import`).set(store.H).send({ shareCode });
+        expect(res.status).toBe(201);
+        const step = await db.FunnelStep.findOne({ where: { funnelId: res.body.funnel.id } });
+        const { blockId } = step.builderData.sections[0].rows[0].columns[0].elements[0].props;
+        expect(blockId).not.toBe(BLOCK);
+        return (await store.read(blockId, BLOCK)).body.block.html;
+      };
+      expect(await importedInto(s)).toBe('<p>mine</p>');
+      expect(await importedInto(other)).toBe('');
+    });
+  });
 });

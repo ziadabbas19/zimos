@@ -6,6 +6,7 @@ const logger = require('../../core/utils/logger');
 const { NotFoundError } = require('../../core/errors/AppError');
 const { PERMISSIONS } = require('../../core/security/permissions');
 const { recordAudit } = require('../audit/auditService');
+const queue = require('../../core/queue');
 const notify = require('./notify');
 const pushConfig = require('./push/pushConfig');
 const pushDigest = require('./push/pushDigest');
@@ -126,6 +127,60 @@ function serialize(n) {
 /** Rows this person sees in this store: their own and the team-wide ones. */
 const inboxWhere = (workspaceId, userId) => ({ workspaceId, [Op.or]: [{ userId }, { userId: null }] });
 
+// The job that sends one teammate their email or WhatsApp of a notification (notifications/jobs.js).
+const SEND_JOB = 'merchant_notification.send';
+
+/**
+ * Keeps one teammate's bell row and queues their email and WhatsApp, together:
+ * a crash leaves all of it or none, and the event's second run writes what is
+ * missing. With a dedupe key, a row this person already has means they were told
+ * on every channel; with no bell for the type, each channel keeps its own record
+ * of the key.
+ */
+async function deliverTo(workspaceId, member, channels, { type, title, body, link, data, dedupeKey }) {
+  const sends = [
+    ['email', channels.email],
+    ['whatsapp', channels.whatsapp && member.user.phone && member.user.phoneVerifiedAt],
+  ].filter(([, wanted]) => wanted);
+  const told = { created: 0, emailed: 0 };
+  if (!channels.inApp && sends.length === 0) return told;
+  try {
+    await db.sequelize.transaction(async (transaction) => {
+      if (channels.inApp) {
+        await db.MerchantNotification.create(
+          { workspaceId, userId: member.userId, type, title: String(title).slice(0, 200), body, link, data, dedupeKey },
+          { transaction }
+        );
+        told.created = 1;
+      }
+      for (const [channel] of sends) {
+        if (dedupeKey && !channels.inApp && (await pushDigest.firstTimeFor(workspaceId, [member.userId], `${channel}:${dedupeKey}`, transaction)).length === 0) continue;
+        await queue.add('notifications', SEND_JOB, { channel, userId: member.userId, title, body, link }, { transaction, workspaceId });
+        if (channel === 'email') told.emailed = 1;
+      }
+    });
+  } catch (err) {
+    // A dedupe key this person already has (unique index).
+    if (err.name === 'SequelizeUniqueConstraintError') return { created: 0, emailed: 0 };
+    throw err;
+  }
+  return told;
+}
+
+/**
+ * The `merchant_notification.send` job. WhatsApp goes from the platform's
+ * number to a verified phone (platformWhatsapp.js). A send that failed for now
+ * throws, and the queue tries again later.
+ */
+async function sendQueued(workspaceId, { channel, userId, title, body, link }) {
+  const user = await db.User.findByPk(userId, { attributes: ['id', 'email', 'phone', 'phoneVerifiedAt'] });
+  const recipient = user && (channel === 'whatsapp' ? user.phoneVerifiedAt && user.phone : user.email);
+  if (!recipient) return { skipped: 'no_recipient' };
+  const result = await notify[channel]({ recipient, template: 'merchant_notification', data: { title, body, link }, workspaceId });
+  if (result.status === 'failed' && !result.permanent) throw new Error(result.error);
+  return { status: result.status };
+}
+
 /**
  * Creates a notification for a store and delivers it.
  *
@@ -165,27 +220,12 @@ async function create(workspaceId, { type, title, body = null, link = null, data
     const prefsByUser = new Map(prefs.map((p) => [p.userId, p]));
     const channelsFor = (userId) => resolveChannels(prefsByUser.get(userId) && prefsByUser.get(userId).channels)[type];
 
-    const rows = members
-      .filter((m) => channelsFor(m.userId).inApp)
-      .map((m) => ({
-        workspaceId,
-        userId: m.userId,
-        type,
-        title: String(title).slice(0, 200),
-        body,
-        link,
-        data,
-        dedupeKey,
-      }));
-    // A dedupe key this person already has is skipped (unique index).
-    const deliveredTo = new Set();
-    for (const row of rows) {
-      try {
-        await db.MerchantNotification.create(row);
-        deliveredTo.add(row.userId);
-      } catch (err) {
-        if (err.name !== 'SequelizeUniqueConstraintError') throw err;
-      }
+    let created = 0;
+    let emailed = 0;
+    for (const m of members) {
+      const told = await deliverTo(workspaceId, m, channelsFor(m.userId), { type, title, body, link, data, dedupeKey });
+      created += told.created;
+      emailed += told.emailed;
     }
 
     // Device notifications. Once per dedupe key and person on their own record
@@ -196,22 +236,7 @@ async function create(workspaceId, { type, title, body = null, link = null, data
       const pushTo = members.filter((m) => channelsFor(m.userId).push).map((m) => m.userId);
       pushed = await pushDigest.record(workspaceId, type, pushTo, data, { dedupeKey });
     }
-
-    let emailed = 0;
-    for (const m of members) {
-      if (!channelsFor(m.userId).email) continue;
-      // With a dedupe key, email only alongside a row that was really new.
-      if (dedupeKey && channelsFor(m.userId).inApp && !deliveredTo.has(m.userId)) continue;
-      await notify.email({ recipient: m.user.email, template: 'merchant_notification', data: { title, body, link }, workspaceId });
-      emailed += 1;
-    }
-    // WhatsApp from the platform's number to a verified phone (platformWhatsapp.js), same once-only rule.
-    for (const m of members) {
-      if (!channelsFor(m.userId).whatsapp || !m.user.phone || !m.user.phoneVerifiedAt) continue;
-      if (dedupeKey && channelsFor(m.userId).inApp && !deliveredTo.has(m.userId)) continue;
-      await notify.whatsapp({ recipient: m.user.phone, template: 'merchant_notification', data: { title, body, link }, workspaceId });
-    }
-    return pushConfig.isOn() ? { created: deliveredTo.size, emailed, pushed } : { created: deliveredTo.size, emailed };
+    return pushConfig.isOn() ? { created, emailed, pushed } : { created, emailed };
   } catch (err) {
     logger.error(`[merchant-notifications] ${type} for workspace ${workspaceId} failed: ${err.message}`);
     return { created: 0, emailed: 0, error: err.message };
@@ -384,6 +409,8 @@ module.exports = {
   TYPES,
   TYPE_NAMES,
   CHANNELS,
+  SEND_JOB,
+  sendQueued,
   create,
   list,
   summary,

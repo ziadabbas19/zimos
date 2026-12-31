@@ -20,8 +20,8 @@ const pricing = require('./comboPricing');
  *     never their whole price, a percentage at most 100% — against the
  *     cheapest choice of every "shopper picks" component.
  * A component whose product or variant is deleted for good (product_id /
- * variant_id SET NULL) or no longer for sale makes the combo unavailable,
- * never cheaper.
+ * variant_id SET NULL), no longer for sale, or needs the shopper's input
+ * since makes the combo unavailable, never cheaper.
  */
 
 const err = (code, message, details) => new AppError(code, message, 422, details);
@@ -39,8 +39,7 @@ async function assertComposition(workspaceId, data, transaction) {
     if ((product.customFields || []).some((f) => f && f.required)) {
       throw err('COMBO_PRODUCT_NEEDS_INPUT', `"${product.name}" asks the shopper for details, so it cannot be in a combo`, [{ field: `items[${index}].productId` }]);
     }
-    const groups = await db.ProductOptionGroup.count({ where: { workspaceId, productId: product.id, active: true, [Op.or]: [{ required: true }, { minSelect: { [Op.gt]: 0 } }] }, transaction });
-    if (groups > 0) {
+    if ((await pricing.needingInput(workspaceId, [product], transaction)).has(product.id)) {
       throw err('COMBO_PRODUCT_NEEDS_INPUT', `"${product.name}" has options the shopper must pick, so it cannot be in a combo`, [{ field: `items[${index}].productId` }]);
     }
     const where = { workspaceId, productId: product.id, status: 'active', ...(item.pickVariant ? {} : { id: item.variantId || null }) };
@@ -78,11 +77,12 @@ async function present(workspaceId, combo) {
   const items = [];
   let full = 0;
   let available = true;
+  const asking = await pricing.needingInput(workspaceId, (combo.items || []).map((item) => item.product));
   for (const item of combo.items || []) {
     const variants = item.productId
       ? await db.ProductVariant.findAll({ where: { workspaceId, productId: item.productId, status: 'active', ...(item.pickVariant ? {} : { id: item.variantId || null }) } })
       : [];
-    if (!item.product || item.product.status !== 'active' || variants.length === 0) available = false;
+    if (!item.product || item.product.status !== 'active' || variants.length === 0 || asking.has(item.productId)) available = false;
     const prices = variants.map((v) => Number(effectiveVariantPrice(v, item.product || {}).priceAmount));
     if (prices.length) full += Math.min(...prices) * item.quantity;
     items.push({
@@ -117,7 +117,7 @@ async function present(workspaceId, combo) {
 async function list(workspaceId, { status } = {}) {
   const combos = await db.ProductCombo.findAll({
     where: { workspaceId, ...(status ? { status } : { status: { [Op.ne]: 'archived' } }) },
-    include: [{ model: db.ProductComboItem, as: 'items', include: [{ model: db.Product, as: 'product', attributes: ['id', 'name', 'status'] }] }],
+    include: [{ model: db.ProductComboItem, as: 'items', include: [{ model: db.Product, as: 'product', attributes: ['id', 'name', 'status', 'customFields'] }] }],
     order: [
       ['position', 'ASC'],
       ['createdAt', 'DESC'],
@@ -205,7 +205,7 @@ async function forProduct(workspaceId, productId) {
       {
         model: db.ProductComboItem,
         as: 'items',
-        include: [{ model: db.Product, as: 'product', attributes: ['id', 'name', 'slug', 'status', 'media', 'pageSettings'] }],
+        include: [{ model: db.Product, as: 'product', attributes: ['id', 'name', 'slug', 'status', 'media', 'pageSettings', 'customFields'] }],
       },
     ],
     order: [
@@ -221,6 +221,7 @@ async function forProduct(workspaceId, productId) {
     const rows = await db.ProductVariant.findAll({ where: { workspaceId, productId: productIds, status: 'active' }, order: [['createdAt', 'ASC']] });
     for (const v of rows) variantsOf.get(v.productId).push(v);
   }
+  const asking = await pricing.needingInput(workspaceId, candidates.flatMap((combo) => combo.items.map((item) => item.product)));
   const out = [];
   for (const combo of candidates) {
     let available = true;
@@ -230,7 +231,7 @@ async function forProduct(workspaceId, productId) {
       const variants = (variantsOf.get(item.productId) || []).filter((v) => item.pickVariant || v.id === item.variantId);
       const shown = variants.map((v) => toPublicVariant(v, item.product));
       const first = shown.find((v) => v.inStock) || null;
-      if (!item.product || item.product.status !== 'active' || !first) available = false;
+      if (!item.product || item.product.status !== 'active' || !first || asking.has(item.productId)) available = false;
       if (first) full += Number(first.priceAmount) * item.quantity;
       const media = item.product && Array.isArray(item.product.media) ? item.product.media : [];
       items.push({

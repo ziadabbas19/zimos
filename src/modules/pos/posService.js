@@ -5,6 +5,7 @@ const db = require('../../db/models');
 const { AppError, AuthorizationError, NotFoundError } = require('../../core/errors/AppError');
 const { PERMISSIONS } = require('../../core/security/permissions');
 const orderService = require('../orders/orderService');
+const { afterOrderCompleted } = require('../orders/orderCompletion');
 const { setFinancialState, setFulfillmentState } = require('../orders/orderStateService');
 const inventoryService = require('../inventory/inventoryService');
 const { effectiveVariantPrice } = require('../catalog/productPage');
@@ -242,12 +243,13 @@ async function ringUp(workspaceId, body, req, { preview = false } = {}) {
     );
     await setFinancialState(workspaceId, order.id, 'paid', req, transaction);
     await setFulfillmentState(workspaceId, order.id, 'fulfilled', req, transaction);
-    return order.id;
+    return order;
   };
 
   try {
-    const orderId = await db.sequelize.transaction(run);
-    return getSale(workspaceId, orderId);
+    const order = await db.sequelize.transaction(run);
+    await afterOrderCompleted(workspaceId, order);
+    return getSale(workspaceId, order.id);
   } catch (err) {
     if (err instanceof PreviewDone) return err.result;
     throw err;

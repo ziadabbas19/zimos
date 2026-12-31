@@ -6,6 +6,7 @@ const { ConflictError, NotFoundError } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
 const referralPricing = require('../referrals/referralPricing');
 const { addMonths, addBillingPeriod } = require('./planPricing');
+const { periodTerms } = require('./planSwitchRules');
 
 /**
  * Special terms a platform admin grants a subscription outside normal plan
@@ -15,9 +16,8 @@ const { addMonths, addBillingPeriod } = require('./planPricing');
  *
  *   free_months      Covers the subscription for N more months with no
  *                    charge. The window starts where the subscription's
- *                    current coverage ends (its period end, the last paid
- *                    charge's end or an earlier comp's end, whichever is
- *                    latest), or now if that is already past — a lapsed
+ *                    period ends (every payment and every earlier comp has
+ *                    moved it), or now if that is already past — a lapsed
  *                    merchant's gap is forgiven, not billed. The period end
  *                    moves to the end of the window and an unpaid
  *                    subscription becomes active. The next charge starts after
@@ -33,7 +33,9 @@ const { addMonths, addBillingPeriod } = require('./planPricing');
  *                    and the commission is on what is paid. One override at a
  *                    time.
  *
- * Grants cannot be edited or revoked yet (see the report).
+ * Grants cannot be edited or revoked yet (see the report). A grant may carry an
+ * Idempotency-Key: the same key again (a double click, a retry after a lost
+ * answer) gives the first grant back and grants nothing.
  */
 
 const KINDS = ['free_months', 'price_override'];
@@ -125,20 +127,8 @@ async function auditGrant(req, term, subscription, extra, transaction) {
   });
 }
 
-async function grantFreeMonths(subscription, { months, note }, req, transaction, now) {
-  const lastPaid = await db.BillingInvoice.findOne({
-    where: { subscriptionId: subscription.id, status: 'paid' },
-    order: [['periodEnd', 'DESC']],
-    attributes: ['periodEnd'],
-    transaction,
-  });
-  const lastComp = await compCoveredUntil(subscription.id, transaction);
-  const coveredUntil = Math.max(
-    new Date(subscription.currentPeriodEnd).getTime(),
-    lastPaid ? new Date(lastPaid.periodEnd).getTime() : 0,
-    lastComp ? lastComp.getTime() : 0
-  );
-  const startsAt = new Date(Math.max(coveredUntil, now.getTime()));
+async function grantFreeMonths(subscription, { months, note, idempotencyKey }, req, transaction, now) {
+  const startsAt = new Date(Math.max(new Date(subscription.currentPeriodEnd).getTime(), now.getTime()));
   const endsAt = addMonths(startsAt, months);
 
   const term = await db.SubscriptionTerm.create(
@@ -150,6 +140,7 @@ async function grantFreeMonths(subscription, { months, note }, req, transaction,
       startsAt,
       endsAt,
       note,
+      idempotencyKey,
       createdByUserId: req.user.id,
     },
     { transaction }
@@ -175,7 +166,8 @@ async function grantFreeMonths(subscription, { months, note }, req, transaction,
     lock: transaction.LOCK.UPDATE,
   });
   if (open) {
-    await open.update({ periodStart: endsAt, periodEnd: addBillingPeriod(endsAt, subscription.billingCycle) }, { transaction });
+    const { cycle } = periodTerms({ ...open.get(), billingCycle: subscription.billingCycle });
+    await open.update({ periodStart: endsAt, periodEnd: addBillingPeriod(endsAt, cycle) }, { transaction });
   }
 
   await auditGrant(
@@ -194,7 +186,7 @@ async function grantFreeMonths(subscription, { months, note }, req, transaction,
   return term;
 }
 
-async function grantPriceOverride(subscription, { priceAmount, charges, note }, req, transaction) {
+async function grantPriceOverride(subscription, { priceAmount, charges, note, idempotencyKey }, req, transaction) {
   const plan = subscription.planId ? await db.Plan.findByPk(subscription.planId, { transaction }) : null;
   if (!plan) throw new ConflictError('This subscription has no plan to price.', 'NO_PLAN');
   if (await activePriceOverride(subscription.id, { transaction })) {
@@ -214,6 +206,7 @@ async function grantPriceOverride(subscription, { priceAmount, charges, note }, 
       chargesTotal: charges,
       chargesUsed: 0,
       note,
+      idempotencyKey,
       createdByUserId: req.user.id,
     },
     { transaction }
@@ -246,19 +239,39 @@ async function grantPriceOverride(subscription, { priceAmount, charges, note }, 
   return term;
 }
 
+/** The grant this key already made, or null. A known key with other terms is refused. */
+async function earlierGrant(workspaceId, body, idempotencyKey, transaction) {
+  if (!idempotencyKey) return null;
+  const term = await db.SubscriptionTerm.findOne({ where: { workspaceId, idempotencyKey }, transaction });
+  if (!term) return null;
+  const same =
+    term.kind === body.kind &&
+    term.note === body.note &&
+    (body.kind === 'free_months'
+      ? term.months === body.months
+      : Number(term.priceAmount) === body.priceAmount && term.chargesTotal === body.charges);
+  if (!same) throw new ConflictError('This Idempotency-Key was already used for a different request', 'IDEMPOTENCY_KEY_REUSED');
+  return term;
+}
+
 /**
  * Grants special terms to the workspace's subscription. `body` is
  * { kind: 'free_months', months, note } or
- * { kind: 'price_override', priceAmount, charges, note }.
+ * { kind: 'price_override', priceAmount, charges, note }. Returns { term, replayed }.
  */
 async function grant(workspaceId, body, req, { now = new Date() } = {}) {
+  const header = req.headers['idempotency-key'];
+  const idempotencyKey = (typeof header === 'string' && header.trim().slice(0, 200)) || null;
   return db.sequelize.transaction(async (transaction) => {
     const subscription = await lockSubscription(workspaceId, transaction);
+    const earlier = await earlierGrant(workspaceId, body, idempotencyKey, transaction);
+    if (earlier) return { term: serializeTerm(earlier, now), replayed: true };
+    const terms = { ...body, idempotencyKey };
     const term =
       body.kind === 'free_months'
-        ? await grantFreeMonths(subscription, body, req, transaction, now)
-        : await grantPriceOverride(subscription, body, req, transaction);
-    return serializeTerm(term, now);
+        ? await grantFreeMonths(subscription, terms, req, transaction, now)
+        : await grantPriceOverride(subscription, terms, req, transaction);
+    return { term: serializeTerm(term, now), replayed: false };
   });
 }
 

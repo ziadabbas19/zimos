@@ -14,6 +14,7 @@ const { presentOrderItems } = require('../customerUploads/customerUploadService'
 const { QUEUE_DEFAULT_SORT, orderSort, orderByClause, afterAnchorClause, anchorValue } = require('../orders/orderSort');
 const wallet = require('../billing/walletService');
 const manualPayments = require('../manualPayments/manualPaymentService');
+const { dropReturnedTenders } = require('../payments/storeTenders');
 const orderLock = require('../orders/orderLock');
 
 /*
@@ -566,9 +567,13 @@ async function correctOutcome(workspaceId, taskId, { outcome, reason, notes, ack
         { totalRejectedOrders: db.sequelize.literal('GREATEST(total_rejected_orders - 1, 0)') },
         { where: { id: order.customerId }, transaction }
       );
+      await dropReturnedTenders(order, req, transaction);
     }
 
     await setConfirmationState(workspaceId, order.id, outcome, req, transaction);
+    // As for an outcome on the call. Rejected: a gift card, store credit or points spent on the order go back
+    // to the shopper. Confirmed: the store's automatic courier books it. The merchant's automations run for both.
+    await require('../../core/outbox/outbox').record(transaction, `order.${outcome}`, { workspaceId, orderId: order.id });
     await db.ConfirmationAttempt.create(
       {
         taskId: task.id,

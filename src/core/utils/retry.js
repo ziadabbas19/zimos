@@ -5,10 +5,11 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /**
  * A failure is worth retrying only if it looks momentary: a network/timeout
  * error (no HTTP status at all), a 429, or a 5xx. A 4xx (bad recipient,
- * validation, auth) will never succeed on retry, so fail fast.
+ * validation, auth) will never succeed on retry, so fail fast; nor will an
+ * error marked `permanent` (a provider that is not set up).
  */
 function isTransient(err) {
-  if (!err) return false;
+  if (!err || err.permanent) return false;
   const status = err.status ?? err.statusCode;
   if (typeof status === 'number') {
     return status === 429 || (status >= 500 && status <= 599);

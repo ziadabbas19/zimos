@@ -28,7 +28,7 @@ async function send(event) {
     ...extra,
     s.message && `\n${s.message}`,
   ].filter(Boolean);
-  await notify.email({
+  const sent = await notify.email({
     recipient: to,
     template: 'merchant_notification',
     data: {
@@ -38,6 +38,8 @@ async function send(event) {
     },
     workspaceId: event.workspaceId,
   });
+  // The provider was down: the queue tries again.
+  if (sent.status === 'failed' && !sent.permanent) throw new Error(`the form email could not be sent: ${sent.error}`);
   return { emailed: to };
 }
 

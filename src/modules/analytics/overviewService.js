@@ -269,22 +269,18 @@ async function collectBreakdowns({ ORDERS, EVENTS, run }) {
        WHERE ord.live AND (i.is_upsell OR i.is_order_bump OR i.offer_id IS NOT NULL)
        GROUP BY 1`),
     run(`
-      WITH ev AS (${EVENTS}), firsts AS (${FIRSTS}),
+      WITH ord AS (${ORDERS}), ev AS (${EVENTS}), firsts AS (${FIRSTS}),
+           -- The orders counted above, as the lists beside this one: no test order, none that no longer stands.
            bought AS (
-             SELECT DISTINCT coalesce(p.session_id, p.visitor_id) AS sid, p.order_id
-               FROM analytics_events p
+             SELECT DISTINCT coalesce(p.session_id, p.visitor_id) AS sid, p.order_id, ord.total_amount AS total
+               FROM analytics_events p JOIN ord ON ord.id = p.order_id AND ord.live
               WHERE p.workspace_id = :workspaceId AND p.created_at >= :start AND p.created_at < :end
                 AND p.event_name = 'purchase' AND p.order_id IS NOT NULL)
       SELECT f.source, f.medium, count(DISTINCT f.sid) AS visits,
              count(DISTINCT b.order_id) AS orders,
-             coalesce(sum(t.total), 0) AS sales
+             coalesce(sum(b.total), 0) AS sales
         FROM firsts f
         LEFT JOIN bought b ON b.sid = f.sid
-        LEFT JOIN LATERAL (
-          SELECT o.total_amount AS total FROM orders o
-           WHERE o.id = b.order_id AND o.workspace_id = :workspaceId AND o.cancelled_at IS NULL
-             AND o.confirmation_state <> 'rejected'
-        ) t ON TRUE
        GROUP BY f.source, f.medium
        ORDER BY visits DESC, orders DESC, f.source
        LIMIT 8`),

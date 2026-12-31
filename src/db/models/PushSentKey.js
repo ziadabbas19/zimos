@@ -2,7 +2,9 @@
 
 module.exports = (sequelize, DataTypes) => {
   // What already reached a teammate's devices (notifications/push/pushDigest.js,
-  // migration 728): the same key is sent once. Removed after 3 days.
+  // migration 728), or their email and WhatsApp when their bell is off for the type
+  // (merchantNotificationService.js, keys `email:…` and `whatsapp:…`): the same key
+  // is sent once. Removed after 3 days.
   const PushSentKey = sequelize.define(
     'PushSentKey',
     {

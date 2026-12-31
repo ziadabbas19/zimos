@@ -260,7 +260,7 @@ async function boughtTogether(workspaceId, productIds, limit) {
   const rows = await db.sequelize.query(
     `SELECT other.product_id AS id, COUNT(DISTINCT other.order_id)::int AS n
        FROM order_items mine
-       JOIN orders o ON o.id = mine.order_id AND o.workspace_id = :workspaceId AND o.cancelled_at IS NULL
+       JOIN orders o ON o.id = mine.order_id AND o.workspace_id = :workspaceId AND o.cancelled_at IS NULL AND o.is_test = FALSE
        JOIN order_items other ON other.order_id = mine.order_id AND other.product_id IS NOT NULL
       WHERE mine.product_id IN (:productIds) AND other.product_id NOT IN (:productIds)
       GROUP BY other.product_id
@@ -568,6 +568,7 @@ async function publicExitDownsell(workspace) {
 
 module.exports = {
   MAX_BUMPS,
+  UPSELL_WINDOW_MINUTES,
   PLACEMENTS,
   schemas,
   listBumps,

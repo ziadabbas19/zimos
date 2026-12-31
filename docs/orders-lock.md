@@ -188,6 +188,9 @@ Merchant answers (hidden, `contactLocked: true` and `lockReason`):
   (402);
 - the customers report `GET /analytics/reports/customers` (top customers) and
   its CSV: the name;
+- the lists of customers among the Analytics reports
+  (`GET /analytics/reports/list/:name`: returning, one-time and top customers,
+  refunds, store credit): the name, and so the phone that stands in for one;
 - a course's students `GET /courses/:id/students`: the name and phone of a
   student who comes hidden;
 - gift cards bought on a locked order (`GET /gift-cards`, one card): the

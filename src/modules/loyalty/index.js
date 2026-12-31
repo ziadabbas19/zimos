@@ -16,6 +16,7 @@ const svc = require('./loyaltyService');
 const access = require('./loyaltyAccess');
 const { requireStoreFeature } = require('../../core/middleware/storeFeatures');
 const { requirePlanFeature } = require('../billing/planFeatureGate');
+const { changeSetting } = require('../workspaces/workspaceSettings');
 
 // Loyalty points — see loyaltyService.js. Off (STORE_FEATURES without loyalty): 404.
 
@@ -73,10 +74,12 @@ staff.put(
   }),
   enableGate,
   asyncHandler(async (req, res) => {
-    const workspace = await db.Workspace.findByPk(req.tenant.workspaceId);
-    const before = (workspace.settings && workspace.settings.loyalty) || null;
-    const next = { ...(before || {}), ...req.body };
-    await workspace.update({ settings: { ...(workspace.settings || {}), loyalty: next } });
+    let before;
+    const workspace = await changeSetting(req.tenant.workspaceId, 'loyalty', (current) => {
+      before = (current.settings && current.settings.loyalty) || null;
+      return { ...(before || {}), ...req.body };
+    });
+    const next = workspace.settings.loyalty;
     await recordAudit({ workspaceId: workspace.id, actorUserId: req.user.id, action: 'loyalty.settings', entityType: 'Workspace', entityId: workspace.id, before, after: next, req });
     res.json({ settings: { ...svc.settingsOf(workspace), enabled: Boolean(next.enabled) }, active: svc.settingsOf(workspace).enabled });
   })

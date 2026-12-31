@@ -6,6 +6,7 @@
 
 const { app, request, setupWorkspaceWithProduct, createProductWithVariant } = require('../helpers/factories');
 const db = require('../../src/db/models');
+const { suggestCrossSell } = require('../../src/modules/offers/offerRules');
 
 /** A store that charges 5000 for delivery: main product 20000, thank-you offer 7000. */
 async function setup() {
@@ -42,6 +43,27 @@ async function checkout(ctx) {
 
 const upsell = (ctx, order) => `/api/v1/store/${ctx.ws}/orders/${order.id}/upsell`;
 const accept = (ctx, order) => request(app).post(upsell(ctx, order)).send({ number: order.orderNumber, offerId: ctx.offerId });
+
+describe('products bought together', () => {
+  it('are read from real orders, never from test ones', async () => {
+    const ctx = await setup();
+    const other = await createProductWithVariant(ctx.auth.accessToken, ctx.ws, { price: 5000, stock: 10 });
+    const res = await ctx
+      .api('post', '/orders')
+      .set('Idempotency-Key', `together-${Date.now()}`)
+      .send({
+        items: [{ variantId: ctx.variant.id, quantity: 1 }, { variantId: other.variant.id, quantity: 1 }],
+        contact: { fullName: 'Pair Buyer', phone: '01023456780' },
+        shippingAddress: { country: 'EG', city: 'Cairo', addressLine: '1 Pair St' },
+        paymentMethod: 'cod',
+      });
+    expect(res.status).toBe(201);
+    const suggested = async () => (await suggestCrossSell(ctx.ws, [ctx.product.id], 'cart')).products.map((p) => p.id);
+    expect(await suggested()).toEqual([other.product.id]);
+    await db.Order.update({ isTest: true }, { where: { id: res.body.order.id } });
+    expect(await suggested()).toEqual([]);
+  });
+});
 
 describe('the thank-you offer', () => {
   it('after an order paid online is a linked order, with no second shipping fee', async () => {

@@ -89,10 +89,26 @@ async function taxableLines(lines, discountAmount, discount, transaction) {
   return out;
 }
 
+/**
+ * The tax of an order being placed, and of the quote shown before it: on what
+ * the shopper pays for the lines (`takenOff`, a reward's or staff discount,
+ * then the code or automatic discount come off first) and on the delivery.
+ */
+async function taxForOrder(workspaceId, { country, region, lines, takenOff = 0, discountAmount, discount, shippingAmount, transaction }) {
+  const { linesAfterReward } = require('../cartRewards/cartRewardCheckout');
+  return calculateTax(workspaceId, {
+    country,
+    region,
+    lines: await taxableLines(linesAfterReward(lines, takenOff), discountAmount, discount, transaction),
+    shippingAmount,
+    transaction,
+  });
+}
+
 function matchesRegion(rate, country, region) {
   if (rate.country && rate.country !== country) return false;
   if (rate.region && rate.region !== region) return false;
   return true;
 }
 
-module.exports = { calculateTax, taxableLines };
+module.exports = { calculateTax, taxableLines, taxForOrder };

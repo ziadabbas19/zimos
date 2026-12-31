@@ -3,6 +3,7 @@
 const { Router } = require('express');
 const validate = require('../../core/middleware/validate');
 const { requirePermission } = require('../../core/middleware/rbac');
+const { requireLive } = require('../../core/middleware/subscriptionGuard');
 const { PERMISSIONS } = require('../../core/security/permissions');
 const { AuthorizationError } = require('../../core/errors/AppError');
 const env = require('../../config/env');
@@ -61,7 +62,7 @@ router.post(
   controller.confirmation
 );
 router.post('/orders/:orderId/cancel', requireScope('orders:delete', 'orders:write'), validate(schemas.cancel), manage, controller.cancel);
-router.post('/orders/:orderId/shipments', update, validate(schemas.createShipment), manage, controller.createShipment);
+router.post('/orders/:orderId/shipments', update, validate(schemas.createShipment), manage, requireLive, controller.createShipment);
 router.patch('/orders/:orderId/shipments/:shipmentId', update, validate(schemas.updateShipment), manage, controller.updateShipment);
 router.post('/orders/:orderId/cod-collected', update, validate(schemas.get), manage, controller.codCollected);
 

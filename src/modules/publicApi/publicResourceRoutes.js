@@ -21,6 +21,7 @@ const customerController = require('../customers/customerController');
 const customerSchemas = require('../customers/customerValidation');
 const discountController = require('../discounts/discountController');
 const discountSchemas = require('../discounts/discountValidation');
+const { controlsGate } = require('../discounts/advancedCoupons');
 const shippingService = require('../shipping/shippingService');
 const shippingSchemas = require('../shipping/shippingValidation');
 const webhookController = require('../webhooks/webhookController');
@@ -32,6 +33,7 @@ const { recordAudit } = require('../audit/auditService');
 const { serializeShipment } = require('./publicOrderSerializer');
 const publicOrderService = require('./publicOrderService');
 const orderService = require('../orders/orderService');
+const { afterOrderCompleted } = require('../orders/orderCompletion');
 
 /**
  * The rest of the public API (SPEC §16.2): products, categories, customers,
@@ -71,9 +73,10 @@ router.post(
   validate(orderSchemas.create),
   can(PERMISSIONS.ORDERS_MANAGE),
   requireLive,
-  idempotent('order.create')(
+  idempotent('order.create', { answerFor: async (req, orderId) => ({ order: await publicOrderService.getOrder(req.tenant.workspaceId, orderId) }) })(
     asyncHandler(async (req, res) => {
       const { order } = await orderService.createOrder(req.tenant.workspaceId, req.body, req);
+      if (order.completedAt) await afterOrderCompleted(req.tenant.workspaceId, order);
       res.status(201).json({ order: await publicOrderService.getOrder(req.tenant.workspaceId, order.id) });
     })
   )
@@ -84,6 +87,8 @@ router.patch(
   requireScope('orders:update', ORDER_WRITE),
   ws,
   validate(orderSchemas.changeStatus),
+  // A move to `cancelled` is a cancellation: the scope POST /orders/:id/cancel asks for.
+  (req, res, next) => (req.body.status === 'cancelled' ? requireScope('orders:delete', ORDER_WRITE)(req, res, next) : next()),
   can(PERMISSIONS.ORDERS_MANAGE),
   asyncHandler(async (req, res) => {
     // eslint-disable-next-line global-require
@@ -110,6 +115,7 @@ router.post(
   ws,
   validate(orderSchemas.createShipment),
   can(PERMISSIONS.ORDERS_MANAGE),
+  requireLive,
   asyncHandler(async (req, res) => {
     const shipment = await orderService.createShipment(req.tenant.workspaceId, req.params.orderId, req.body, req);
     res.status(201).json({ shipment: serializeShipment(shipment) });
@@ -252,9 +258,9 @@ router.get('/customers/:customerId', requireScope('customers:read'), ws, validat
 
 const discounts = can(PERMISSIONS.DISCOUNTS_MANAGE);
 router.get('/discounts', requireScope('discounts:read', 'discounts:write'), ws, validate(discountSchemas.list), discounts, discountController.list);
-router.post('/discounts', requireScope('discounts:write'), ws, validate(discountSchemas.create), discounts, discountController.create);
+router.post('/discounts', requireScope('discounts:write'), ws, validate(discountSchemas.create), discounts, controlsGate, discountController.create);
 router.get('/discounts/:discountId', requireScope('discounts:read', 'discounts:write'), ws, validate(discountSchemas.get), discounts, discountController.get);
-router.patch('/discounts/:discountId', requireScope('discounts:write'), ws, validate(discountSchemas.update), discounts, discountController.update);
+router.patch('/discounts/:discountId', requireScope('discounts:write'), ws, validate(discountSchemas.update), discounts, controlsGate, discountController.update);
 router.delete('/discounts/:discountId', requireScope('discounts:write'), ws, validate(discountSchemas.remove), discounts, discountController.remove);
 
 // ───────────────────────────── shipping areas ─────────────────────────────

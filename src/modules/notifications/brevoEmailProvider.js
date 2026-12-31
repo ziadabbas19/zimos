@@ -61,7 +61,7 @@ async function sendOnce(payload, apiKey) {
 async function sendEmail({ to, subject, html, text, fromName: senderName, replyTo, fromAddress: ownAddress, headers, tags, retry = true }) {
   const { apiKey, fromAddress, fromName } = env.notifications.brevo;
   if (!apiKey || !(ownAddress || fromAddress)) {
-    throw new Error('Brevo email provider is not configured (BREVO_API_KEY / EMAIL_FROM_ADDRESS)');
+    throw Object.assign(new Error('Brevo email provider is not configured (BREVO_API_KEY / EMAIL_FROM_ADDRESS)'), { permanent: true });
   }
 
   // A store's email to its own customer goes out under the store's name (same sending address).

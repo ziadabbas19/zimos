@@ -11,7 +11,7 @@ const inventoryService = require('../inventory/inventoryService');
 const { resolveProductShipping } = require('../shipping/shippingRules');
 const { MAX_COLLECTION_DEPTH, findTreeProblem } = require('./collectionTree');
 const { inOrder } = require('./variantOrder');
-const { bumpProblem } = require('../checkout/orderBump');
+const { bumpProblem, markNeedsChoice } = require('../checkout/orderBump');
 const { escapeLike } = require('../storefront/productSearch');
 
 const { Op } = db.Sequelize;
@@ -595,6 +595,7 @@ async function listWorkspaceOffers(workspaceId, { q, limit = 50 } = {}) {
         ],
       })
     : [];
+  await markNeedsChoice(workspaceId, offers);
   return offers.map((offer) => {
     offer.lines = lines.filter((l) => l.offerId === offer.id);
     const media = Array.isArray(offer.product.media) ? offer.product.media : [];

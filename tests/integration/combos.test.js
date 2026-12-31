@@ -92,6 +92,49 @@ describe('combos', () => {
     expect((await db.ProductVariant.findByPk(ctx.b.variant.id)).reservedStock).toBe(1);
   });
 
+  it('stops selling when one of its products comes to ask the shopper for something', async () => {
+    const ctx = await store();
+    const made = await combo(ctx);
+    const api = (method, path) => request(app)[method](`/api/v1/workspaces/${ctx.workspace.id}${path}`).set(bearer(ctx.auth.accessToken));
+    const available = async () => (await request(app).get(`/api/v1/store/${ctx.workspace.id}/products/${ctx.a.product.id}`)).body.product.combos[0].available;
+    const buy = async () => {
+      const res = await buyNow(ctx, { comboId: made.id, quantity: 1 });
+      return [res.status, res.body.error && res.body.error.code];
+    };
+    const menu = (required) => api('put', `/product-options/${ctx.b.product.id}`).send({ groups: [{ name: 'Size', required, choices: [{ name: 'S' }] }] });
+    const fields = (customFields) => db.Product.update({ customFields }, { where: { id: ctx.b.product.id } });
+
+    await menu(true);
+    expect(await available()).toBe(false);
+    expect(await buy()).toEqual([422, 'COMBO_UNAVAILABLE']);
+    expect((await staff(ctx, 'get', `/${made.id}`)).body.combo.available).toBe(false);
+
+    await menu(false);
+    await fields([{ id: 'name', type: 'text', label: 'Name', required: true }]);
+    expect(await buy()).toEqual([422, 'COMBO_UNAVAILABLE']);
+
+    await fields([]);
+    expect(await available()).toBe(true);
+    expect(await buy()).toEqual([201, undefined]);
+  });
+
+  it('a refund by items offers what each was sold for inside the combo', async () => {
+    const ctx = await store();
+    const made = await combo(ctx);
+    const { order } = (await buyNow(ctx, { comboId: made.id, quantity: 2 })).body;
+    const lines = await linesOf(order.id);
+    const quote = (ls) =>
+      request(app)
+        .post(`/api/v1/workspaces/${ctx.workspace.id}/orders/${order.id}/refund-quote`)
+        .set(bearer(ctx.auth.accessToken))
+        .send({ lines: ls })
+        .expect(200)
+        .then((res) => Number(res.body.quote.amount));
+    // Two combos at 25.00: all of it is 50.00, not the 60.00 its products cost apart; half of a line is half of its price.
+    expect(await quote(lines.map((l) => ({ orderItemId: l.id, quantity: 2 })))).toBe(5000);
+    expect(await quote([{ orderItemId: lines[0].id, quantity: 1 }])).toBe(Math.round(Number(lines[0].lineTotalAmount) / 2));
+  });
+
   it('a percentage and an amount off, bought twice', async () => {
     const ctx = await store();
     const pct = await combo(ctx, { pricingMode: 'percent_off', priceValue: 1000 });
@@ -200,6 +243,10 @@ describe('combos', () => {
     await request(app).post(`/api/v1/workspaces/${ctx.workspace.id}/discounts`).set(H).send({ code: 'NOCOMBO', type: 'percentage', value: 1000, combinesWithOffers: false }).expect(201);
     const withCode = await buyNow(ctx, { comboId: made.id }, { discountCode: 'TENOFF' });
     expect(Number(withCode.body.order.discountAmount)).toBe(250);
+    // The checkout said so before the order was placed (POST /coupon-preview).
+    const preview = async (code) => (await request(app).post(`/api/v1/store/${ctx.workspace.id}/coupon-preview`).send({ code, items: [{ comboId: made.id, quantity: 1 }] })).body.coupon;
+    expect(await preview('TENOFF')).toMatchObject({ valid: true, amount: 250, subtotal: 2500 });
+    expect(await preview('NOCOMBO')).toMatchObject({ valid: false, reason: 'DISCOUNT_NOT_COMBINABLE' });
     const refused = await buyNow(ctx, { comboId: made.id }, { discountCode: 'NOCOMBO', contact: { fullName: 'B', phone: '01012126666' } });
     expect(refused.body.error.code).toBe('DISCOUNT_NOT_COMBINABLE');
   });

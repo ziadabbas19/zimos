@@ -10,6 +10,7 @@ const { app, request, setupWorkspaceWithProduct, addMemberWithRole } = require('
 const db = require('../../src/db/models');
 const { createApiKeyLimiter } = require('../../src/modules/apiKeys/apiKeyAuth');
 const { hashKey } = require('../../src/modules/apiKeys/apiKeyService');
+const env = require('../../src/config/env');
 
 const bearer = (t) => ({ Authorization: `Bearer ${t}` });
 
@@ -355,5 +356,49 @@ describe('public orders', () => {
     expect(res.body.order.stage).toBe('cancelled');
     expect(res.body.order.cancellationReason).toBe('Out of delivery zone');
     expect((await db.ProductVariant.findByPk(variant.id)).reservedStock).toBe(0);
+  });
+
+
+  it('cancels by a move of the stage only with the scope to cancel', async () => {
+    const { auth, workspace, variant } = await setupWorkspaceWithProduct({ stock: 5 });
+    const order = await placeOrder(auth.accessToken, workspace.id, variant.id);
+    const move = async (scopes, status) =>
+      request(app)
+        .patch(`/api/v1/public/orders/${order.id}/status`)
+        .set(bearer((await mintKey(auth.accessToken, workspace.id, { scopes })).secret))
+        .send({ status, reason: 'asked to' });
+    expect((await move(['orders:update'], 'cancelled')).status).toBe(403);
+    expect((await db.Order.findByPk(order.id)).cancelledAt).toBeNull();
+    expect((await move(['orders:update'], 'ready_to_ship')).status).toBe(200);
+    expect((await move(['orders:update', 'orders:delete'], 'cancelled')).body.order.stage).toBe('cancelled');
+  });
+
+  it('asks what the dashboard asks: a live store to ship, the plan\'s coupon controls', async () => {
+    const { auth, workspace, variant } = await setupWorkspaceWithProduct({ stock: 5 });
+    const order = await placeOrder(auth.accessToken, workspace.id, variant.id);
+    const { secret } = await mintKey(auth.accessToken, workspace.id, { scopes: ['orders:write', 'discounts:write'] });
+    const call = (method, path, body) => request(app)[method](`/api/v1/public${path}`).set(bearer(secret)).send(body);
+    const before = { signup: env.signup.requireSubscription, growth: env.growth.requirePlanFeature, enforcement: env.planFeatures.enforcement };
+    const made = await call('post', '/discounts', { code: 'PLAIN', type: 'fixed', value: 100 });
+    expect(made.status).toBe(201);
+    try {
+      env.growth.requirePlanFeature = true;
+      env.planFeatures.enforcement = true;
+      expect((await call('post', '/discounts', { code: 'TWOPLUS', type: 'fixed', value: 100, minQuantity: 2 })).body.error.code).toBe('PLAN_FEATURE_REQUIRED');
+      expect((await call('patch', `/discounts/${made.body.discount.id}`, { minQuantity: 2 })).body.error.code).toBe('PLAN_FEATURE_REQUIRED');
+      expect((await call('patch', `/discounts/${made.body.discount.id}`, { value: 150 })).status).toBe(200);
+
+      env.growth.requirePlanFeature = before.growth;
+      env.signup.requireSubscription = true;
+      await db.Subscription.update({ status: 'draft' }, { where: { workspaceId: workspace.id } });
+      for (const path of ['shipments', 'tracking']) {
+        expect((await call('post', `/orders/${order.id}/${path}`, { carrierCode: 'manual' })).body.error.code).toBe('SUBSCRIPTION_REQUIRED');
+      }
+      expect(await db.Shipment.count({ where: { orderId: order.id } })).toBe(0);
+    } finally {
+      env.signup.requireSubscription = before.signup;
+      env.growth.requirePlanFeature = before.growth;
+      env.planFeatures.enforcement = before.enforcement;
+    }
   });
 });

@@ -368,6 +368,9 @@ describe('correcting an outcome', () => {
     expect(
       await db.InventoryMovement.count({ where: { referenceId: ctx.order.id, type: 'reserve', referenceType: 'order_reconfirmed' } })
     ).toBe(1);
+    // Told as a confirmation on the call is: the store's automatic courier books it.
+    const told = await db.DomainEvent.findAll({ where: { workspaceId: ctx.workspace.id, type: 'order.confirmed' } });
+    expect(told.filter((event) => event.payload.orderId === ctx.order.id)).toHaveLength(1);
   });
 
   it('rejected → confirmed answers 409 INSUFFICIENT_STOCK when the stock is gone, and changes nothing', async () => {

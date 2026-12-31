@@ -145,4 +145,4 @@ async function reserveOrderStock({ workspaceId, orderId, referenceType, actorUse
   }
 }
 
-module.exports = { orderStock, releaseOrderStock, reserveOrderStock, dueToReserve, ORDER_REFERENCE_TYPES, INITIAL_TYPES };
+module.exports = { orderStock, existingVariants, releaseOrderStock, reserveOrderStock, dueToReserve, ORDER_REFERENCE_TYPES, INITIAL_TYPES };

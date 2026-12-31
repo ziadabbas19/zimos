@@ -14,6 +14,7 @@ const {
   setupWorkspaceWithProduct,
 } = require('../helpers/factories');
 const db = require('../../src/db/models');
+const env = require('../../src/config/env');
 const orderService = require('../../src/modules/orders/orderService');
 const checkoutSessionService = require('../../src/modules/checkoutSessions/checkoutSessionService');
 
@@ -733,5 +734,73 @@ describe('checkout sessions — recovery status update', () => {
       .send({ email: editor.email, roleId: role.id });
 
     expect((await list({ ...ctx, auth: editor })).status).toBe(403);
+  });
+});
+
+describe('checkout sessions — the recovery link', () => {
+  const recoverable = async (id) => {
+    const token = crypto.randomBytes(18).toString('hex');
+    await db.CheckoutSession.update({ recoveryToken: token }, { where: { id } });
+    return token;
+  };
+  const recover = async (ws, token) => (await request(app).get(`/api/v1/store/${ws}/recover/${token}`)).body.recovery;
+
+  afterEach(() => {
+    env.combos.enabled = false;
+  });
+
+  it('gives back each line with all the cart asks for it: offer, options, answers and the combo', async () => {
+    env.combos.enabled = true;
+    const ctx = await setupWorkspaceWithProduct({ price: 1000, stock: 20 });
+    const ws = ctx.workspace.id;
+    const cup = await createProductWithVariant(ctx.auth.accessToken, ws, { price: 1000, stock: 20 });
+    const plate = await createProductWithVariant(ctx.auth.accessToken, ws, { price: 2000, stock: 20 });
+    const group = await db.ProductOptionGroup.create({ workspaceId: ws, productId: ctx.product.id, name: 'Size', required: true, minSelect: 1, maxSelect: 1 });
+    const large = await db.ProductOptionChoice.create({ workspaceId: ws, groupId: group.id, name: 'Large', priceDeltaAmount: 300 });
+    const staff = (method, path, body) => request(app)[method](`/api/v1/workspaces/${ws}${path}`).set(bearer(ctx.auth.accessToken)).send(body);
+    const fields = await staff('patch', `/catalog/products/${ctx.product.id}`, { customFields: [{ id: 'name', type: 'text', label: { ar: 'الاسم', en: 'Name on it' }, required: true }] });
+    expect(fields.status).toBe(200);
+    const offer = await db.Offer.create({ workspaceId: ws, productId: ctx.product.id, name: 'Pair', pricingMode: 'fixed', priceAmount: 1500, currency: 'EGP', status: 'active' });
+    await db.OfferVariant.create({ offerId: offer.id, variantId: ctx.variant.id, quantity: 2 });
+    const made = await staff('post', '/combos', {
+      name: 'Set',
+      status: 'active',
+      items: [
+        { productId: cup.product.id, variantId: cup.variant.id, quantity: 1 },
+        { productId: plate.product.id, variantId: plate.variant.id, quantity: 1 },
+      ],
+      pricingMode: 'fixed_price',
+      priceValue: 2500,
+    });
+    expect(made.status).toBe(201);
+
+    const lines = [
+      { variantId: ctx.variant.id, offerId: offer.id, quantity: 2, options: [{ groupId: group.id, choiceIds: [large.id] }], customizations: { name: 'Mona' } },
+      { variantId: cup.variant.id, quantity: 1, comboId: made.body.combo.id, comboSelection: [] },
+    ];
+    const id = await captureOk(ws, sessionBody(ctx.variant.id, { items: lines }));
+    // Priced as the order will be: two offers with the large size, and one combo.
+    expect(Number((await reload(id)).subtotalAmount)).toBe(2 * 1800 + 2500);
+
+    const recovery = await recover(ws, await recoverable(id));
+    expect(recovery.items).toEqual([lines[0], { offerId: null, ...lines[1] }]);
+
+    // Each line goes into the cart as it came.
+    const token = (await request(app).post(`/api/v1/store/${ws}/cart`).send({})).body.guestToken;
+    for (const { offerId, ...line } of recovery.items) {
+      const added = await request(app).post(`/api/v1/store/${ws}/cart/items`).set('X-Cart-Token', token).send({ ...line, ...(offerId ? { offerId } : {}) });
+      expect(added.status).toBe(201);
+    }
+  });
+
+  it('keeps the lines of a refused checkout when the shopper goes on typing, and its address', async () => {
+    const ctx = await setupWorkspaceWithProduct();
+    const ws = ctx.workspace.id;
+    const id = await captureOk(ws, sessionBody(ctx.variant.id));
+    await db.CheckoutSession.update({ checkoutPayload: { items: [{ variantId: ctx.variant.id, quantity: 5 }], shippingAddress: address } }, { where: { id } });
+    await captureOk(ws, sessionBody(ctx.variant.id, { items: [{ variantId: ctx.variant.id, quantity: 3 }] }));
+    const recovery = await recover(ws, await recoverable(id));
+    expect(recovery.items).toEqual([{ variantId: ctx.variant.id, offerId: null, quantity: 3 }]);
+    expect(recovery.shippingAddress).toEqual(address);
   });
 });

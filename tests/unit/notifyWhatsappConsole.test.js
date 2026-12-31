@@ -42,6 +42,8 @@ describe('notify.whatsapp with the console provider', () => {
     const result = await notify.whatsapp(message);
     expect(result.status).toBe('failed');
     expect(result.error).toMatch(/console/);
+    // Trying again sends nothing either: the queue must not.
+    expect(result.permanent).toBe(true);
     expect(db.NotificationLog.create).toHaveBeenCalledWith(expect.objectContaining({ channel: 'whatsapp', provider: 'console', status: 'failed' }));
   });
 

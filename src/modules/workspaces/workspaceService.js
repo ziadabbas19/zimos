@@ -23,11 +23,11 @@ const notify = require('../notifications/notify');
 const billingService = require('../billing/billingService');
 const entitlements = require('../billing/entitlementsService');
 const publicPlans = require('../billing/publicPlansService');
-const { isVerified } = require('../auth/signupPolicy');
 const env = require('../../config/env');
 const { assertBumpOfferUsable } = require('../checkout/orderBump');
 const { checkLogoUrl } = require('./workspaceLogo');
 const invites = require('./inviteAcceptance');
+const { changeWorkspace } = require('./workspaceSettings');
 const { businessTypeColumns } = require('./businessTypes');
 
 /**
@@ -300,15 +300,11 @@ async function updateWorkspace({ workspaceId, patch }, req, { transaction } = {}
   if (touchesShipping && !req.tenant.hasPermission(PERMISSIONS.SHIPPING_MANAGE)) {
     throw new AuthorizationError('Changing shipping settings requires the shipping.manage permission');
   }
-
-  const before = {
-    name: workspace.name,
-    slug: workspace.slug,
-    logoUrl: workspace.logoUrl,
-    tagline: workspace.tagline,
-    themeSettings: workspace.themeSettings,
-    settings: workspace.settings,
-  };
+  // Whether orders are taxed: the tax page (tax/taxRoutes) takes tax.manage, so this does too.
+  const touchesTax = patch.settings && typeof patch.settings === 'object' && Object.prototype.hasOwnProperty.call(patch.settings, 'tax_enabled');
+  if (touchesTax && !req.tenant.hasPermission(PERMISSIONS.TAX_MANAGE)) {
+    throw new AuthorizationError('Turning tax on or off requires the tax.manage permission');
+  }
 
   const next = {};
   if (patch.name !== undefined) next.name = patch.name;
@@ -370,14 +366,18 @@ async function updateWorkspace({ workspaceId, patch }, req, { transaction } = {}
     if (bump && bump.enabled) {
       await assertBumpOfferUsable(workspaceId, bump.offer_id, 'settings.order_bump.offer_id');
     }
-    next.settings = applyMerchantSettings(workspace.settings, patch.settings);
+  }
+
+  /** The settings after this patch, on the ones the store has at the moment of writing. */
+  const settingsAfter = (current) => {
+    const settings = applyMerchantSettings(current, patch.settings);
     // Phone codes switched on (or a rule asking for one) need a channel that delivers them
     // (CHECKOUT_OTP_DELIVERY_GUARD_ENABLED; off, nothing is checked).
-    if (touchesFraudRules) require('../risk/checkoutOtp').assertDeliverable(workspace.settings, next.settings);
+    if (touchesFraudRules) require('../risk/checkoutOtp').assertDeliverable(current, settings);
     // Tier pricing weighs products without a weight at the default weight;
     // it can't be removed while tier pricing depends on it.
     const clearsDefaultWeight =
-      patch.settings && patch.settings.default_item_weight_grams === null && next.settings.shipping_pricing_mode === 'weight_tiers';
+      patch.settings && patch.settings.default_item_weight_grams === null && settings.shipping_pricing_mode === 'weight_tiers';
     if (clearsDefaultWeight) {
       throw new AppError(
         'DEFAULT_ITEM_WEIGHT_REQUIRED',
@@ -386,10 +386,28 @@ async function updateWorkspace({ workspaceId, patch }, req, { transaction } = {}
         [{ field: 'settings.default_item_weight_grams', message: 'Required while tier pricing is on' }]
       );
     }
-  }
+    return settings;
+  };
 
+  const auditState = (row) => ({
+    name: row.name,
+    slug: row.slug,
+    logoUrl: row.logoUrl,
+    tagline: row.tagline,
+    themeSettings: row.themeSettings,
+    settings: row.settings,
+  });
+  let before;
+  let saved;
   try {
-    await workspace.update(next, { transaction });
+    saved = await changeWorkspace(
+      workspaceId,
+      (current) => {
+        before = auditState(current);
+        return { ...next, ...(patch.settings !== undefined ? { settings: settingsAfter(current.settings) } : {}) };
+      },
+      { transaction }
+    );
   } catch (err) {
     // Two merchants claiming the same address at once: only the unique index
     // sees the loser, and it reads as the same 409 as losing the pre-check.
@@ -407,19 +425,12 @@ async function updateWorkspace({ workspaceId, patch }, req, { transaction } = {}
     entityType: 'Workspace',
     entityId: workspaceId,
     before,
-    after: {
-      name: workspace.name,
-      slug: workspace.slug,
-      logoUrl: workspace.logoUrl,
-      tagline: workspace.tagline,
-      themeSettings: workspace.themeSettings,
-      settings: workspace.settings,
-    },
+    after: auditState(saved),
     req,
     transaction,
   });
 
-  return workspace;
+  return saved;
 }
 
 /**
@@ -522,9 +533,10 @@ async function inviteMember({ workspaceId, email, roleId }, req) {
 
     if (user) {
       // An existing account becomes a member at once, so it must have confirmed
-      // its email: a new account is signed in before it does, and anyone can
-      // sign up with an address they don't own.
-      if (!isVerified(user)) {
+      // this email: a new account is signed in before it does, and anyone can
+      // sign up with an address they don't own. A confirmed phone says nothing
+      // about whose address it is.
+      if (!user.emailVerifiedAt) {
         throw new ConflictError(
           "That person's account hasn't confirmed its email yet. Ask them to confirm it, then invite them again.",
           'INVITEE_NOT_CONFIRMED'
@@ -624,6 +636,13 @@ async function resendInvite({ workspaceId, membershipId }, req) {
   return { resent: true, email: membership.invitedEmail };
 }
 
+/** Refuses to take away the last Owner. An invite nobody accepted yet is not one, so it can always be changed or cancelled. */
+function assertNotLastOwner(membership, ownerRole, rows) {
+  if (!ownerRole || membership.roleId !== ownerRole.id || membership.status !== 'active') return;
+  const owners = rows.filter((m) => m.roleId === ownerRole.id && m.status === 'active').length;
+  if (owners <= 1) throw new AppError('LAST_OWNER', 'Cannot remove the last Owner of a workspace', 409);
+}
+
 async function updateMemberRole({ workspaceId, membershipId, roleId }, req) {
   return db.sequelize.transaction(async (transaction) => {
     const ownerRole = await db.Role.findOne({ where: { workspaceId, key: 'owner' }, transaction });
@@ -644,12 +663,7 @@ async function updateMemberRole({ workspaceId, membershipId, roleId }, req) {
     assertCanChangeHolder(currentRole && currentRole.permissions, actor);
     assertCanGrant(role.permissions, actor);
 
-    if (ownerRole && membership.roleId === ownerRole.id && role.id !== ownerRole.id) {
-      const ownerCount = rows.filter((m) => m.roleId === ownerRole.id && m.status === 'active').length;
-      if (ownerCount <= 1) {
-        throw new AppError('LAST_OWNER', 'Cannot remove the last Owner of a workspace', 409);
-      }
-    }
+    if (role.id !== membership.roleId) assertNotLastOwner(membership, ownerRole, rows);
 
     const before = { roleId: membership.roleId };
     await membership.update({ roleId }, { transaction });
@@ -672,32 +686,34 @@ async function updateMemberRole({ workspaceId, membershipId, roleId }, req) {
   });
 }
 async function removeMember({ workspaceId, membershipId }, req) {
-  const membership = await db.Membership.findOne({ where: { id: membershipId, workspaceId }, include: [{ model: db.Role, as: 'role' }] });
-  if (!membership) throw new NotFoundError('Membership');
-  assertCanChangeHolder(membership.role.permissions, req);
+  return db.sequelize.transaction(async (transaction) => {
+    const ownerRole = await db.Role.findOne({ where: { workspaceId, key: 'owner' }, transaction });
+    // Every Owner is locked too, as in updateMemberRole: two Owners removing
+    // each other wait for one another, and the second is no longer a member.
+    const { rows, actor } = await actorUnderLock(workspaceId, req, transaction, PERMISSIONS.USERS_MANAGE, [
+      { id: membershipId },
+      ...(ownerRole ? [{ roleId: ownerRole.id, status: 'active' }] : []),
+    ]);
+    const membership = rows.find((m) => m.id === String(membershipId).toLowerCase());
+    if (!membership) throw new NotFoundError('Membership');
+    const role = await db.Role.findOne({ where: { id: membership.roleId, workspaceId }, transaction });
+    assertCanChangeHolder(role && role.permissions, actor);
+    assertNotLastOwner(membership, ownerRole, rows);
 
-  if (membership.role.key === 'owner') {
-    const ownerCount = await db.Membership.count({
-      where: { workspaceId, status: 'active' },
-      include: [{ model: db.Role, as: 'role', where: { key: 'owner' } }],
+    await membership.destroy({ transaction });
+
+    await recordAudit({
+      workspaceId,
+      actorUserId: req.user.id,
+      action: 'membership.remove',
+      entityType: 'Membership',
+      entityId: membershipId,
+      req,
+      transaction,
     });
-    if (ownerCount <= 1) {
-      throw new AppError('LAST_OWNER', 'Cannot remove the last Owner of a workspace', 409);
-    }
-  }
 
-  await membership.destroy();
-
-  await recordAudit({
-    workspaceId,
-    actorUserId: req.user.id,
-    action: 'membership.remove',
-    entityType: 'Membership',
-    entityId: membershipId,
-    req,
+    return { success: true };
   });
-
-  return { success: true };
 }
 
 async function listRoles(workspaceId) {

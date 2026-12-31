@@ -10,10 +10,24 @@ const { normalizePhone } = require('../../core/utils/phone');
  * (marketing_opt_outs) or that the store blocked (blocked_entries, or a
  * blacklisted customer). Order updates — confirmation, shipping, delivery —
  * still go out: the customer asked for those by ordering.
+ *
+ * What a step sends counts too, not only what started the rule: a message with
+ * the review link is a review request, also at the end of a "delivered" sequence.
  */
 const MARKETING_TRIGGERS = new Set(['checkout.abandoned', 'lost_order.created', 'review.request', 'lead.created']);
 
 const isMarketing = (trigger) => MARKETING_TRIGGERS.has(trigger);
+
+const asksReview = (step) => /\{\{\s*review_link\s*\}\}/.test(JSON.stringify([step.params, step.subject, step.body]));
+
+/** Why this order's customer is not asked for a review any more; null when they may be. */
+function reviewRefusal(order) {
+  if (!order) return null;
+  if (order.cancelledAt) return 'the order was cancelled';
+  if (order.fulfillmentState === 'returned') return 'the order was returned';
+  if (['refunded', 'partially_refunded'].includes(order.financialState)) return 'the order was refunded';
+  return null;
+}
 
 /**
  * Null when the message may go out; otherwise why it may not. `email`, when
@@ -35,4 +49,4 @@ async function refusal(workspaceId, phone, email = null) {
   return null;
 }
 
-module.exports = { MARKETING_TRIGGERS, isMarketing, refusal };
+module.exports = { MARKETING_TRIGGERS, isMarketing, asksReview, reviewRefusal, refusal };

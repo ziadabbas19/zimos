@@ -29,6 +29,7 @@ const ALL_SECRETS = { metaAccessToken: META_TOKEN, tiktokAccessToken: TIKTOK_TOK
 
 const realFetch = global.fetch;
 let calls;
+let unreachable; // hosts that do not answer at all
 let failPlatform; // set by a test to make that platform's call fail
 
 function jsonRes(status, payload) {
@@ -38,10 +39,12 @@ function jsonRes(status, payload) {
 beforeEach(() => {
   calls = [];
   failPlatform = null;
+  unreachable = [];
   global.fetch = jest.fn(async (url, opts = {}) => {
     const u = String(url);
     const body = opts.body ? JSON.parse(opts.body) : null;
     calls.push({ url: u, method: opts.method, body, headers: opts.headers || {} });
+    if (unreachable.some((host) => u.includes(host))) throw new Error('ETIMEDOUT');
 
     if (u.includes('graph.facebook.com')) {
       if (failPlatform === 'meta') return jsonRes(500, { error: { message: 'Meta is down' } });
@@ -85,6 +88,15 @@ async function setPixels(token, workspaceId, pixels) {
 
 function putServerPixels(token, workspaceId, secrets) {
   return request(app).put(`/api/v1/workspaces/${workspaceId}/server-pixels/integration`).set(bearer(token)).send(secrets);
+}
+
+/** The four pixels as the store's Pixels page adds them, each with its server token. */
+async function addPixels(token, workspaceId) {
+  const pixels = [['meta', META_PIXEL, META_TOKEN], ['tiktok', TIKTOK_PIXEL, TIKTOK_TOKEN], ['snapchat', SNAP_PIXEL, SNAP_TOKEN], ['google', GOOGLE_TAG, GOOGLE_SECRET]];
+  for (const [platform, pixelId, capiToken] of pixels) {
+    const res = await request(app).post(`/api/v1/workspaces/${workspaceId}/tracking-pixels`).set(bearer(token)).send({ platform, pixelId, capiEnabled: true, capiToken });
+    if (res.status !== 201) throw new Error(`addPixels failed: ${res.status} ${JSON.stringify(res.body)}`);
+  }
 }
 
 async function placeOrder(token, workspaceId, variantId) {
@@ -158,10 +170,9 @@ describe('pixelEvents on order.created', () => {
 
   it('does not fire for order.cancelled (only order.created maps to a purchase conversion)', async () => {
     const { auth, workspace, variant } = await setupWorkspaceWithProduct();
-    await setPixels(auth.accessToken, workspace.id, ALL_PIXELS);
-    await putServerPixels(auth.accessToken, workspace.id, ALL_SECRETS);
+    await addPixels(auth.accessToken, workspace.id);
     const order = await placeOrder(auth.accessToken, workspace.id, variant.id);
-    await waitForCallCount(4);
+    expect(await waitForCallCount(4)).toHaveLength(4);
     calls = [];
 
     const cancelRes = await request(app)
@@ -170,6 +181,31 @@ describe('pixelEvents on order.created', () => {
       .send({ reason: 'customer changed their mind' });
     expect(cancelRes.status).toBe(200);
     await new Promise((r) => setTimeout(r, 300));
+    expect(calls).toHaveLength(0);
+  });
+
+  it('reports the order again when no platform could be reached, and only once when one was', async () => {
+    const { auth, workspace, variant } = await setupWorkspaceWithProduct();
+    await addPixels(auth.accessToken, workspace.id);
+    const sentAt = async (id) => (await db.Order.findByPk(id)).purchaseEventSentAt;
+    const again = (id) => require('../../src/modules/marketing/pixelEvents').run(workspace.id, 'order.created', id);
+
+    unreachable = ['graph.facebook.com', 'business-api.tiktok.com', 'tr.snapchat.com', 'google-analytics.com'];
+    const order = await placeOrder(auth.accessToken, workspace.id, variant.id);
+    await waitForCallCount(4);
+    for (let i = 0; i < 40 && (await sentAt(order.id)); i += 1) await new Promise((r) => setTimeout(r, 50));
+    // Not marked as reported, and the job fails, so the queue runs it again.
+    await expect(again(order.id)).rejects.toThrow('No ad platform could be reached');
+    expect(await sentAt(order.id)).toBeNull();
+
+    calls = [];
+    unreachable = ['graph.facebook.com'];
+    expect((await again(order.id)).filter((r) => r.ok)).toHaveLength(3);
+    // The same id every time: a platform that did hear the first one counts it once.
+    expect(calls.find((c) => c.url.includes('graph.facebook.com')).body.data[0].event_id).toBe(order.id);
+    expect(await sentAt(order.id)).toBeTruthy();
+    calls = [];
+    await again(order.id);
     expect(calls).toHaveLength(0);
   });
 });

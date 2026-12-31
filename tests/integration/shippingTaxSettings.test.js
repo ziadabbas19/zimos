@@ -5,7 +5,7 @@
 // rate, estimated-delivery storage, and the tax_enabled gate — all driven off
 // workspaces.settings via the existing PATCH /workspaces/:id path.
 
-const { app, request, registerAndActivate, createWorkspace } = require('../helpers/factories');
+const { app, request, registerAndActivate, createWorkspace, setupWorkspaceWithProduct } = require('../helpers/factories');
 const db = require('../../src/db/models');
 const { calculateShippingAmount } = require('../../src/modules/shipping/shippingPricing');
 const { publicDays } = require('../../src/modules/shipping/deliveryDays');
@@ -63,6 +63,34 @@ describe('shipping pricing — is_active filtering', () => {
     // deactivating the whole zone -> no match -> free fallback (nothing configured)
     await zone.update({ isActive: false });
     expect((await calculateShippingAmount(workspace.id, dest())).amount).toBe(0);
+  });
+});
+
+describe('shipping pricing — which price wins', () => {
+  it('of two zones that take the destination the older one prices it, also after it was edited', async () => {
+    const { workspace } = await freshWorkspace();
+    const older = await makeZone(workspace.id, { name: 'Older' });
+    await makeFlatRate(workspace.id, older.id, 5000);
+    const newer = await makeZone(workspace.id, { name: 'Newer' });
+    await makeFlatRate(workspace.id, newer.id, 9000);
+    expect((await calculateShippingAmount(workspace.id, dest())).amount).toBe(5000);
+
+    await older.update({ name: 'Older, renamed' });
+    expect((await calculateShippingAmount(workspace.id, dest())).amount).toBe(5000);
+  });
+
+  it('weight and quantity tiers saved out of order price as if sorted', async () => {
+    const { workspace } = await freshWorkspace();
+    const zone = await makeZone(workspace.id);
+    const rate = await makeFlatRate(workspace.id, zone.id, 0, {
+      rateType: 'weight_based',
+      config: { tiers: [{ upToGrams: 5000, amount: 9000 }, { upToGrams: 1000, amount: 3000 }], overflowAmount: 12000 },
+    });
+    const priced = async (over) => (await calculateShippingAmount(workspace.id, dest(over))).amount;
+    expect([await priced({ totalWeightGrams: 500 }), await priced({ totalWeightGrams: 4000 }), await priced({ totalWeightGrams: 9000 })]).toEqual([3000, 9000, 12000]);
+
+    await rate.update({ rateType: 'quantity_based', config: { tiers: [{ upToQuantity: 10, amount: 8000 }, { upToQuantity: 2, amount: 4000 }] } });
+    expect([await priced({ totalQuantity: 1 }), await priced({ totalQuantity: 5 })]).toEqual([4000, 8000]);
   });
 });
 
@@ -309,5 +337,23 @@ describe('tax — shipping', () => {
     const { taxAmount } = await calculateTax(workspace.id, { country: 'EG', region: 'Cairo', lines, shippingAmount: 5000 });
     // 14% of 30000 for the lines and 14% of 5000 for shipping, once.
     expect(taxAmount).toBe(4200 + 700);
+  });
+});
+
+describe('a tax rate for one product', () => {
+  it("takes this store's products only", async () => {
+    const { workspace, H } = await freshWorkspace();
+    const other = await setupWorkspaceWithProduct();
+    const mine = await db.Product.create({ workspaceId: workspace.id, name: 'Mine', slug: 'mine', productCode: '700001' });
+    const base = `/api/v1/workspaces/${workspace.id}/tax-rates`;
+    const rate = (productId) => ({ name: 'VAT', country: 'EG', rateBasisPoints: 1400, productId });
+
+    expect((await request(app).post(base).set(H).send(rate(other.product.id))).status).toBe(404);
+    expect(await db.TaxRate.count()).toBe(0);
+    const created = await request(app).post(base).set(H).send(rate(mine.id));
+    expect(created.status).toBe(201);
+    const { id } = await db.TaxRate.findOne();
+    expect((await request(app).patch(`${base}/${id}`).set(H).send({ productId: other.product.id })).status).toBe(404);
+    expect((await request(app).patch(`${base}/${id}`).set(H).send({ productId: null })).status).toBe(200);
   });
 });

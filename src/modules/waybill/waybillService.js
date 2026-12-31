@@ -75,7 +75,7 @@ function buildQrPayload(model) {
     ['Name', shipTo.fullName],
     ['Phone', shipTo.phone],
     ['Address', addressText(address).join(', ')],
-    ['COD', isCod ? money(order.totalAmount, order.currency) : `${money(0, order.currency)} (prepaid)`],
+    ['COD', isCod ? money(model.amountToCollect, order.currency) : `${money(0, order.currency)} (prepaid)`],
     ['Date', new Date(order.createdAt).toISOString().slice(0, 10)],
   ];
   return lines
@@ -250,7 +250,7 @@ async function renderWaybillPdf(model) {
   if (isCod) {
     doc.rect(left, y, width, 46).fillAndStroke('#fff4e5', '#e08a00');
     doc.fillColor('#8a4b00').fontSize(10).font('Helvetica-Bold').text('COLLECT ON DELIVERY (CASH)', left + 10, y + 8, { lineBreak: false });
-    doc.fontSize(18).text(money(order.totalAmount, order.currency), left + 10, y + 20, { lineBreak: false });
+    doc.fontSize(18).text(money(model.amountToCollect, order.currency), left + 10, y + 20, { lineBreak: false });
     doc.fillColor('#000');
     y += 56;
   } else {

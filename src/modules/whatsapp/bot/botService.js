@@ -17,6 +17,7 @@ const { recordAudit } = require('../../audit/auditService');
 const inboxEvents = require('../inboxEvents');
 const brain = require('./botBrain');
 const { aiEnabled } = require('../../ai/aiGate');
+const { changeSetting } = require('../../workspaces/workspaceSettings');
 
 /**
  * The customer service bot on WhatsApp (SPEC §19.3). It answers a customer's
@@ -73,12 +74,14 @@ function isWorkingTime(settings, timezone, now = new Date()) {
       .map((p) => [p.type, p.value])
   );
   const day = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(parts.weekday);
-  if (!settings.days.includes(day)) return false;
   const minutes = Number(parts.hour) * 60 + Number(parts.minute);
   const toMin = (hhmm) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3));
   const from = toMin(settings.from);
   const to = toMin(settings.to);
-  return from <= to ? minutes >= from && minutes < to : minutes >= from || minutes < to;
+  if (from <= to) return settings.days.includes(day) && minutes >= from && minutes < to;
+  // After midnight it is still the shift that began the day before.
+  if (minutes < to) return settings.days.includes((day + 6) % 7);
+  return settings.days.includes(day) && minutes >= from;
 }
 
 const monthStart = () => {
@@ -187,11 +190,13 @@ router.put(
   manage,
   validate({ params: Joi.object(ws), body: settingsBody }),
   asyncHandler(async (req, res) => {
-    const workspace = await loadWorkspace(req.tenant.workspaceId);
-    const before = settingsOf(workspace);
     const b = req.body;
     const stored = { enabled: b.enabled, always_on: b.alwaysOn, from: b.from, to: b.to, days: b.days, dialect: b.dialect, extra_info: (b.extraInfo || '').trim() };
-    await workspace.update({ settings: { ...(workspace.settings || {}), wa_bot: stored } });
+    let before;
+    const workspace = await changeSetting(req.tenant.workspaceId, 'wa_bot', (current) => {
+      before = settingsOf(current);
+      return stored;
+    });
     await recordAudit({ workspaceId: workspace.id, actorUserId: req.user.id, action: 'whatsapp.bot_settings_update', entityType: 'Workspace', entityId: workspace.id, before, after: settingsOf(workspace), req });
     res.json(await view(workspace));
   })

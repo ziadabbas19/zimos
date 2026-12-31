@@ -494,7 +494,7 @@ The key may also be sent in an `Api-Key` header.
 | `orders:read` | list and read orders, notes and shipments |
 | `orders:create` | `POST /orders` (recorded with source `api`) |
 | `orders:update` | change the stage, record confirmation, add notes, tracking and shipments, mark cash collected |
-| `orders:delete` | cancel an order |
+| `orders:delete` | cancel an order (with `orders:update`, also by moving its stage to `cancelled`) |
 | `orders:write` | create + update + delete in one (the original write scope) |
 | `products:read` \| `create` \| `update` \| `delete` | products and variants; `products:update` also sets stock by SKU |
 | `categories:read` \| `create` \| `update` \| `delete` | categories (collections) |

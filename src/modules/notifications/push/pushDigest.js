@@ -109,21 +109,20 @@ const SENT_KEY_DAYS = 3;
  * in the same statement, so two notifications at once cannot both pass. A
  * notification without a key (each one different) always passes.
  */
-async function firstTimeFor(workspaceId, userIds, key) {
+async function firstTimeFor(workspaceId, userIds, key, transaction) {
   if (!key || userIds.length === 0) return userIds;
   const rows = await db.sequelize.query(
     `INSERT INTO push_sent_keys (workspace_id, user_id, dedupe_key, created_at)
      SELECT :workspaceId, u, :key, now() FROM unnest(ARRAY[:userIds]::uuid[]) AS u
      ON CONFLICT DO NOTHING
      RETURNING user_id AS "userId"`,
-    { replacements: { workspaceId, userIds, key: String(key).slice(0, 200) }, type: QueryTypes.SELECT }
+    { replacements: { workspaceId, userIds, key: String(key).slice(0, 200) }, type: QueryTypes.SELECT, transaction }
   );
   return rows.map((row) => row.userId);
 }
 
-/** Daily (notifications/jobs.js): sent keys older than 3 days go; every key that repeats carries its day. */
+/** Daily (notifications/jobs.js), also while push is off (merchantNotificationService keeps its emails here): sent keys older than 3 days go; every key that repeats carries its day. */
 async function forgetSentKeys() {
-  if (!pushConfig.isOn()) return { skipped: true };
   const removed = await db.PushSentKey.destroy({ where: { createdAt: { [db.Sequelize.Op.lt]: new Date(Date.now() - SENT_KEY_DAYS * 24 * HOUR) } } });
   return { removed };
 }
@@ -273,4 +272,4 @@ async function flushOverdue() {
   return { flushed: due.length };
 }
 
-module.exports = { record, flush, resend, flushOverdue, forgetSentKeys, refsOf, groupKeyOf, kindOf, KINDS, SENT_KEY_DAYS };
+module.exports = { record, flush, resend, flushOverdue, forgetSentKeys, firstTimeFor, refsOf, groupKeyOf, kindOf, KINDS, SENT_KEY_DAYS };

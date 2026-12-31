@@ -9,6 +9,7 @@ const { resolvePublicWorkspace } = require('../../core/middleware/publicWorkspac
 const { requirePermission } = require('../../core/middleware/rbac');
 const { createIpMinuteLimiter } = require('../../core/middleware/rateLimiters');
 const { PERMISSIONS: P } = require('../../core/security/permissions');
+const { forViewer } = require('../../core/utils/phoneMask');
 const env = require('../../config/env');
 const service = require('./courseService');
 
@@ -25,6 +26,9 @@ const courseFields = {
   productId: uuid.allow(null),
   status: Joi.string().valid('draft', 'published'),
 };
+
+// The version of what a save was made over; without it the save is not checked.
+const held = Joi.string().hex().length(16);
 
 const lesson = Joi.object({
   id: uuid,
@@ -59,7 +63,7 @@ staff.post(
 staff.get('/:courseId', validate({ params: one }), view, asyncHandler(async (req, res) => res.json({ course: await service.getCourse(wsId(req), req.params.courseId) })));
 staff.patch(
   '/:courseId',
-  validate({ params: one, body: Joi.object(courseFields).min(1) }),
+  validate({ params: one, body: Joi.object({ ...courseFields, version: held }).min(1) }),
   manage,
   asyncHandler(async (req, res) => res.json({ course: await service.updateCourse(wsId(req), req.params.courseId, req.body, req) }))
 );
@@ -74,15 +78,15 @@ staff.delete(
 );
 staff.put(
   '/:courseId/outline',
-  validate({ params: one, body: Joi.object({ modules: outline }) }),
+  validate({ params: one, body: Joi.object({ modules: outline, version: held }) }),
   manage,
-  asyncHandler(async (req, res) => res.json({ course: await service.saveOutline(wsId(req), req.params.courseId, req.body.modules, req) }))
+  asyncHandler(async (req, res) => res.json({ course: await service.saveOutline(wsId(req), req.params.courseId, req.body, req) }))
 );
 staff.get(
   '/:courseId/students',
   validate({ params: one }),
   requirePermission(P.CUSTOMERS_VIEW),
-  asyncHandler(async (req, res) => res.json(await service.listStudents(wsId(req), req.params.courseId)))
+  asyncHandler(async (req, res) => res.json(forViewer(req, await service.listStudents(wsId(req), req.params.courseId))))
 );
 staff.post(
   '/:courseId/students',
@@ -126,6 +130,8 @@ portal.get(
   asyncHandler(async (req, res) => {
     const file = await service.portalLessonFile(wsId(req), req.params.slug, req.params.lessonId, tokenOf(req));
     noStore(res);
+    // A large file is fetched from storage itself, through a short-lived signed link (as digital downloads).
+    if (file.redirect) return res.redirect(302, file.redirect);
     res.set('Content-Type', file.mimeType || 'application/octet-stream');
     res.set('X-Content-Type-Options', 'nosniff');
     res.set('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`);

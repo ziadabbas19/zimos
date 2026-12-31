@@ -35,6 +35,7 @@ function model({ name, phone, address, paymentMethod = 'cod', total = 45000, shi
     carrier: carrierInfo(row),
     trackingValue: booked ? row.waybillNumber : (row && row.trackingCode) || order.orderNumber,
     isCod: paymentMethod === 'cod',
+    amountToCollect: paymentMethod === 'cod' ? String(total) : null,
     storeName,
     shipTo: { fullName: name, phone },
     address,

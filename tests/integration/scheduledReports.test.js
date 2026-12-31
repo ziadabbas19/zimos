@@ -47,4 +47,29 @@ describe('scheduled reports', () => {
     expect(sent[0][0]).toMatchObject({ recipient: auth.email, data: expect.objectContaining({ kind: 'daily', storeName: expect.any(String) }) });
     expect((await request(app).get(url).set(H)).body.lastSent).toEqual([expect.objectContaining({ kind: 'daily', sentCount: 1 })]);
   });
+
+  it('on: a report that reached nobody goes out on the next run', async () => {
+    env.storeFeatures.push('scheduled_reports');
+    const { auth, workspace } = await setupWorkspaceWithProduct();
+    const ws = await db.Workspace.findByPk(workspace.id);
+    await ws.update({ settings: { ...ws.settings, scheduled_reports: SETTINGS(auth.userId) } });
+    const email = jest.spyOn(notify, 'email').mockResolvedValue({ status: 'failed', error: 'timed out' });
+    await scheduled.runDue();
+    expect(reportsSent(email)).toHaveLength(1);
+    email.mockResolvedValue({ status: 'sent' });
+    await scheduled.runDue();
+    await scheduled.runDue();
+    expect(reportsSent(email)).toHaveLength(2);
+  });
+
+  it('on: an address the provider refuses is not tried again all day', async () => {
+    env.storeFeatures.push('scheduled_reports');
+    const { auth, workspace } = await setupWorkspaceWithProduct();
+    const ws = await db.Workspace.findByPk(workspace.id);
+    await ws.update({ settings: { ...ws.settings, scheduled_reports: SETTINGS(auth.userId) } });
+    const email = jest.spyOn(notify, 'email').mockResolvedValue({ status: 'failed', error: '400', permanent: true });
+    await scheduled.runDue();
+    await scheduled.runDue();
+    expect(reportsSent(email)).toHaveLength(1);
+  });
 });
