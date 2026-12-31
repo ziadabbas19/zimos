@@ -7,7 +7,7 @@ const db = require('../../db/models');
 const { NotFoundError } = require('../../core/errors/AppError');
 const { resolvePublicWorkspace } = require('../../core/middleware/publicWorkspace');
 const { recordAudit } = require('../audit/auditService');
-const { effectiveVariantPrice } = require('../catalog/productPage');
+const { effectiveVariantPrice, notHiddenSql, notSampleSql } = require('../catalog/productPage');
 const { resolveStoreInfo, publicLegalIndex } = require('../storefront/storeInfo');
 
 /*
@@ -86,7 +86,8 @@ async function buildItems(workspace) {
     where: {
       workspaceId: workspace.id,
       status: 'active',
-      [db.Sequelize.Op.and]: [db.sequelize.literal(`COALESCE(("Product"."page_settings" ->> 'hidden')::boolean, false) = false`)],
+      // Neither hidden nor a sample: an ad must not sell what the store doesn't have.
+      [db.Sequelize.Op.and]: [db.sequelize.literal(notHiddenSql('"Product"')), db.sequelize.literal(notSampleSql('"Product"'))],
     },
     include,
     order: [

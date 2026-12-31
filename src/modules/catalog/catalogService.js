@@ -255,6 +255,9 @@ async function updateProduct(workspaceId, productId, data, req) {
       const taken = rest.slug !== before.slug && (await db.Product.count({ where: { workspaceId, slug: rest.slug }, transaction: t }));
       if (taken) throw new ConflictError('Another product already has this address', 'SLUG_TAKEN');
     }
+    // A sample the merchant renames or gives other pictures is now a product of theirs.
+    const pageSettings = require('./sampleProducts').settingsAfterEdit(before, rest);
+    if (pageSettings !== undefined) rest.pageSettings = pageSettings;
     await product.update(
       { ...rest, ...productShippingFields(before, { shippingMode, shippingExtraAmount }) },
       { transaction: t }
@@ -923,8 +926,8 @@ async function listOptionNames(workspaceId) {
 
 // A collection is only a storefront grouping — nothing in order history
 // points at it — so this is a real delete; the join rows go with it.
-async function deleteCollection(workspaceId, collectionId, req) {
-  return db.sequelize.transaction(async (t) => {
+async function deleteCollection(workspaceId, collectionId, req, { transaction } = {}) {
+  return inTransaction(transaction, async (t) => {
     const collection = await db.Collection.findOne({ where: { id: collectionId, workspaceId }, transaction: t });
     if (!collection) throw new NotFoundError('Collection');
     const before = collection.toJSON();

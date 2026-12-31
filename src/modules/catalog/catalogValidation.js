@@ -131,6 +131,8 @@ const productListFilters = {
   sku: Joi.string().trim().max(100).allow('').optional(),
   productType: Joi.string().valid('physical', 'digital', 'service').optional(),
   stock: Joi.string().valid('in', 'out').optional(),
+  // Only the samples a new store opened with, or only what is not one.
+  sample: Joi.boolean().optional(),
 };
 
 const productList = {

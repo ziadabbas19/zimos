@@ -4,6 +4,7 @@ const Joi = require('joi');
 const { Op } = require('sequelize');
 const db = require('../../db/models');
 const { LEGAL_KEYS } = require('./storeInfo');
+const { notHiddenSql, notSampleSql } = require('../catalog/productPage');
 
 /**
  * General store settings and store-level SEO (SPEC §8.8, §8.9). Four blobs in
@@ -99,7 +100,7 @@ async function filledCollections(workspaceId, collections) {
   const rows = await db.sequelize.query(
     `SELECT DISTINCT pc.collection_id AS id
        FROM product_collections pc JOIN products p ON p.id = pc.product_id
-      WHERE p.workspace_id = :workspaceId AND p.status = 'active' AND ${require('../catalog/productPage').notHiddenSql('p')}`,
+      WHERE p.workspace_id = :workspaceId AND p.status = 'active' AND ${notHiddenSql('p')} AND ${notSampleSql('p')}`,
     { replacements: { workspaceId }, type: db.sequelize.QueryTypes.SELECT }
   );
   const parentOf = new Map(collections.map((c) => [c.id, c.parentId || null]));
@@ -120,7 +121,8 @@ async function storeSitemap(workspace) {
 
   const products = await db.Product.findAll({
     // A hidden product (page_settings.hidden) opens by its link only — never in a listing, this one included.
-    where: { workspaceId, status: 'active', [Op.and]: [db.sequelize.literal(require('../catalog/productPage').notHiddenSql('"Product"'))] },
+    // A sample is not the store's to be found by.
+    where: { workspaceId, status: 'active', [Op.and]: [db.sequelize.literal(notHiddenSql('"Product"')), db.sequelize.literal(notSampleSql('"Product"'))] },
     attributes: ['id', 'slug', 'updatedAt', 'seo'],
     order: [['updatedAt', 'DESC']],
     limit: SITEMAP_PRODUCT_LIMIT,

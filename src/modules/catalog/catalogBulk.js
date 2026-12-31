@@ -24,10 +24,12 @@ const escapeLike = (value) => String(value).replace(/[\\%_]/g, (c) => `\\${c}`);
 /**
  * Extra WHERE conditions for the staff product list. `q` matches the name,
  * `sku` any of the product's variants, `stock` whether an active variant can
- * still be sold ('in') or none can ('out').
+ * still be sold ('in') or none can ('out'), `sample` whether it is one of the
+ * samples the store opened with.
  */
-function listConditions({ q, sku, productType, stock } = {}) {
+function listConditions({ q, sku, productType, stock, sample } = {}) {
   const and = [];
+  if (sample !== undefined) and.push(db.sequelize.literal(require('./productPage')[sample ? 'sampleSql' : 'notSampleSql']('"Product"')));
   if (q) and.push({ name: { [Op.iLike]: `%${escapeLike(q)}%` } });
   if (productType) and.push({ productType });
   if (sku) {

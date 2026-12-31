@@ -2,13 +2,14 @@
 
 const db = require('../../db/models');
 const paymentMethods = require('../payments/paymentMethodsService');
+const { notSampleSql } = require('../catalog/productPage');
 const { settingsPriceShipping } = require('../shipping/shippingRules');
 
 /**
  * Setup guide (SPEC §18.6): the launch checklist, read from what the store
  * actually has — nothing is ticked by hand, so it cannot drift from reality.
  *
- *   product   an active product exists
+ *   product   an active product exists, the samples a store opens with aside
  *   website   a website is published
  *   payment   the storefront offers at least one way to pay (COD counts)
  *   shipping  a courier account is connected, or delivery is priced: a rate, or
@@ -29,7 +30,7 @@ async function setupGuide(workspaceId) {
   const legacyPixels = settings.tracking_pixels && typeof settings.tracking_pixels === 'object' ? Object.values(settings.tracking_pixels) : [];
 
   const [product, website, methods, carrier, rate, domain, pixel, order] = await Promise.all([
-    exists(db.Product, { workspaceId, status: 'active' }),
+    exists(db.Product, { workspaceId, status: 'active', [db.Sequelize.Op.and]: [db.sequelize.literal(notSampleSql('"Product"'))] }),
     exists(db.Website, { workspaceId, status: 'published' }),
     paymentMethods.storefrontMethods(workspace).catch(() => []),
     exists(db.CarrierAccount, { workspaceId, status: 'active' }),
