@@ -12,6 +12,7 @@ const { mcpOauthLimiter } = require('../../core/middleware/rateLimiters');
 const { PERMISSIONS } = require('../../core/security/permissions');
 const { AppError } = require('../../core/errors/AppError');
 const { requirePlanFeature } = require('../billing/planFeatureGate');
+const { setAssistantScopes } = require('../apiKeys/apiKeyService');
 const { authenticateApiKey, apiKeyLimiter, requireScope } = require('../apiKeys/apiKeyAuth');
 const { MCP_SCOPE, ASSISTANT_SCOPES } = require('./mcpAccess');
 const { handleMessage } = require('./mcpServer');
@@ -85,6 +86,7 @@ staff.use(whenOn, authenticate, resolveTenant, requirePermission(PERMISSIONS.API
 const params = Joi.object({ workspaceId: Joi.string().uuid().required() });
 const clientId = Joi.string().max(8000).required();
 const redirectUri = Joi.string().max(1000).required();
+const scopes = Joi.array().items(Joi.string().valid(...ASSISTANT_SCOPES)).min(1).unique().required();
 
 staff.get('/', validate({ params }), (req, res) => res.json({ url: oauth.mcpUrl(), scopes: ASSISTANT_SCOPES }));
 staff.get('/client', validate({ params, query: Joi.object({ clientId, redirectUri }) }), (req, res) =>
@@ -100,11 +102,17 @@ staff.post(
       // SHA-256, base64url: the only kind we say we take.
       codeChallenge: Joi.string().pattern(/^[A-Za-z0-9_-]{43}$/).required(),
       state: Joi.string().max(2000).allow('').optional(),
-      scopes: Joi.array().items(Joi.string().valid(...ASSISTANT_SCOPES)).min(1).unique().required(),
+      scopes,
     }),
   }),
   requirePlanFeature('api_access'),
   asyncHandler(async (req, res) => res.status(201).json(await oauth.allow(req.tenant.workspaceId, req.body, req)))
+);
+// Like disconnecting, changing access works on every plan.
+staff.patch(
+  '/assistants/:keyId',
+  validate({ params: params.keys({ keyId: Joi.string().uuid().required() }), body: Joi.object({ scopes }) }),
+  asyncHandler(async (req, res) => res.json({ apiKey: await setAssistantScopes(req.tenant.workspaceId, req.params.keyId, req.body.scopes, req) }))
 );
 
 module.exports = { server, wellKnown, staff };

@@ -7,7 +7,9 @@ const { AppError } = require('../../core/errors/AppError');
  * What an assistant's key may carry. `mcp` marks it: only a key made for an
  * assistant opens /mcp, so one minted for a warehouse or a till never becomes
  * an assistant's by being pasted somewhere. The others say which tools it
- * gets (mcpTools.js). None deletes anything, and none reads customers.
+ * gets (mcpTools.js). The merchant picks them when connecting and can change
+ * them later (apiKeys/apiKeyService.setAssistantScopes). None deletes anything,
+ * and none gives a customer's name, phone or address.
  */
 const MCP_SCOPE = 'mcp';
 const ASSISTANT_SCOPES = [
@@ -19,7 +21,14 @@ const ASSISTANT_SCOPES = [
   'store:edit',
   'store:publish',
   'analytics:read',
+  'profit:read',
   'orders:read',
+  'discounts:read',
+  'discounts:write',
+  'shipping_areas:read',
+  'shipping_areas:write',
+  'reviews:read',
+  'reviews:write',
 ];
 
 // Connected at once. An assistant connected again gets a new key, so this also catches a forgotten pile.

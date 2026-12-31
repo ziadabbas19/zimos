@@ -931,6 +931,8 @@ function clean(row, columns) {
 
 /** The permission a report asks for beside analytics.view, if any. */
 const neededPermission = (name) => REPORTS[name].needs;
+/** A report's columns and their types, without reading it. */
+const columnsOf = (name) => REPORTS[name].columns;
 
 /**
  * A report of customers as this reader may see it: one who comes hidden is
@@ -967,4 +969,4 @@ async function getListReport(workspaceId, name, query = {}, { reveal = false } =
   };
 }
 
-module.exports = { LIST_REPORTS, neededPermission, getListReport };
+module.exports = { LIST_REPORTS, neededPermission, columnsOf, getListReport };

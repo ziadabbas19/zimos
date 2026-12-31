@@ -92,12 +92,14 @@ describe('the assistant', () => {
   });
 
   it('has only tools that read, each with a schema and a description', () => {
-    const mine = new Set(['get_setup_status', 'find_order', 'count_orders', 'get_shipping', 'list_discounts', 'list_funnels', 'get_payment_methods', 'get_plan']);
+    const mine = new Set(['get_setup_status', 'list_funnels', 'get_payment_methods', 'get_plan']);
     for (const tool of ALL) {
       expect(tool.readOnly || mine.has(tool.name)).toBeTruthy();
       expect(described(tool)).toMatchObject({ name: tool.name, description: expect.any(String), input_schema: { type: 'object' } });
     }
-    expect(toolsFor(member(ALL_PERMISSIONS).tenant)).toHaveLength(ALL.length);
+    // The board's own tools come with the board.
+    const everyone = toolsFor(member(ALL_PERMISSIONS).tenant).map((tool) => tool.name);
+    expect(ALL.map((tool) => tool.name).filter((name) => !everyone.includes(name))).toEqual(['get_sales_breakdown', 'list_reports', 'get_report']);
   });
 
   it('remembers the conversation from the member\'s first line', async () => {
