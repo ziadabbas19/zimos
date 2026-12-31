@@ -73,8 +73,11 @@ const SCOPES = Object.freeze({
   'webhooks:write': [PERMISSIONS.WEBHOOKS_MANAGE],
   'analytics:read': [PERMISSIONS.ANALYTICS_VIEW],
   // An AI assistant's key (modules/mcp): `mcp` opens /mcp and nothing else, the
-  // two store scopes its page and look tools. No public API route asks for them.
+  // others its page, look, profit and review tools. No public API route asks for them.
   mcp: [],
+  'profit:read': [PERMISSIONS.FINANCIAL_REPORTS_VIEW],
+  'reviews:read': [PERMISSIONS.PRODUCTS_MANAGE],
+  'reviews:write': [PERMISSIONS.PRODUCTS_MANAGE],
   'store:edit': [PERMISSIONS.WEBSITE_EDIT],
   'store:publish': [PERMISSIONS.WEBSITE_EDIT, PERMISSIONS.WEBSITE_PUBLISH],
 });
@@ -182,6 +185,32 @@ async function listKeys(workspaceId) {
   };
 }
 
+/**
+ * Changes what a connected assistant may do. Its key stays the same and the
+ * next call uses the new scopes. Only for assistants: other API keys keep the
+ * scopes they were made with.
+ */
+async function setAssistantScopes(workspaceId, keyId, scopes, req) {
+  return db.sequelize.transaction(async (transaction) => {
+    const key = await db.ApiKey.findOne({ where: { id: keyId, workspaceId, revokedAt: null }, transaction, lock: transaction.LOCK.UPDATE });
+    if (!key || !key.scopes.includes(MCP_SCOPE)) throw new NotFoundError('Assistant');
+    const before = key.scopes;
+    await key.update({ scopes: [MCP_SCOPE, ...scopes] }, { transaction });
+    await recordAudit({
+      workspaceId,
+      actorUserId: req.user.id,
+      action: 'api_key.update',
+      entityType: 'ApiKey',
+      entityId: key.id,
+      req,
+      before: { name: key.name, scopes: before },
+      after: { name: key.name, scopes: key.scopes },
+      transaction,
+    });
+    return serializeKey(await withCreator(key));
+  });
+}
+
 /** Revoking is permanent: a revoked key is kept for the audit trail, never re-enabled. */
 async function revokeKey(workspaceId, keyId, req) {
   return db.sequelize.transaction(async (transaction) => {
@@ -236,6 +265,7 @@ module.exports = {
   SCOPE_NAMES,
   createKey,
   listKeys,
+  setAssistantScopes,
   revokeKey,
   findActiveKey,
   touchLastUsed,

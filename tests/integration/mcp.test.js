@@ -13,12 +13,15 @@ const reports = require('../../src/modules/mcp/tools/reports');
 const bearer = (t) => ({ Authorization: `Bearer ${t}` });
 const MCP = '/api/v1/mcp';
 
+const FEATURES = [...env.storeFeatures];
 beforeEach(() => {
   env.mcp.enabled = true;
+  env.storeFeatures.splice(0, env.storeFeatures.length, ...FEATURES, 'analytics_board');
   reports.forget();
 });
 afterEach(() => {
   env.mcp.enabled = false;
+  env.storeFeatures.splice(0, env.storeFeatures.length, ...FEATURES);
 });
 
 async function mintKey(token, workspaceId, scopes = ['mcp', ...ASSISTANT_SCOPES]) {
@@ -88,7 +91,7 @@ describe('the server', () => {
     expect(note.text).toBe('');
 
     const { tools } = (await rpc(secret, 'tools/list')).body.result;
-    expect(tools).toHaveLength(22);
+    expect(tools).toHaveLength(41);
     for (const tool of tools) {
       expect(tool.inputSchema.type).toBe('object');
       expect(tool.description.length).toBeGreaterThan(20);
@@ -113,7 +116,6 @@ describe('the server', () => {
 
   it('gives a connection the tools of its scopes, within its creator\'s role', async () => {
     const { auth, workspace, secret } = await connected(['mcp', 'products:read']);
-    const names = async (s) => (await rpc(s, 'tools/list')).body.result.tools.map((t) => t.name);
     expect(await names(secret)).toEqual(['get_store', 'list_products', 'get_product']);
     expect((await call(secret, 'create_product', { name: 'x', price: 1 })).refused).toBeTruthy();
     expect(await db.Product.count({ where: { workspaceId: workspace.id } })).toBe(1);
@@ -328,6 +330,227 @@ describe('the numbers', () => {
     expect((await call(secret, 'get_delivery_report')).failed).toBe(false);
     expect((await call(secret, 'get_sales_summary', { from: '2026-02-31' })).failed).toBe(true);
     expect((await call(secret, 'get_sales_summary', { from: '2026-05-02', to: '2026-05-01' })).failed).toBe(true);
+  });
+});
+
+const names = async (secret) => (await rpc(secret, 'tools/list')).body.result.tools.map((t) => t.name);
+
+async function placeOrder({ auth, workspace, variant }, over = {}) {
+  const res = await request(app)
+    .post(`/api/v1/workspaces/${workspace.id}/orders`)
+    .set(bearer(auth.accessToken))
+    .set('Idempotency-Key', `mcp-${crypto.randomUUID()}`)
+    .send({
+      items: [{ variantId: variant.id, quantity: 2 }],
+      contact: { fullName: 'Secret Buyer', phone: '01000003333' },
+      shippingAddress: { country: 'EG', city: 'Cairo', addressLine: '9 Hidden St' },
+      paymentMethod: 'cod',
+      ...over,
+    });
+  if (res.status !== 201) throw new Error(JSON.stringify(res.body));
+  return res.body.order;
+}
+
+describe('the rest of the analytics', () => {
+  it('reads every report in the main unit and names no customer in any', async () => {
+    const setup = await connected();
+    const { secret } = setup;
+    const order = await placeOrder(setup);
+    const total = Number(order.totalAmount) / 100;
+
+    const byProduct = await call(secret, 'get_sales_breakdown', { by: 'product' });
+    expect(byProduct.value.rows[0]).toMatchObject({ orders: 1, units: 2 });
+    const byPayment = await call(secret, 'get_sales_breakdown', { by: 'payment' });
+    expect(byPayment.value.rows[0]).toMatchObject({ key: 'cod', sales: total, averageOrderValue: total, previous: { orders: 0, sales: 0 } });
+
+    const customers = await call(secret, 'get_customer_report');
+    expect(customers.value.period).toMatchObject({ newCustomers: 1, newSales: total });
+    expect(customers.value.lifetime.averageLifetimeValue).toBe(total);
+    const ads = await call(secret, 'get_ads_report', { groupBy: 'source' });
+    expect(ads.value.rows[0]).toMatchObject({ key: 'none', orders: 1, sales: total });
+    const live = await call(secret, 'get_live_visitors');
+    expect(live.value).toMatchObject({ visitorsNow: 0, today: { orders: 1, sales: total } });
+    expect((await call(secret, 'get_insights')).value.insights).toBeInstanceOf(Array);
+    expect((await call(secret, 'get_funnel_report')).value).toMatchObject({ totals: { sessions: 0, revenue: 0 }, funnels: [] });
+
+    // Every ready-made report on offer opens and names nobody.
+    const { reports: offered } = (await call(secret, 'list_reports')).value;
+    expect(offered.length).toBeGreaterThan(40);
+    const said = [byProduct, byPayment, customers, ads, live];
+    const key = await db.ApiKey.findOne({ where: { workspaceId: setup.workspace.id } });
+    await key.update({ rateLimitPerMinute: 500 });
+    for (const { name, columns } of offered) {
+      const report = await call(secret, 'get_report', { name });
+      expect({ name, failed: report.failed }).toEqual({ name, failed: false });
+      expect(report.value.columns.map((c) => c.key)).toEqual(columns);
+      said.push(report);
+    }
+    const byVariant = said.find((r) => r.value.name === 'sales_by_variant');
+    expect(byVariant.value.rows[0].sales).toBe(Number(order.subtotalAmount) / 100);
+    expect(JSON.stringify(said)).not.toMatch(/Secret|0100000|Hidden/);
+
+    for (const name of ['sales_by_customer', 'referrals', 'nope']) {
+      expect(offered.map((r) => r.name)).not.toContain(name);
+      expect((await call(secret, 'get_report', { name })).value.error).toBe('NOT_FOUND');
+    }
+  });
+
+  it('keeps costs and profit apart from the sales, and the orders apart from both', async () => {
+    const setup = await connected(['mcp', 'analytics:read']);
+    await placeOrder(setup);
+    const { secret } = setup;
+    expect(await names(secret)).not.toContain('get_profit');
+    expect((await call(secret, 'get_profit')).refused).toBeTruthy();
+    expect((await call(secret, 'get_sales_summary')).value.metrics).not.toHaveProperty('netProfit');
+    expect((await call(secret, 'get_product_report')).value.products[0]).not.toHaveProperty('margin');
+    const offered = (await call(secret, 'list_reports')).value.reports.map((r) => r.name);
+    for (const name of ['profit_by_product', 'sales_by_order']) {
+      expect(offered).not.toContain(name);
+      expect((await call(secret, 'get_report', { name })).value.error).toBe('FORBIDDEN');
+    }
+
+    // Another connection with profit:read, in the same minute: the cached answer must not mix the two.
+    const richer = await mintKey(setup.auth.accessToken, setup.workspace.id, ['mcp', 'analytics:read', 'profit:read']);
+    expect((await call(richer, 'get_sales_summary')).value.metrics).toHaveProperty('netProfit');
+    expect((await call(richer, 'get_product_report')).value.products[0]).toHaveProperty('margin');
+    expect((await call(richer, 'get_report', { name: 'profit_by_product' })).failed).toBe(false);
+    const profit = await call(richer, 'get_profit', { groupBy: 'day', limit: 3 });
+    expect(profit.value.rows).toHaveLength(3);
+    expect(profit.value.totals.projected.revenue).toBeGreaterThan(0);
+    expect((await call(secret, 'get_sales_summary')).value.metrics).not.toHaveProperty('netProfit');
+  });
+
+  it('with the board off, its tools are not there', async () => {
+    env.storeFeatures.splice(0, env.storeFeatures.length, ...FEATURES.filter((f) => f !== 'analytics_board'));
+    const { secret } = await connected();
+    const listed = await names(secret);
+    expect(listed).toHaveLength(38);
+    for (const name of ['get_report', 'list_reports', 'get_sales_breakdown']) expect(listed).not.toContain(name);
+    expect((await call(secret, 'get_report', { name: 'searches' })).refused).toBeTruthy();
+  });
+});
+
+describe('orders, discounts, shipping and reviews', () => {
+  it('reads one order and the lost ones without who they were', async () => {
+    const setup = await connected();
+    const { secret, workspace, variant } = setup;
+    const order = await placeOrder(setup);
+    const one = await call(secret, 'find_order', { orderNumber: `#${order.orderNumber}` });
+    expect(one.value).toMatchObject({ orderNumber: order.orderNumber, total: Number(order.totalAmount) / 100 });
+    expect((await call(secret, 'count_orders')).value.total).toBe(1);
+
+    await db.CheckoutSession.create({
+      workspaceId: workspace.id,
+      visitorId: 'v1',
+      contactFields: { fullName: 'Secret Buyer', phone: '01000003333' },
+      items: [{ variantId: variant.id, productName: 'Shirt', quantity: 1, lineTotalAmount: 5000 }],
+      subtotalAmount: 5000,
+      currency: 'EGP',
+      lastActivityAt: new Date(Date.now() - 60 * 60 * 1000),
+    });
+    const lost = await call(secret, 'get_lost_orders');
+    expect(lost.value).toMatchObject({ lost: 1, byReason: { incomplete: 1 }, recoveredAmount: 0 });
+    expect(lost.value.latest[0]).toMatchObject({ reason: 'incomplete', subtotal: 50, items: [{ name: 'Shirt', quantity: 1 }] });
+    expect(JSON.stringify([one, lost])).not.toMatch(/Secret|0100000|Hidden/);
+  });
+
+  it('adds a discount code switched off, and turns it on when told', async () => {
+    const { secret, workspace } = await connected();
+    const made = await call(secret, 'create_discount', { code: 'eid10', type: 'percentage', value: 10, minimumOrder: 200, endsAt: '2099-01-31' });
+    expect(made.value.discount).toMatchObject({ code: 'EID10', value: 10, minimumOrder: 200, status: 'disabled' });
+    const row = await db.Discount.findOne({ where: { workspaceId: workspace.id } });
+    expect([Number(row.value), Number(row.minimumSubtotal)]).toEqual([1000, 20000]);
+
+    const { discountId } = made.value.discount;
+    expect((await call(secret, 'set_discount_active', { discountId, active: true })).value.discount.status).toBe('active');
+    expect((await call(secret, 'list_discounts')).value.discounts).toHaveLength(1);
+    expect((await call(secret, 'create_discount', { code: 'EID10', type: 'fixed', value: 5 })).value.error).toBe('DUPLICATE_RESOURCE');
+    for (const bad of [{ type: 'percentage', value: 150 }, { type: 'fixed' }, { type: 'free_shipping', value: 5 }]) {
+      expect((await call(secret, 'create_discount', { code: 'BAD', ...bad })).value.error).toBe('VALIDATION_ERROR');
+    }
+    // Deleted in the dashboard.
+    await row.update({ status: 'archived' });
+    expect((await call(secret, 'set_discount_active', { discountId, active: true })).value.error).toBe('NOT_FOUND');
+  });
+
+  it('changes the shipping prices it is told and no other', async () => {
+    const { secret, workspace } = await connected();
+    await call(secret, 'set_shipping_prices', { defaultPrice: 60, governoratePrices: [{ code: 'cairo', price: 45.5 }, { code: 'giza', price: 50 }] });
+    const after = await call(secret, 'set_shipping_prices', { governoratePrices: [{ code: 'giza', price: null }, { code: 'suez', price: 70 }], freeShippingFrom: 900 });
+    expect(after.value).toMatchObject({ defaultPrice: 60, freeShippingFrom: 900 });
+    expect(after.value.governoratePrices.map((g) => [g.code, g.price]).sort()).toEqual([['cairo', 45.5], ['suez', 70]]);
+    const { settings } = await db.Workspace.findByPk(workspace.id);
+    expect(JSON.stringify(settings)).toContain('"cairo":4550');
+    expect((await call(secret, 'set_shipping_prices', { governoratePrices: [{ code: 'atlantis', price: 1 }] })).failed).toBe(true);
+    expect((await call(secret, 'set_shipping_prices', {})).failed).toBe(true);
+  });
+
+  it('reads the reviews without who wrote them, and shows or hides one', async () => {
+    const { secret, workspace, product } = await connected();
+    const review = await db.Review.create({
+      workspaceId: workspace.id, kind: 'product', productId: product.id, authorName: 'Secret Buyer', rating: 4, comment: 'Good', source: 'customer', status: 'pending', showText: true, phoneNormalized: '+201000003333',
+    });
+    const list = await call(secret, 'list_reviews', { status: 'pending' });
+    expect(list.value).toMatchObject({ total: 1, counts: { pending: 1 }, reviews: [{ rating: 4, comment: 'Good', shows: 'hidden' }] });
+    expect(JSON.stringify(list)).not.toMatch(/Secret|1000003333/);
+    expect((await call(secret, 'show_review', { reviewId: review.id, show: 'stars' })).value.review).toMatchObject({ status: 'approved', shows: 'stars' });
+    expect((await call(secret, 'show_review', { reviewId: review.id, show: 'hidden' })).value.review.shows).toBe('hidden');
+  });
+});
+
+describe('what a connected assistant may reach', () => {
+  const change = (token, workspaceId, keyId, scopes) => request(app).patch(`/api/v1/workspaces/${workspaceId}/mcp/assistants/${keyId}`).set(bearer(token)).send({ scopes });
+
+  it('each choice opens its own tools and no others', async () => {
+    const { auth, workspace } = await setupWorkspaceWithProduct();
+    const opens = {
+      'profit:read': ['get_profit'],
+      'orders:read': ['list_orders', 'find_order', 'count_orders', 'get_lost_orders'],
+      'discounts:read': ['list_discounts'],
+      'discounts:write': ['create_discount', 'set_discount_active'],
+      'shipping_areas:read': ['get_shipping'],
+      'shipping_areas:write': ['set_shipping_prices'],
+      'reviews:read': ['list_reviews'],
+      'reviews:write': ['show_review'],
+    };
+    for (const [scope, tools] of Object.entries(opens)) {
+      expect(await names(await mintKey(auth.accessToken, workspace.id, ['mcp', scope]))).toEqual(['get_store', ...tools]);
+    }
+  });
+
+  it('changes at once, with the same key, and is written in the activity log', async () => {
+    const { auth, workspace, secret } = await connected(['mcp', 'products:read', 'orders:read']);
+    const key = await db.ApiKey.findOne({ where: { workspaceId: workspace.id } });
+    const res = await change(auth.accessToken, workspace.id, key.id, ['analytics:read']);
+    expect(res.status).toBe(200);
+    expect(res.body.apiKey).toMatchObject({ id: key.id, scopes: ['mcp', 'analytics:read'] });
+    expect(res.body.apiKey).not.toHaveProperty('secretHash');
+    const now = await names(secret);
+    expect(now).toContain('get_sales_summary');
+    for (const name of ['list_products', 'list_orders']) expect(now).not.toContain(name);
+    expect((await call(secret, 'list_orders')).refused).toBeTruthy();
+
+    const log = await db.AuditLog.findOne({ where: { workspaceId: workspace.id, action: 'api_key.update' } });
+    expect(log.afterState.scopes).toEqual(['mcp', 'analytics:read']);
+  });
+
+  it('is changed only by who may connect one, on an assistant of this store that is still connected', async () => {
+    const { auth, workspace, secret } = await connected(['mcp', 'products:read']);
+    const key = await db.ApiKey.findOne({ where: { workspaceId: workspace.id } });
+    const operator = await addMemberWithRole(auth.accessToken, workspace.id, 'order_operator');
+    expect((await change(operator.accessToken, workspace.id, key.id, ['orders:read'])).status).toBe(403);
+    for (const bad of [[], ['mcp'], ['customers:read'], ['orders:write']]) expect((await change(auth.accessToken, workspace.id, key.id, bad)).status).toBe(422);
+
+    const other = await setupWorkspaceWithProduct();
+    expect((await change(other.auth.accessToken, other.workspace.id, key.id, ['orders:read'])).status).toBe(404);
+    // A till's key is not an assistant.
+    await mintKey(auth.accessToken, workspace.id, ['orders:read']);
+    const till = await db.ApiKey.findOne({ where: { workspaceId: workspace.id, id: { [db.Sequelize.Op.ne]: key.id } } });
+    expect((await change(auth.accessToken, workspace.id, till.id, ['orders:read'])).status).toBe(404);
+    expect(await names(secret)).toEqual(['get_store', 'list_products', 'get_product']);
+
+    await key.update({ revokedAt: new Date() });
+    expect((await change(auth.accessToken, workspace.id, key.id, ['orders:read'])).status).toBe(404);
   });
 });
 

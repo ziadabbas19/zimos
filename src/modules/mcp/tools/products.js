@@ -10,7 +10,7 @@ const catalogSchemas = require('../../catalog/catalogValidation');
 const inventory = require('../../inventory/inventoryService');
 const { recordAudit } = require('../../audit/auditService');
 const { queueCopy } = require('../../catalog/importExport/productImages');
-const { major, minor, price, uuid, pictureUrl, pass } = require('./shared');
+const { major, minor, price, uuid, pictureUrl, pass, checked } = require('./shared');
 
 /** The assistant's product tools: the dashboard's own services, in fewer words. */
 
@@ -59,13 +59,6 @@ const productFull = (p) => ({
   collections: (p.collections || []).map((c) => ({ collectionId: c.id, name: c.name })),
   variants: (p.variants || []).map(variantOut),
 });
-
-/** The dashboard's own rules have the last word on what a product may hold. */
-function checked(schema, body) {
-  const { error, value } = schema.validate(body, { abortEarly: false, stripUnknown: true });
-  if (error) throw new ValidationError(error.details.map((d) => ({ field: d.path.join('.'), message: d.message })));
-  return value;
-}
 
 /**
  * An address the product already has keeps all that is known of it: that it is
