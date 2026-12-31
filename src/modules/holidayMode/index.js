@@ -11,6 +11,7 @@ const { requirePermission } = require('../../core/middleware/rbac');
 const { PERMISSIONS } = require('../../core/security/permissions');
 const { AppError, ValidationError } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
+const { changeSetting } = require('../workspaces/workspaceSettings');
 const { requireStoreFeature, storeFeatureOn } = require('../../core/middleware/storeFeatures');
 
 /*
@@ -95,10 +96,9 @@ router.put(
   asyncHandler(async (req, res) => {
     const b = req.body;
     if (b.from && b.until && new Date(b.until) <= new Date(b.from)) throw new ValidationError([{ field: 'until', message: 'The holiday must end after it starts' }]);
-    const workspace = await db.Workspace.findByPk(req.tenant.workspaceId);
     const iso = (d) => (d ? new Date(d).toISOString() : null);
     const next = { enabled: b.enabled, mode: b.mode, from: iso(b.from), until: iso(b.until), shipsFrom: iso(b.shipsFrom), message: b.message || null };
-    await workspace.update({ settings: { ...(workspace.settings || {}), holiday_mode: next } });
+    const workspace = await changeSetting(req.tenant.workspaceId, 'holiday_mode', () => next);
     require('../storefront/storefrontCache').invalidate(workspace.id);
     await recordAudit({ workspaceId: workspace.id, actorUserId: req.user.id, action: 'holiday_mode.update', entityType: 'Workspace', entityId: workspace.id, after: next, req });
     res.json({ ...settingsOf(workspace), activeNow: Boolean(activeHoliday(workspace)) });

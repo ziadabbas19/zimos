@@ -193,8 +193,8 @@ async function shopperLocale(req) {
   if (!LOCALES.includes(asked)) return null;
   const workspace = req.publicWorkspace;
   if (!workspace) return null;
-  const { defaultLocale } = languagesOf(workspace);
-  return asked === defaultLocale ? null : asked;
+  const { defaultLocale, languages } = languagesOf(workspace);
+  return asked !== defaultLocale && languages.includes(asked) ? asked : null;
 }
 
 async function overlay(workspaceId, locale, entityType, items) {

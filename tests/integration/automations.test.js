@@ -107,4 +107,17 @@ describe('automations', () => {
     expect(runs[0].status).toBe('failed');
     expect(runs[0].detail).toMatch(/Connect WhatsApp/);
   });
+
+  it('the list of minimum order totals names the store, the rule and the amount in money, and changes nothing', async () => {
+    const { workspace } = await setupWorkspaceWithProduct();
+    const rule = (name, conditions) => db.AutomationRule.create({ workspaceId: workspace.id, name, trigger: 'order.created', conditions, actions: [] });
+    await rule('Big orders', { minTotalAmount: 50000 });
+    const small = await rule('Meant for 500', { minTotalAmount: 500 });
+    await rule('Everyone', {});
+    await rule('No minimum', { minTotalAmount: null });
+
+    const mine = (await require('../../scripts/list-automation-minimums').list()).filter((r) => r.slug === workspace.slug);
+    expect(mine.map((r) => [r.rule, r.minimum, r.active])).toEqual([['Meant for 500', 5, true], ['Big orders', 500, true]]);
+    expect((await small.reload()).conditions).toEqual({ minTotalAmount: 500 });
+  });
 });

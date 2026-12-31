@@ -9,6 +9,7 @@ const { scoped } = require('../../core/utils/scopedRepository');
 const { AppError, NotFoundError } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
 const { getStorage } = require('../media/storage');
+const { physicalUnits } = require('../orders/orderUnits');
 
 /**
  * Digital products (SPEC §18.2).
@@ -91,6 +92,19 @@ async function deleteFile(workspaceId, fileId, req) {
   const inUse = await db.DigitalDelivery.count({ where: { workspaceId, fileId } });
   if (inUse > 0) {
     throw new AppError('FILE_IN_USE', 'A product still delivers this file. Change its delivery first.', 409, { products: inUse });
+  }
+  const lessons = await db.Lesson.count({ where: { fileId } });
+  if (lessons > 0) {
+    throw new AppError('FILE_IN_USE', 'A course lesson still shows this file. Change the lesson first.', 409, { lessons });
+  }
+  // Buyers whose download link still works.
+  const grants = await db.DigitalGrant.findAll({
+    where: { workspaceId, fileId, revokedAt: null },
+    attributes: ['type', 'revokedAt', 'expiresAt', 'maxDownloads', 'downloadCount'],
+  });
+  const buyers = grants.filter((grant) => grantState(grant) === 'active').length;
+  if (buyers > 0) {
+    throw new AppError('FILE_IN_USE', 'Customers who bought this file can still download it.', 409, { buyers });
   }
   await file.destroy();
   await getStorage()
@@ -222,7 +236,8 @@ async function saveDelivery(workspaceId, productId, data, req) {
 
 // ------------------------------------------------------------ licence codes --
 
-async function listCodes(workspaceId, productId, { status, limit = 100 } = {}) {
+/** `reveal`: whether the reader may see a code nobody bought yet; the rest of the list, and the codes handed out, are for all. */
+async function listCodes(workspaceId, productId, { status, limit = 100 } = {}, { reveal = true } = {}) {
   await digitalProduct(workspaceId, productId);
   const where = { workspaceId, productId };
   if (status === 'available') where.assignedAt = null;
@@ -232,7 +247,7 @@ async function listCodes(workspaceId, productId, { status, limit = 100 } = {}) {
     codeStock(workspaceId, [productId]),
   ]);
   return {
-    codes: rows.map((c) => ({ id: c.id, code: c.code, assignedAt: c.assignedAt, grantId: c.grantId, createdAt: c.createdAt })),
+    codes: rows.map((c) => ({ id: c.id, code: reveal || c.assignedAt ? c.code : '••••••', assignedAt: c.assignedAt, grantId: c.grantId, createdAt: c.createdAt })),
     ...(stock.get(productId) || { total: 0, available: 0 }),
   };
 }
@@ -303,8 +318,11 @@ async function fillMissingCodes(workspaceId, productId) {
     where: { workspaceId, productId, type: 'license_codes', codesMissing: { [Op.gt]: 0 }, revokedAt: null },
     order: [['createdAt', 'ASC']],
   });
-  for (const grant of waiting) {
+  for (const { id } of waiting) {
     await db.sequelize.transaction(async (transaction) => {
+      // Read again under its lock: two lists of codes added at once must not both fill it.
+      const grant = await db.DigitalGrant.findByPk(id, { transaction, lock: transaction.LOCK.UPDATE });
+      if (!grant || grant.revokedAt || grant.codesMissing <= 0) return;
       const drawn = await drawCodes(productId, grant.id, grant.codesMissing, transaction);
       if (drawn.length === 0) return;
       await grant.update({ codes: [...grant.codes, ...drawn], codesMissing: grant.codesMissing - drawn.length }, { transaction });
@@ -373,6 +391,9 @@ async function onOrderPaid(workspaceId, orderId, outer) {
     ]);
     const deliveryOf = new Map(deliveries.map((d) => [d.productId, d]));
     const granted = new Set(already.map((g) => g.orderItemId));
+    // What each line holds in pieces: an offer of three is three codes.
+    const piecesOf = new Map();
+    for (const { it, quantity } of await physicalUnits(items, transaction)) piecesOf.set(it.id, (piecesOf.get(it.id) || 0) + quantity);
 
     const created = [];
     for (const item of items) {
@@ -389,17 +410,17 @@ async function onOrderPaid(workspaceId, orderId, outer) {
           fileId: delivery.fileId,
           linkUrl: delivery.linkUrl,
           message: delivery.message,
-          codesMissing: delivery.type === 'license_codes' ? item.quantity : 0,
+          codesMissing: delivery.type === 'license_codes' ? piecesOf.get(item.id) : 0,
           token: newToken(),
           maxDownloads: delivery.maxDownloads,
           expiresAt: delivery.linkValidHours ? new Date(Date.now() + delivery.linkValidHours * 3600 * 1000) : null,
         },
         { transaction }
       );
-      // One code per unit bought. The codes point at the grant, so it exists first.
+      // One code per piece bought. The codes point at the grant, so it exists first.
       if (delivery.type === 'license_codes') {
-        const codes = await drawCodes(item.productId, grant.id, item.quantity, transaction);
-        if (codes.length) await grant.update({ codes, codesMissing: item.quantity - codes.length }, { transaction });
+        const codes = await drawCodes(item.productId, grant.id, piecesOf.get(item.id), transaction);
+        if (codes.length) await grant.update({ codes, codesMissing: piecesOf.get(item.id) - codes.length }, { transaction });
       }
       created.push(grant);
     }
@@ -521,6 +542,14 @@ async function getPublicGrant(workspaceId, token) {
   return { download: publicView(await findByToken(workspaceId, token)) };
 }
 
+/** A short-lived signed link to a file too large to pass through the API's memory, or null for one that isn't. */
+async function largeFileLink(file) {
+  if (Number(file.sizeBytes) <= MAX_FILE_BYTES) return null;
+  return require('../media/storage')
+    .getMultipart()
+    .presignGet({ key: file.storageKey, filename: file.name, contentType: file.mimeType, expiresIn: 300 });
+}
+
 /** The file's bytes for a live grant. Counting the download and checking the limit are one statement. */
 async function downloadFile(workspaceId, token) {
   const grant = await findByToken(workspaceId, token);
@@ -543,12 +572,8 @@ async function downloadFile(workspaceId, token) {
     throw new AppError('DOWNLOAD_UNAVAILABLE', 'This download link is no longer available', 410, { state: 'used_up' });
   }
 
-  if (Number(grant.file.sizeBytes) > MAX_FILE_BYTES) {
-    const redirect = await require('../media/storage')
-      .getMultipart()
-      .presignGet({ key: grant.file.storageKey, filename: grant.file.name, contentType: grant.file.mimeType, expiresIn: 300 });
-    return { redirect, name: grant.file.name };
-  }
+  const redirect = await largeFileLink(grant.file);
+  if (redirect) return { redirect, name: grant.file.name };
   const stored = await getStorage().getPrivate(grant.file.storageKey);
   if (!stored) throw new NotFoundError('Download');
   return { buffer: stored.buffer, name: grant.file.name, mimeType: grant.file.mimeType };
@@ -581,6 +606,7 @@ module.exports = {
   deliverOrder,
   updateGrant,
   getPublicGrant,
+  largeFileLink,
   downloadFile,
   publicGrantsForOrder,
 };

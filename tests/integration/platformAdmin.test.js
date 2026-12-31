@@ -2,6 +2,7 @@
 
 const { app, request, registerAndActivate, createWorkspace, setPlatformRole } = require('../helpers/factories');
 const db = require('../../src/db/models');
+const { dayWindow } = require('../../src/core/utils/zonedMonth');
 const billingService = require('../../src/modules/billing/billingService');
 
 // The global beforeEach truncates every table; re-seed plans so workspace
@@ -885,7 +886,9 @@ describe('platform admin — overview metrics', () => {
   let seq = 0;
   const nextSeq = () => (seq += 1);
 
-  const utcDay = (offsetDays = 0) => new Date(Date.now() - offsetDays * DAY_MS).toISOString().slice(0, 10);
+  // The console's days are the platform's: Cairo's.
+  const cairoToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  const dayOf = (offsetDays = 0) => new Date(Date.parse(`${cairoToday()}T00:00:00Z`) - offsetDays * DAY_MS).toISOString().slice(0, 10);
   const utcMonth = () => new Date().toISOString().slice(0, 7);
 
   async function setupAdminWithToken() {
@@ -962,8 +965,8 @@ describe('platform admin — overview metrics', () => {
       expect(overview[series]).toHaveLength(30);
       // Raw ISO keys, never pre-formatted: the console re-formats them, and an
       // Arabic-mode console cannot re-format "Sep 16".
-      expect(overview[series][29].label).toBe(utcDay(0));
-      expect(overview[series][0].label).toBe(utcDay(29));
+      expect(overview[series][29].label).toBe(dayOf(0));
+      expect(overview[series][0].label).toBe(dayOf(29));
       expect(overview[series].every((p) => typeof p.value === 'number')).toBe(true);
     }
 
@@ -978,7 +981,7 @@ describe('platform admin — overview metrics', () => {
     const { H } = await setupAdminWithToken();
     const res = await request(app).get(OVERVIEW).set(H);
 
-    const today = res.body.overview.signupsPerDay.find((p) => p.label === utcDay(0));
+    const today = res.body.overview.signupsPerDay.find((p) => p.label === dayOf(0));
     expect(today.value).toBe(1);
   });
 
@@ -994,7 +997,19 @@ describe('platform admin — overview metrics', () => {
     expect(kpis.gmv30d).toBe(40000);
     expect(kpis.gmv30dCurrency).toBe('EGP');
     expect(kpis.ordersToday).toBe(2);
-    expect(ordersPerDay.find((p) => p.label === utcDay(0)).value).toBe(2);
+    expect(ordersPerDay.find((p) => p.label === dayOf(0)).value).toBe(2);
+  });
+
+  it("counts today's orders from midnight in Cairo, not from UTC's", async () => {
+    const { H, wid } = await setupAdminWithToken();
+    const midnight = dayWindow(new Date()).start.getTime();
+    for (const at of [midnight + 1000, midnight - 1000]) {
+      const order = await makeOrder(wid, { total: 1000 });
+      await db.sequelize.query('UPDATE orders SET created_at = $at WHERE id = $id', { bind: { at: new Date(at), id: order.id } });
+    }
+    const { kpis, ordersPerDay } = (await request(app).get(OVERVIEW).set(H)).body.overview;
+    expect(kpis.ordersToday).toBe(1);
+    expect(ordersPerDay.slice(-2).map((p) => [p.label, p.value])).toEqual([[dayOf(1), 1], [dayOf(0), 1]]);
   });
 
   it('leaves unpaid prepaid orders out of GMV and the order counts', async () => {

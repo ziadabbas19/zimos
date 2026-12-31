@@ -12,6 +12,7 @@ const logger = require('../../core/utils/logger');
 const outbox = require('../../core/outbox/outbox');
 const { recordAudit } = require('../audit/auditService');
 const visitorGate = require('../risk/visitorGate');
+const { lineInput, priceCombo } = require('./checkoutSessionLines');
 
 /**
  * Lost orders (SPEC §6): every checkout that did not become an order, for
@@ -350,11 +351,13 @@ async function convert(workspaceId, sessionId, body, req) {
   if (!shippingAddress) {
     throw new ValidationError([{ field: 'shippingAddress', message: 'A shipping address is required to place the order' }]);
   }
-  const items =
+  let items =
     body.items ||
     (Array.isArray(payload.items) && payload.items.length ? payload.items : null) ||
     (session.items || []).map((line) => ({ variantId: line.variantId, quantity: line.quantity }));
   if (!items || items.length === 0) throw new ValidationError([{ field: 'items', message: 'This checkout has no items' }]);
+  // A combo becomes its products, as at checkout.
+  items = await require('../combos/comboPricing').expandItems(workspaceId, items.map(lineInput));
 
   // One order per checkout, whatever two clicks or two teammates do: the
   // session is claimed (status flipped) before the order is created, by a
@@ -375,13 +378,8 @@ async function convert(workspaceId, sessionId, body, req) {
     ({ order } = await orderService.createOrder(
       workspaceId,
       {
-        // The lines keep their custom-field answers when they were not edited here.
-        items: items.map((i) => ({
-          variantId: i.variantId,
-          ...(i.offerId ? { offerId: i.offerId } : {}),
-          quantity: i.quantity,
-          ...(i.customizations ? { customizations: i.customizations } : {}),
-        })),
+        // The lines keep their options and custom-field answers when they were not edited here.
+        items,
         contact: {
           fullName: contact.fullName,
           phone: contact.phone,
@@ -506,8 +504,9 @@ async function exportCsv(workspaceId, filters = {}, opts = {}) {
 
 /**
  * GET /store/:workspaceId/recover/:token — what the recovery link rebuilds:
- * the cart lines and what the shopper had typed. Opening it counts as the
- * merchant's message having reached them.
+ * the cart lines, each with everything the cart asks for that line (options,
+ * custom fields, the combo's picks), and what the shopper had typed. Opening it
+ * counts as the merchant's message having reached them.
  */
 async function recover(workspaceId, token) {
   if (typeof token !== 'string' || !/^[0-9a-f]{20,64}$/.test(token)) throw new NotFoundError('Recovery link');
@@ -527,7 +526,7 @@ async function recover(workspaceId, token) {
     recovery: {
       contact: { fullName: contact.fullName || null, phone: contact.phone || null, email: contact.email || null },
       shippingAddress: payload.shippingAddress || null,
-      items: items.map((i) => ({ variantId: i.variantId, offerId: i.offerId || null, quantity: i.quantity })),
+      items: items.map((i) => ({ offerId: null, ...lineInput(i) })),
       source: session.source,
       couponCode: payload.discountCode || null,
     },
@@ -557,14 +556,22 @@ async function fileRefusal(req, refusal) {
         include: [{ model: db.CartItem, as: 'items' }],
       });
       if (cart && cart.items) {
-        items = cart.items.map((i) => ({ variantId: i.variantId, offerId: i.offerId || undefined, quantity: i.quantity, customizations: i.customizations || undefined }));
+        items = cart.items.map((i) => ({
+          variantId: i.variantId,
+          offerId: i.offerId || undefined,
+          quantity: i.quantity,
+          options: i.selectedOptions || undefined,
+          customizations: i.customizations || undefined,
+          comboId: i.comboId || undefined,
+          comboSelection: i.comboSelection || undefined,
+        }));
       }
     }
-    // A "Buy now" and the lines added beside it; each keeps the shopper's custom-field answers for "Convert to order".
+    // A "Buy now" and the lines added beside it, as they were sent.
     if (items.length === 0 && body.item) {
       items = [body.item, ...(Array.isArray(body.extraItems) ? body.extraItems : [])]
-        .filter((line) => line && line.variantId)
-        .map((line) => ({ variantId: line.variantId, offerId: line.offerId, quantity: line.quantity || 1, customizations: line.customizations || undefined }));
+        .filter((line) => line && (line.variantId || line.comboId))
+        .map((line) => ({ ...line, quantity: line.quantity || 1 }));
     }
 
     // eslint-disable-next-line global-require
@@ -574,7 +581,7 @@ async function fileRefusal(req, refusal) {
     let currency = workspace.defaultCurrency || 'EGP';
     for (const item of items) {
       try {
-        const line = await priceLine(workspace.id, item);
+        const line = item.comboId ? await priceCombo(workspace.id, item) : await priceLine(workspace.id, item);
         snapshot.push({
           productId: line.productId,
           variantId: line.variantId,
@@ -602,7 +609,7 @@ async function fileRefusal(req, refusal) {
       checkoutPayload: {
         contact,
         shippingAddress: body.shippingAddress || null,
-        items,
+        items: items.map(lineInput),
         paymentMethod: body.paymentMethod || null,
         notes: body.notes || null,
         discountCode: body.discountCode || null,
@@ -653,12 +660,15 @@ async function fileRefusal(req, refusal) {
  * An online order whose payment never arrived and was cancelled
  * (payments/onlinePaymentService.expireOrder): filed as a lost order with
  * reason `payment_failed`, carrying what the order held, so the merchant can
- * reach the shopper or convert it to cash on delivery. Never throws.
+ * reach the shopper or convert it to cash on delivery. Not when the shopper
+ * ordered again in the meantime, paying another way. Never throws.
  */
 async function fileUnpaidOrder(orderId) {
   try {
     const order = await db.Order.findByPk(orderId);
     if (!order || order.isTest) return null;
+    // Lazy: checkoutSessionService reaches back here.
+    if (await require('./checkoutSessionService').orderedAgain(order)) return null;
     const lines = await db.OrderItem.findAll({ where: { orderId } });
     const contact = order.contactSnapshot || {};
     const rawPhone = contact.phone ? String(contact.phone) : '';
@@ -673,7 +683,17 @@ async function fileUnpaidOrder(orderId) {
       checkoutPayload: {
         contact,
         shippingAddress: order.shippingAddressSnapshot || null,
-        items: lines.filter((l) => l.variantId).map((l) => ({ variantId: l.variantId, offerId: l.offerId || undefined, quantity: l.quantity })),
+        items: lines
+          .filter((l) => l.variantId)
+          .map((l) =>
+            lineInput({
+              variantId: l.variantId,
+              offerId: l.offerId,
+              quantity: l.quantity,
+              options: (l.optionsSnapshot || []).map((g) => ({ groupId: g.groupId, choiceIds: (g.choices || []).map((c) => c.choiceId) })),
+              customizations: l.customizations,
+            })
+          ),
         paymentMethod: order.paymentMethod,
         notes: order.notes || null,
         unpaidOrderId: order.id,
@@ -759,9 +779,16 @@ async function afterConversion(workspaceId, order) {
  * The repeatable job `checkout.detect_abandoned`: emits `checkout.abandoned`
  * once for every session that went quiet past its store's limit, so recovery
  * automations can start. Sessions refused for a reason no message should
- * follow (blocked, bot, country, limits) are skipped.
+ * follow (blocked, bot, country, limits) are skipped, and so is a shopper with
+ * an online order still waiting for its payment: if it never comes, the order
+ * is filed as lost and the session goes quiet from then (fileUnpaidOrder).
  */
 async function detectAbandoned({ batch = 200 } = {}) {
+  // Marked and announced in one transaction: stopped half-way, the next run finds the same sessions again.
+  return db.sequelize.transaction((transaction) => announceAbandoned(batch, transaction));
+}
+
+async function announceAbandoned(batch, transaction) {
   const rows = await db.sequelize.query(
     `UPDATE checkout_sessions cs
         SET abandoned_event_at = now(),
@@ -776,15 +803,21 @@ async function detectAbandoned({ batch = 200 } = {}) {
                  AND c.last_activity_at < now() - make_interval(mins => LEAST(1440, GREATEST(5,
                        COALESCE(NULLIF(cw.settings->'fraud_rules'->>'abandoned_after_minutes', '')::int, ${DEFAULT_ABANDON_MINUTES}))))
                  AND c.last_activity_at > now() - interval '7 days'
+                 AND NOT EXISTS (
+                       SELECT 1 FROM orders o
+                         LEFT JOIN customers cu ON cu.id = o.customer_id
+                        WHERE o.workspace_id = c.workspace_id
+                          AND o.payment_expires_at IS NOT NULL AND o.cancelled_at IS NULL AND o.completed_at IS NULL
+                          AND (o.completion_context->>'checkoutSessionId' = c.id::text OR cu.phone_normalized = c.phone_normalized))
                ORDER BY c.last_activity_at
                LIMIT $batch
                FOR UPDATE OF c SKIP LOCKED
             )
       RETURNING cs.id, cs.workspace_id`,
-    { bind: { batch, recoverable: RECOVERABLE_REASONS }, type: QueryTypes.SELECT }
+    { bind: { batch, recoverable: RECOVERABLE_REASONS }, type: QueryTypes.SELECT, transaction }
   );
   for (const row of rows) {
-    await outbox.record(null, 'checkout.abandoned', { workspaceId: row.workspace_id, checkoutSessionId: row.id });
+    await outbox.record(transaction, 'checkout.abandoned', { workspaceId: row.workspace_id, checkoutSessionId: row.id });
   }
   return rows.length;
 }
@@ -793,6 +826,7 @@ module.exports = {
   LOST_REASONS,
   REVIEW_STATUSES,
   RECOVERY_STATUSES,
+  RECOVERABLE_REASONS,
   TABS,
   abandonMinutesOf,
   abandonMinutes,

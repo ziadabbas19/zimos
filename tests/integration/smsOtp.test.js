@@ -163,6 +163,9 @@ describe('password reset by SMS', () => {
 
   it('request (enumeration-safe) + confirm resets the password', async () => {
     const { email, userId } = await registerAndActivate();
+    // The same number typed into another account, never confirmed there: it neither hides this one nor opens that one.
+    const typed = await registerAndActivate();
+    await db.User.update({ phone: '201010101010' }, { where: { id: typed.userId } });
     // give the user a verified phone
     await db.User.update({ phone: '201010101010', phoneVerifiedAt: new Date() }, { where: { id: userId } });
 
@@ -185,6 +188,7 @@ describe('password reset by SMS', () => {
     expect(oldLogin.status).toBe(401);
     const newLogin = await request(app).post('/api/v1/auth/login').send({ email, password: 'BrandNewPass!99' });
     expect(newLogin.status).toBe(200);
+    expect((await request(app).post('/api/v1/auth/login').send({ email: typed.email, password: 'Passw0rd!123' })).status).toBe(200);
   });
 
   it('answers 503 for every phone, known or not, when SMS cannot leave', async () => {

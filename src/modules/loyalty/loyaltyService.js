@@ -92,7 +92,8 @@ async function earnForOrder(event) {
 
 /** order.returned / order.cancelled: the points the order earned go back out (as far as the balance has them). */
 async function reverseEarned(orderId, transaction, note) {
-  const earned = await db.LoyaltyTransaction.findOne({ where: { orderId, kind: 'earn' }, transaction });
+  // Locked: a cancel and a return at the same moment take the points back once.
+  const earned = await db.LoyaltyTransaction.findOne({ where: { orderId, kind: 'earn' }, transaction, lock: transaction.LOCK.UPDATE });
   if (!earned || (await db.LoyaltyTransaction.count({ where: { orderId, kind: 'reverse' }, transaction }))) return;
   await move(earned.customerId, -Number(earned.points), 'reverse', { orderId, note }, transaction);
 }

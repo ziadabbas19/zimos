@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, request, setupWorkspaceWithProduct } = require('../helpers/factories');
+const { app, request, setupWorkspaceWithProduct, createProductWithVariant } = require('../helpers/factories');
 const inventoryService = require('../../src/modules/inventory/inventoryService');
 const db = require('../../src/db/models');
 
@@ -117,5 +117,27 @@ describe('Inventory concurrency', () => {
     const movements = await db.InventoryMovement.findAll({ where: { variantId: variant.id }, order: [['createdAt', 'ASC']] });
     const types = movements.map((m) => m.type);
     expect(types).toEqual(expect.arrayContaining(['restock', 'reserve', 'release']));
+  });
+
+  it('orders that hold the same products in opposite orders all go through', async () => {
+    const { auth, workspace, variant: a } = await setupWorkspaceWithProduct({ stock: 500 });
+    const { variant: b } = await createProductWithVariant(auth.accessToken, workspace.id, { stock: 500 });
+
+    const results = await Promise.all(
+      Array.from({ length: 24 }, (_, i) =>
+        request(app)
+          .post(`/api/v1/workspaces/${workspace.id}/orders`)
+          .set('Authorization', `Bearer ${auth.accessToken}`)
+          .set('Idempotency-Key', `opposite-${i}`)
+          .send({
+            items: (i % 2 ? [a, b] : [b, a]).map((v) => ({ variantId: v.id, quantity: 1 })),
+            contact: { fullName: `Customer ${i}`, phone: `0101235${1000 + i}` },
+            paymentMethod: 'cod',
+          })
+      )
+    );
+
+    expect(results.map((r) => r.status).filter((s) => s !== 201)).toEqual([]);
+    for (const v of [a, b]) expect((await db.ProductVariant.findByPk(v.id)).reservedStock).toBe(24);
   });
 });

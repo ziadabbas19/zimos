@@ -328,6 +328,72 @@ describe('funnel runtime — upsell atomicity', () => {
     expect((await db.FunnelSession.findByPk(sid)).currentStepKey).toBe('win');
   });
 
+  describe('an order the shopper left at the offer', () => {
+    const minutes = (n) => new Date(Date.now() - n * 60 * 1000);
+    async function atTheOffer(ctx, visitorId) {
+      const { funnel, variant, offer } = await upsellFunnel(ctx);
+      const original = await ctx.placeOrder(variant.id);
+      const sid = (await ctx.startSession(funnel.id, { visitorId, attribution: { utm_source: 'first-ad' } })).body.session.id;
+      await ctx.advance(funnel.id, sid, { outcome: { type: 'completed_checkout', orderId: original.id } });
+      const accept = () => ctx.advance(funnel.id, sid, { fromStepKey: 'upsell', outcome: { type: 'accepted_offer' } });
+      const comeBack = () => ctx.startSession(funnel.id, { visitorId, attribution: { utm_source: 'second-ad' } });
+      return { funnel, offer, original, sid, accept, comeBack };
+    }
+    const placedAgo = (order, n) => db.Order.update({ completedAt: minutes(n) }, { where: { id: order.id } });
+
+    it('minutes later is picked up where it was, and still takes the offer', async () => {
+      const ctx = await setup();
+      const { original, sid, accept, comeBack } = await atTheOffer(ctx, 'fresh-1');
+      await placedAgo(original, 20);
+      const back = await comeBack();
+      expect(back.body.session).toMatchObject({ id: sid, currentStepKey: 'upsell' });
+      expect((await accept()).status).toBe(200);
+    });
+
+    it('weeks later is over: the visitor starts again, and the old page can no longer add a free-shipping order', async () => {
+      const ctx = await setup();
+      const { funnel, original, sid, accept, comeBack } = await atTheOffer(ctx, 'late-1');
+      await placedAgo(original, 30 * 24 * 60);
+
+      const back = await comeBack();
+      expect(back.body.session).toMatchObject({ currentStepKey: 'checkout', orderId: null });
+      expect(back.body.session.id).not.toBe(sid);
+      expect((await db.FunnelSession.findByPk(back.body.session.id)).attribution).toMatchObject({ utm_source: 'second-ad' });
+      // Coming back once more resumes the new journey instead of the old one.
+      expect((await comeBack()).body.session.id).toBe(back.body.session.id);
+
+      const page = await ctx.sessionStep(funnel.id, sid);
+      expect(page.status).toBe(200);
+      expect(page.body.offer).toBeUndefined();
+      const late = await accept();
+      expect(late.status).toBe(404);
+      expect(late.body.error.code).toBe('FUNNEL_OFFER_EXPIRED');
+      expect(await db.Order.count({ where: { workspaceId: ctx.workspace.id } })).toBe(1);
+      // Declining still leads on.
+      expect((await ctx.advance(funnel.id, sid, { fromStepKey: 'upsell', outcome: { type: 'declined_offer' } })).status).toBe(200);
+    });
+
+    it('takes nothing more once the order is cancelled, with the joining of offers on or off', async () => {
+      const ctx = await setup();
+      for (const merge of [false, true]) {
+        const { original, accept } = await atTheOffer(ctx, `cancelled-${merge}`);
+        await db.Workspace.update({ settings: { funnel_upsell_merge: merge } }, { where: { id: ctx.workspace.id } });
+        const orders = await db.Order.count({ where: { workspaceId: ctx.workspace.id } });
+        await db.Order.update({ cancelledAt: new Date(), confirmationState: 'rejected' }, { where: { id: original.id } });
+        expect((await accept()).body.error.code).toBe('FUNNEL_OFFER_EXPIRED');
+        expect(await db.Order.count({ where: { workspaceId: ctx.workspace.id } })).toBe(orders);
+      }
+    });
+
+    it('keeps an offer open for its own countdown when that is longer', async () => {
+      const ctx = await setup();
+      const { offer, original, accept } = await atTheOffer(ctx, 'countdown-1');
+      await offer.update({ countdownMinutes: 60 });
+      await placedAgo(original, 45);
+      expect((await accept()).status).toBe(200);
+    });
+  });
+
   it('rolls the follow-on order back when the advance fails after it was created', async () => {
     const ctx = await setup();
     const { funnel, variant } = await upsellFunnel(ctx);

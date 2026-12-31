@@ -89,5 +89,10 @@ describe('store credit', () => {
     expect(res.status).toBe(201);
     expect(res.body.balance).toBe('2500');
     expect(Number((await db.Order.findByPk(order.id)).amountRefunded)).toBe(2500);
+
+    // Money already on its way back through the gateway is not given again as credit.
+    await db.Refund.create({ workspaceId: ctx.workspace.id, orderId: order.id, amount: 7000, reason: 'gateway', status: 'pending', source: 'merchant' });
+    expect((await request(app).post(url).set(ctx.H).send({ amount: 501, reason: 'the rest' })).status).toBe(422);
+    expect((await request(app).post(url).set(ctx.H).send({ amount: 500, reason: 'the rest' })).status).toBe(201);
   });
 });

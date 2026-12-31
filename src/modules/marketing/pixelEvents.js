@@ -121,7 +121,7 @@ async function run(workspaceId, trigger, orderId) {
   };
 
   const known = targets.filter(({ pixel }) => SENDERS[pixel.platform]);
-  return trackingPixelService.sendToAll(known, async (target) => {
+  const results = await trackingPixelService.sendToAll(known, async (target) => {
     const { pixel } = target;
     const platform = pixel.platform;
     try {
@@ -134,9 +134,16 @@ async function run(workspaceId, trigger, orderId) {
       logger.error(`[pixelEvents] ${platform} purchase failed: ${err.message}`, { workspaceId, orderId, platform, pixelId: pixel.pixelId, eventId, code: err.code });
       await trackingPixelService.recordSendResult(pixel, { ok: false, error: err.message });
       await pixelEventLog.record({ pixel, eventName: 'purchase', eventId, orderId, ok: false, error: err.message });
-      return { platform, pixelId: pixel.pixelId, ok: false, error: err.message };
+      return { platform, pixelId: pixel.pixelId, ok: false, error: err.message, ...(err.statusCode === 502 ? { unreachable: true } : {}) };
     }
   });
+  // No platform could be reached (network): the order is handed back and the queue tries again,
+  // as browserEventRelay does. Counted once even if one did hear it: the event id is the order's.
+  if (results.length > 0 && results.every((result) => result.unreachable)) {
+    await purchaseTiming.release(order.id);
+    throw new Error('No ad platform could be reached');
+  }
+  return results;
 }
 
 /**

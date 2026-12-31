@@ -12,10 +12,11 @@
  * digital download (/store/:ws/downloads/:token…, not /downloads/order/…) and
  * an abandoned-cart recovery link (/store/:ws/recover/:token). In the query:
  * the gateway signatures, `token` and `secret`, the WhatsApp inbox's
- * event-stream `ticket` and the Google sign-in's one-time `code`.
+ * event-stream `ticket`, the Google sign-in's one-time `code`, and who an
+ * order is: the shopper's `phone` and the order's own tracking token `t`.
  */
 
-const SECRET_PARAMS = new Set(['hmac', 'signature', 'sig', 'x-signature', 'token', 'secret', 'ticket', 'code']);
+const SECRET_PARAMS = new Set(['hmac', 'signature', 'sig', 'x-signature', 'token', 'secret', 'ticket', 'code', 'phone', 't']);
 const WEBHOOK_PATH = /(\/(?:webhooks\/(?:payments|carriers)\/[^/?#]+|billing\/fawaterak)\/)[^/?#]+/i;
 const STORE_TOKEN_PATH = /(\/store\/[^/?#]+\/(?:subscriptions|downloads(?!\/order(?:[/?#]|$))|recover)\/)[^/?#]+/i;
 

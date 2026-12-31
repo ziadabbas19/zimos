@@ -4,6 +4,7 @@
 const mockFunnelFindOne = jest.fn();
 jest.mock('../../src/db/models', () => ({
   Sequelize: { Op: {} },
+  sequelize: { transaction: (work) => work({ LOCK: { UPDATE: 'UPDATE' } }) },
   Funnel: { findOne: mockFunnelFindOne },
   ShippingProfile: { findOne: jest.fn() },
   GeoRedirect: {},

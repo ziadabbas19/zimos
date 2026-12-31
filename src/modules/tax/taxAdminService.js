@@ -20,7 +20,13 @@ async function getRate(workspaceId, taxRateId) {
   return scoped(db.TaxRate, workspaceId, 'TaxRate').findByPkOrThrow(taxRateId);
 }
 
+/** A rate can be for one product: one of this store's. */
+async function assertProduct(workspaceId, productId) {
+  if (productId) await scoped(db.Product, workspaceId, 'Product').findByPkOrThrow(productId);
+}
+
 async function createRate(workspaceId, data, req) {
+  await assertProduct(workspaceId, data.productId);
   const rate = await db.TaxRate.create({ ...data, workspaceId });
   await recordAudit({
     workspaceId,
@@ -36,6 +42,7 @@ async function createRate(workspaceId, data, req) {
 
 async function updateRate(workspaceId, taxRateId, data, req) {
   const rate = await scoped(db.TaxRate, workspaceId, 'TaxRate').findByPkOrThrow(taxRateId);
+  await assertProduct(workspaceId, data.productId);
   const before = rate.toJSON();
   await rate.update(data);
   await recordAudit({

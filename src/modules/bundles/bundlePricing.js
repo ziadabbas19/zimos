@@ -10,7 +10,9 @@ const db = require('../../db/models');
  *
  * A tier's `discountValue` by `discountType`:
  *   percentage        percent × 100 (500 = 5%) off the tier's units
- *   fixed_price       what the tier's units cost together, minor units
+ *   fixed_price       what the tier's units cost together, minor units; the
+ *                     extras the shopper paid for on them (priced menu
+ *                     choices and custom fields) are charged on top of it
  *   fixed_amount_off  minor units off the tier's units together
  *   buy_x_get_y       how many of the tier's `quantity` units are free
  *                     (the cheapest ones)
@@ -22,14 +24,15 @@ const db = require('../../db/models');
 const DISCOUNT_TYPES = ['percentage', 'fixed_price', 'fixed_amount_off', 'buy_x_get_y'];
 const MAX_UNITS = 2000;
 
-function tierDiscount(tier, unitPrices) {
+/** `extras`: what of these units' prices is priced extras. */
+function tierDiscount(tier, unitPrices, extras = 0) {
   const sum = unitPrices.reduce((total, price) => total + price, 0);
   const value = Number(tier.discountValue) || 0;
   switch (tier.discountType) {
     case 'percentage':
       return Math.min(sum, Math.round((sum * value) / 10000));
     case 'fixed_price':
-      return Math.max(0, sum - value);
+      return Math.max(0, sum - extras - value);
     case 'fixed_amount_off':
       return Math.min(sum, value);
     case 'buy_x_get_y': {
@@ -46,13 +49,14 @@ function tierDiscount(tier, unitPrices) {
 
 /**
  * Prices `unitPrices` (one entry per unit bought, minor units) against
- * `tiers`. Returns the full amount, the discount, what is left, the tiers
+ * `tiers`; `unitExtras`, in the same order, is what of each is priced extras.
+ * Returns the full amount, the discount, what is left, the tiers
  * that applied (with how many packs of each) and whether any of them ships
  * free.
  */
-function priceUnits(tiers, unitPrices) {
-  const units = [...unitPrices].map(Number).sort((a, b) => b - a);
-  const full = units.reduce((total, price) => total + price, 0);
+function priceUnits(tiers, unitPrices, unitExtras = []) {
+  const units = [...unitPrices].map((price, index) => ({ price: Number(price), extras: Number(unitExtras[index]) || 0 })).sort((a, b) => b.price - a.price);
+  const full = units.reduce((total, unit) => total + unit.price, 0);
   const ladder = [...tiers].filter((tier) => tier.quantity >= 1).sort((a, b) => b.quantity - a.quantity);
   const applied = new Map();
   let discount = 0;
@@ -62,7 +66,8 @@ function priceUnits(tiers, unitPrices) {
     const remaining = units.length - offset;
     const tier = ladder.find((candidate) => candidate.quantity <= remaining);
     if (!tier) break;
-    discount += tierDiscount(tier, units.slice(offset, offset + tier.quantity));
+    const pack = units.slice(offset, offset + tier.quantity);
+    discount += tierDiscount(tier, pack.map((unit) => unit.price), pack.reduce((total, unit) => total + unit.extras, 0));
     if (tier.freeShipping) freeShipping = true;
     applied.set(tier.id, { tier, packs: (applied.get(tier.id)?.packs || 0) + 1 });
     offset += tier.quantity;
@@ -167,7 +172,8 @@ async function applyBundleTiers(workspaceId, lines, transaction) {
     const unitCount = group.reduce((sum, line) => sum + line.quantity, 0);
     if (unitCount > MAX_UNITS) continue;
     const units = group.flatMap((line) => Array(line.quantity).fill(Number(line.unitPriceAmount)));
-    const priced = priceUnits(bundle.tiers, units);
+    const extras = group.flatMap((line) => Array(line.quantity).fill(Number(line.extrasAmount) || 0));
+    const priced = priceUnits(bundle.tiers, units, extras);
     if (priced.discount === 0 && !priced.freeShipping) continue;
 
     const shares = allocate(
@@ -232,13 +238,15 @@ function presentBundle(bundle, variants, canFill = () => true) {
 async function applyToCartTotals(workspaceId, cart, totals) {
   const rows = cart.items || [];
   const lines = totals.items.map((item, index) => ({
-    productId: rows[index] && rows[index].variant ? rows[index].variant.productId : null,
+    // A line that can no longer be bought makes up no bundle.
+    productId: !item.unavailable && rows[index] && rows[index].variant ? rows[index].variant.productId : null,
     offerId: item.offerId,
     // A combo's line is priced by the combo (modules/combos), never by a quantity bundle.
     comboKey: item.comboId || null,
     isOrderBump: item.isOrderBump,
     quantity: item.quantity,
     unitPriceAmount: Number(item.currentUnitPrice),
+    extrasAmount: item.extrasAmount,
     lineTotalAmount: item.lineTotal,
   }));
   const snapshots = await applyBundleTiers(workspaceId, lines);

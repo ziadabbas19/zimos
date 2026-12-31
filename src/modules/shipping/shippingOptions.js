@@ -11,6 +11,7 @@ const { requirePermission } = require('../../core/middleware/rbac');
 const { PERMISSIONS } = require('../../core/security/permissions');
 const { ValidationError } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
+const { changeSetting } = require('../workspaces/workspaceSettings');
 
 /**
  * Shipping options the shopper chooses between (SPEC §12.1 "more than one
@@ -132,9 +133,11 @@ router.put(
   '/',
   validate({ params: Joi.object(ws), body: settingsSchema }),
   asyncHandler(async (req, res) => {
-    const workspace = await db.Workspace.findByPk(req.tenant.workspaceId);
-    const before = stored(workspace.settings);
-    await workspace.update({ settings: { ...(workspace.settings || {}), shipping_options: req.body } });
+    let before;
+    const workspace = await changeSetting(req.tenant.workspaceId, 'shipping_options', (current) => {
+      before = stored(current.settings);
+      return req.body;
+    });
     const after = stored(workspace.settings);
     await recordAudit({ workspaceId: workspace.id, actorUserId: req.user.id, action: 'shipping.options_update', entityType: 'Workspace', entityId: workspace.id, before, after, req });
     res.json({ options: after });

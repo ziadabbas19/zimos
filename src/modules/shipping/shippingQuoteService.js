@@ -3,7 +3,9 @@
 const db = require('../../db/models');
 const { add } = require('../../core/utils/money');
 const { priceLine } = require('../orders/orderService');
+const { taxForOrder } = require('../tax/taxService');
 const { calculateShippingAmount } = require('./shippingPricing');
+const { enabledIn } = require('./deliveryZones');
 const { DESTINATION_INDEPENDENT, RULES, settingsPriceShipping } = require('./shippingRules');
 
 /**
@@ -42,6 +44,11 @@ const { DESTINATION_INDEPENDENT, RULES, settingsPriceShipping } = require('./shi
  *                        `deliveryMethod`, `deliveryZoneId` and
  *                        `shippingOption` (the checkout's choices) price the
  *                        fee free shipping is worth, as the order will.
+ *   tax                  { amount, inclusive }: the tax the order would add to
+ *                        its total for this address, code (`discountCode`, else
+ *                        the automatic discount), reward and delivery, by the
+ *                        calculation the order uses (tax/taxService.taxForOrder).
+ *                        `inclusive`: the prices hold it already.
  *
  * `workspace`: the store's row, already read for the request; read once here
  * when the caller has none.
@@ -77,6 +84,19 @@ async function quote(workspaceId, { country, region, items, funnelId = null, dis
   const shipping = await calculateShippingAmount(workspaceId, shippingArgs);
   const shippingOptions = require('./shippingOptions');
 
+  const pickup = deliveryMethod === 'pickup';
+  // automaticDiscount (what a no-code discount will take off) and
+  // minimumOrder (the store's minimum and how far these items are from it).
+  // A product- or collection-limited automatic discount counts its covered lines only.
+  const { coupon, refused, ...extras } = await require('../discounts/couponExtras').quoteExtras(workspaceId, {
+    subtotal,
+    productIds: lines.map((l) => l.productId),
+    lines,
+    workspace,
+    code: discountCode,
+    funnelId,
+  });
+
   const result = {
     pricingMode: shipping.pricingMode,
     // The choices the shopper has (standard first), with their amounts; [] = none (shippingOptions.js).
@@ -87,10 +107,7 @@ async function quote(workspaceId, { country, region, items, funnelId = null, dis
     // What quantity bundles took off (already out of `subtotal`), and which.
     bundleDiscountAmount: bundles.reduce((sum, b) => sum + b.amount, 0),
     bundles,
-    // automaticDiscount (what a no-code discount will take off) and
-    // minimumOrder (the store's minimum and how far these items are from it).
-    // A product- or collection-limited automatic discount counts its covered lines only.
-    ...(await require('../discounts/couponExtras').quoteExtras(workspaceId, { subtotal, productIds: lines.map((l) => l.productId), lines, workspace })),
+    ...extras,
     weightGrams: shipping.weightGrams,
     weightEstimated: shipping.weightEstimated,
     tier: shipping.tier,
@@ -108,31 +125,44 @@ async function quote(workspaceId, { country, region, items, funnelId = null, dis
     shortVariantIds: await require('../inventory/sellable').shortVariants(workspaceId, items),
   };
 
+  // The delivery as the order would be charged for it: nothing for pickup, the zone's fee, or the
+  // standard price or the chosen option, with or without free shipping.
+  const zone =
+    !pickup && deliveryZoneId && enabledIn(workspace && workspace.settings)
+      ? await db.DeliveryZone.findOne({ where: { id: deliveryZoneId, workspaceId, active: true } })
+      : null;
+  const fees = async (free) => {
+    const priced = free
+      ? await calculateShippingAmount(workspaceId, {
+          ...shippingArgs,
+          // Free shipping beats an offer's own shipping price, as a free-shipping code does in createOrder.
+          offerShippingOverride: null,
+          productLines: lines.map((l) => (l.shippingRule ? { ...l.shippingRule, mode: 'free', extraAmount: null } : l.shippingRule)),
+        })
+      : shipping;
+    if (pickup) return { shipping: priced, amount: 0 };
+    // A zone's fee replaces the destination price; a store-wide rule that makes shipping free still wins.
+    if (zone) return { shipping: priced, amount: Number(DESTINATION_INDEPENDENT.includes(priced.rule) ? priced.amount : zone.feeAmount) };
+    const option = shippingOption ? (await shippingOptions.quoteOptions(workspaceId, priced, workspace)).find((o) => o.key === shippingOption) : null;
+    return { shipping: priced, amount: Number(option ? option.amount : priced.amount) };
+  };
+
   // Cart rewards: not in a funnel's checkout, which prices its own way.
+  let decision = null;
   if (!funnelId) {
-    // The delivery as the order would be charged for it: the standard price or the chosen option, with or without free shipping.
-    const fees = async (free) => {
-      const priced = free
-        ? await calculateShippingAmount(workspaceId, {
-            ...shippingArgs,
-            // Free shipping beats an offer's own shipping price, as a free-shipping code does in createOrder.
-            offerShippingOverride: null,
-            productLines: lines.map((l) => (l.shippingRule ? { ...l.shippingRule, mode: 'free', extraAmount: null } : l.shippingRule)),
-          })
-        : shipping;
-      const option = shippingOption ? (await shippingOptions.quoteOptions(workspaceId, priced, workspace)).find((o) => o.key === shippingOption) : null;
-      return { shipping: priced, amount: option ? Number(option.amount) : Number(priced.amount), destinationIndependent: DESTINATION_INDEPENDENT.includes(priced.rule) };
-    };
     const rewarded = await require('../cartRewards/cartRewardCheckout').forQuote(workspaceId, {
       lines,
       subtotal,
       currency: result.currency,
       discountCode,
-      delivery: { pickup: deliveryMethod === 'pickup', zoneId: deliveryZoneId },
+      coupon,
+      refused,
+      pickup,
       feeKnown: Boolean(region) || DESTINATION_INDEPENDENT.includes(shipping.rule),
       fees,
     });
     if (rewarded) {
+      decision = rewarded.decision;
       result.rewards = rewarded.rewards;
       if (rewarded.automaticDiscount !== undefined) result.automaticDiscount = rewarded.automaticDiscount;
       if (rewarded.shippingFree) {
@@ -149,6 +179,23 @@ async function quote(workspaceId, { country, region, items, funnelId = null, dis
         });
       }
     }
+  }
+
+  result.tax = { amount: 0, inclusive: false };
+  if (workspace && workspace.settings && workspace.settings.tax_enabled) {
+    const kept = coupon && (!decision || decision.keepCoupon) ? coupon : null;
+    const free = Boolean(decision && decision.freeShipping) || Boolean(kept && kept.discount.type === 'free_shipping');
+    const { taxAmount, pricesIncludeTax } = await taxForOrder(workspaceId, {
+      // A pickup order has no address, so only a rate for everywhere is charged on it.
+      country: pickup ? null : country,
+      region: pickup ? null : region || null,
+      lines,
+      takenOff: decision ? decision.rewardDiscount : 0,
+      discountAmount: kept ? (decision ? decision.couponAmount : kept.amount) : 0,
+      discount: kept && kept.discount,
+      shippingAmount: (await fees(free)).amount,
+    });
+    result.tax = { amount: taxAmount, inclusive: pricesIncludeTax };
   }
   return result;
 }

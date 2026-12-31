@@ -11,6 +11,7 @@ const { requirePermission } = require('../../core/middleware/rbac');
 const { PERMISSIONS } = require('../../core/security/permissions');
 const { NotFoundError } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
+const { changeSetting } = require('../workspaces/workspaceSettings');
 
 /**
  * The store as an app for its shoppers (SPEC §20.2: "start with a PWA for the
@@ -84,8 +85,6 @@ router.put(
   validate({ params, body }),
   asyncHandler(async (req, res) => {
     const workspaceId = req.tenant.workspaceId;
-    const workspace = await load(workspaceId);
-    const before = storeAppOf(workspace.settings);
     const stored = {
       enabled: req.body.enabled,
       name: clean(req.body.name),
@@ -93,7 +92,11 @@ router.put(
       icon_url: clean(req.body.iconUrl),
       theme_color: clean(req.body.themeColor),
     };
-    await workspace.update({ settings: { ...(workspace.settings || {}), store_app: stored } });
+    let before;
+    const workspace = await changeSetting(workspaceId, 'store_app', (current) => {
+      before = storeAppOf(current.settings);
+      return stored;
+    });
     const after = storeAppOf(workspace.settings);
     // Audited as a Workspace change, which also refreshes the storefront cache.
     await recordAudit({ workspaceId, actorUserId: req.user.id, action: 'workspace.store_app_update', entityType: 'Workspace', entityId: workspaceId, before, after, req });

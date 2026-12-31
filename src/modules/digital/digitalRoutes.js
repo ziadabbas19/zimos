@@ -81,7 +81,9 @@ staff.get(
     query: Joi.object({ status: Joi.string().valid('available', 'assigned'), limit: Joi.number().integer().min(1).max(500).default(100) }),
   }),
   view,
-  asyncHandler(async (req, res) => res.json(await service.listCodes(wsId(req), req.params.productId, req.query)))
+  asyncHandler(async (req, res) =>
+    res.json(await service.listCodes(wsId(req), req.params.productId, req.query, { reveal: req.tenant.hasPermission(P.PRODUCTS_MANAGE) }))
+  )
 );
 staff.post(
   '/products/:productId/codes',

@@ -7,7 +7,8 @@ const { AppError, ValidationError } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
 const discountService = require('./discountService');
 const rules = require('./discountRules');
-const { controls } = require('./discountValidation');
+const { controls, couponDate } = require('./discountValidation');
+const { storeDates } = require('./discountDates');
 
 /*
  * What SPEC §10.5–10.6 adds on top of the discounts module:
@@ -49,8 +50,8 @@ const schemas = {
       value: Joi.number().integer().min(0).optional(),
       minimumSubtotal: Joi.number().integer().min(0).optional(),
       productRestrictions: Joi.array().items(uuid).default([]),
-      startsAt: Joi.date().iso().optional(),
-      endsAt: Joi.date().iso().optional(),
+      startsAt: couponDate().optional(),
+      endsAt: couponDate().optional(),
       // One use per code is what a personal code usually means.
       usageLimit: Joi.number().integer().min(1).default(1),
       perCustomerLimit: Joi.number().integer().min(1).optional(),
@@ -70,7 +71,7 @@ function randomCode(length) {
 
 /** Creates `count` discounts that differ only in their random code. Returns the codes. */
 async function bulkGenerate(workspaceId, data, req) {
-  const { count, prefix, length, ...rules } = data;
+  const { count, prefix, length, ...rules } = await storeDates(workspaceId, data);
   if (rules.type !== 'free_shipping' && !rules.value) {
     throw new ValidationError([{ field: 'value', message: 'Enter the discount value' }]);
   }
@@ -182,11 +183,31 @@ async function assertMinimumOrder(workspaceId, subtotal, transaction) {
   }
 }
 
-/** For the shipping quote: the automatic discount these items would get and where they stand against the minimum. */
-async function quoteExtras(workspaceId, { subtotal, productIds, lines = null, workspace = null }) {
-  const auto = await bestAutomatic(workspaceId, { subtotal, productIds, lines, customerId: null, funnelId: null, who: null });
+/**
+ * For the shipping quote: the automatic discount these items would get and
+ * where they stand against the minimum; and `coupon`, the discount an order
+ * of them would take: the code typed (checked like the coupon preview: no
+ * for-whom rules), else the automatic one. `refused`: why the code was not.
+ */
+async function quoteExtras(workspaceId, { subtotal, productIds, lines = null, workspace = null, code = null, funnelId = null }) {
+  const context = { subtotal, productIds, lines, customerId: null, funnelId };
+  const auto = await bestAutomatic(workspaceId, { ...context, who: null });
   const minimum = minOrderAmount(workspace ? workspace.settings : await workspaceSettings(workspaceId));
+  let coupon = auto ? { discount: auto.discount, amount: auto.amount, code: null, automatic: true } : null;
+  let refused = null;
+  if (code) {
+    coupon = null;
+    try {
+      const { discount, amount } = await discountService.evaluate(workspaceId, String(code).trim().toUpperCase(), context);
+      coupon = { discount, amount, code: discount.code, automatic: false };
+    } catch (err) {
+      if (!(err instanceof AppError) || err.statusCode !== 422) throw err;
+      refused = err.code;
+    }
+  }
   return {
+    coupon,
+    refused,
     automaticDiscount: auto ? { amount: auto.amount, type: auto.discount.type, value: Number(auto.discount.value) } : null,
     minimumOrder: minimum === null ? null : { amount: minimum, remainingAmount: Math.max(0, minimum - subtotal), met: subtotal >= minimum },
   };
@@ -230,9 +251,17 @@ async function saveOrderRules(workspaceId, data, req) {
 async function previewCode(workspaceId, code, items, visitorId = null, funnelId = null) {
   const { priceLine } = require('../orders/orderService');
   const { applyBundleTiers } = require('../bundles/bundlePricing');
+  const combos = require('../combos/comboPricing');
   const lines = [];
-  // A product A/B test's price for this visitor (catalog/productTests.js).
-  for (const item of await require('../catalog/productTests').pinPrices(workspaceId, items, visitorId)) lines.push(await priceLine(workspaceId, item));
+  // Priced as the quote and the order price them: a combo as its products at its price, and a
+  // product A/B test's price for this visitor (catalog/productTests.js).
+  for (const item of await require('../catalog/productTests').pinPrices(workspaceId, await combos.expandItems(workspaceId, items), visitorId)) {
+    const line = await priceLine(workspaceId, item);
+    const combo = combos.comboOf(item);
+    if (combo) Object.assign(line, { comboKey: combo.key, combo });
+    lines.push(line);
+  }
+  combos.applyComboPricing(lines);
   await applyBundleTiers(workspaceId, lines);
   const subtotal = lines.reduce((sum, line) => sum + Number(line.lineTotalAmount), 0);
   try {

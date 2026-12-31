@@ -39,7 +39,7 @@ async function getCart(workspaceId, cartId) {
         as: 'items',
         include: [
           // The product rides along for its countdown offer (catalog/productPage.js) and to name and picture its line.
-          { model: db.ProductVariant, as: 'variant', include: [{ model: db.Product, as: 'product', attributes: ['id', 'name', 'slug', 'media', 'pageSettings', 'customFields'] }] },
+          { model: db.ProductVariant, as: 'variant', include: [{ model: db.Product, as: 'product', attributes: ['id', 'name', 'slug', 'status', 'media', 'pageSettings', 'customFields'] }] },
           { model: db.Offer, as: 'offer' },
         ],
       },
@@ -58,6 +58,7 @@ async function getCart(workspaceId, cartId) {
   const optionIndex = await menuOptions.choiceIndex(workspaceId, (cart.items || []).map((i) => i.selectedOptions));
   const totals = withComputedTotals(cart, testPrices, optionIndex);
   await priceCombos(workspaceId, cart, totals);
+  await markUnavailable(workspaceId, cart, totals);
   return require('../bundles/bundlePricing').applyToCartTotals(workspaceId, cart, totals);
 }
 
@@ -89,7 +90,51 @@ async function priceCombos(workspaceId, cart, totals) {
   totals.subtotal = totals.items.reduce((sum, i) => sum + i.lineTotal, 0);
 }
 
+/**
+ * A plain line that can no longer be bought — its product, variant or offer
+ * taken off sale, a menu choice of it gone — shows `unavailable` and counts
+ * nothing, as a combo's line does; the checkout would refuse it.
+ */
+async function markUnavailable(workspaceId, cart, totals) {
+  const plain = (cart.items || []).filter((row) => !row.comboId && row.variant);
+  if (plain.length === 0) return;
+  const forSale = (row) =>
+    row.variant.status === 'active' && Boolean(row.variant.product) && row.variant.product.status === 'active' && (!row.offerId || Boolean(row.offer && row.offer.status === 'active'));
+  const stale = await menuOptions.staleSelections(workspaceId, plain.map((row) => ({ id: row.id, productId: row.variant.productId, selection: row.selectedOptions })));
+  const gone = new Set(plain.filter((row) => !forSale(row) || stale.has(row.id)).map((row) => row.id));
+  for (const item of totals.items) {
+    if (gone.has(item.id)) Object.assign(item, { unavailable: true, currentUnitPrice: 0, extrasAmount: 0, priceChanged: false, lineTotal: 0 });
+  }
+  totals.subtotal = totals.items.reduce((sum, i) => sum + i.lineTotal, 0);
+}
+
+/**
+ * Why an order from this cart was refused, when it is lines that can no
+ * longer be bought: the refusal that names them, or null.
+ */
+async function unavailableRefusal(workspaceId, guestToken) {
+  const row = await db.Cart.findOne({ where: { workspaceId, guestToken, status: 'active' }, attributes: ['id'] });
+  const lines = row ? (await getCart(workspaceId, row.id)).items.filter((i) => i.unavailable) : [];
+  if (lines.length === 0) return null;
+  return new AppError('CART_ITEM_UNAVAILABLE', 'Something in the cart is no longer available', 422, lines.map((i) => ({ itemId: i.id, variantId: i.variantId })));
+}
+
 /** A whole combo as one cart line; the same combo with the same picks adds to its line. */
+/**
+ * Adds `line` to the cart, or its quantity to the line `same` finds. The cart
+ * is locked first, so two taps at once neither make two lines nor lose one of
+ * the two; what fits (stock, the maximum per order) is asked before, and again
+ * at checkout.
+ */
+async function putLine(cartId, line, same) {
+  await db.sequelize.transaction(async (transaction) => {
+    await db.Cart.findByPk(cartId, { attributes: ['id'], transaction, lock: transaction.LOCK.NO_KEY_UPDATE });
+    const existing = (await db.CartItem.findAll({ where: { cartId }, transaction })).find(same);
+    if (existing) await existing.update({ quantity: existing.quantity + line.quantity, unitPriceSnapshot: line.unitPriceSnapshot }, { transaction });
+    else await db.CartItem.create({ cartId, ...line }, { transaction });
+  });
+}
+
 async function addCombo(workspaceId, cartId, { comboId, comboSelection, quantity }) {
   const pricing = require('../combos/comboPricing');
   const combo = await pricing.activeCombo(workspaceId, comboId);
@@ -97,15 +142,11 @@ async function addCombo(workspaceId, cartId, { comboId, comboSelection, quantity
   const price = pricing.priceComponents(combo, components);
   // Only the components the shopper picks, in the combo's order: the same picks are the same line.
   const selection = components.filter(({ item }) => item.pickVariant).map(({ item, variant }) => ({ itemId: item.id, variantId: variant.id }));
-  const lines = await db.CartItem.findAll({ where: { cartId, comboId: combo.id } });
-  const existing = lines.find((line) => JSON.stringify(line.comboSelection || []) === JSON.stringify(selection));
+  const sameLine = (line) => line.comboId === combo.id && JSON.stringify(line.comboSelection || []) === JSON.stringify(selection);
+  const existing = (await db.CartItem.findAll({ where: { cartId } })).find(sameLine);
   // Every product of it in stock for this many, with what else the cart holds (inventory/sellable.js).
   await require('../inventory/sellable').assertCartStock(workspaceId, cartId, { comboId: combo.id, comboSelection: selection, quantity: (existing ? existing.quantity : 0) + quantity }, existing ? existing.id : null);
-  if (existing) {
-    await existing.update({ quantity: existing.quantity + quantity, unitPriceSnapshot: price.total });
-  } else {
-    await db.CartItem.create({ cartId, variantId: components[0].variant.id, comboId: combo.id, comboSelection: selection, quantity, unitPriceSnapshot: price.total });
-  }
+  await putLine(cartId, { variantId: components[0].variant.id, comboId: combo.id, comboSelection: selection, quantity, unitPriceSnapshot: price.total }, sameLine);
   return getCart(workspaceId, cartId);
 }
 
@@ -136,6 +177,8 @@ function withComputedTotals(cart, testPrices = new Map(), optionIndex = new Map(
       quantity: item.quantity,
       unitPriceSnapshot: item.unitPriceSnapshot,
       currentUnitPrice,
+      // What of it is priced extras: a fixed bundle price does not cover them.
+      extrasAmount: extras,
       priceChanged: Number(currentUnitPrice) !== Number(item.unitPriceSnapshot),
       lineTotal: Number(currentUnitPrice) * item.quantity,
       variant: item.variant ? toPublicVariant(item.variant) : null,
@@ -196,27 +239,22 @@ async function addItem(workspaceId, cartId, { variantId, offerId, quantity, cust
 
   // The same product with different answers ("Ahmed" / "Sara" engraved) is a
   // line of its own; only identical ones add up.
-  const candidates = await db.CartItem.findAll({ where: { cartId, variantId, offerId: offerId || null, comboId: null } });
-  const existing = candidates.find(
-    (line) => sameCustomizations(line.customizations, snapshot) && menuOptions.sameSelection(line.selectedOptions, picked.input)
-  );
+  const sameLine = (line) =>
+    line.variantId === variantId &&
+    (line.offerId || null) === (offerId || null) &&
+    !line.comboId &&
+    sameCustomizations(line.customizations, snapshot) &&
+    menuOptions.sameSelection(line.selectedOptions, picked.input);
+  const existing = (await db.CartItem.findAll({ where: { cartId } })).find(sameLine);
   // The product's maximum per order (catalog/purchaseLimits.js).
   await require('../catalog/purchaseLimits').assertCartMax(workspaceId, cartId, variantId, (existing ? existing.quantity : 0) + quantity, existing ? existing.id : null, offerId || null);
   // No more than the store can sell (inventory/sellable.js).
   await require('../inventory/sellable').assertCartStock(workspaceId, cartId, { variantId, offerId: offerId || null, quantity: (existing ? existing.quantity : 0) + quantity }, existing ? existing.id : null);
-  if (existing) {
-    await existing.update({ quantity: existing.quantity + quantity, unitPriceSnapshot: unitPrice });
-  } else {
-    await db.CartItem.create({
-      cartId,
-      variantId,
-      offerId: offerId || null,
-      quantity,
-      unitPriceSnapshot: unitPrice,
-      customizations: snapshot,
-      selectedOptions: picked.input,
-    });
-  }
+  await putLine(
+    cartId,
+    { variantId, offerId: offerId || null, quantity, unitPriceSnapshot: unitPrice, customizations: snapshot, selectedOptions: picked.input },
+    sameLine
+  );
   await bindUploadsToCart(snapshot, cartId);
 
   return getCart(workspaceId, cartId);
@@ -250,7 +288,7 @@ async function removeItem(workspaceId, cartId, itemId) {
 /** Used by the checkout endpoint to turn cart rows into orderService's item shape. */
 async function toOrderItems(workspaceId, cartId) {
   const cart = await db.Cart.findOne({ where: { id: cartId, workspaceId, status: 'active' }, include: [{ model: db.CartItem, as: 'items' }] });
-  if (!cart) throw new NotFoundError('Cart');
+  if (!cart) throw cartNotFound();
   if (!cart.items || cart.items.length === 0) {
     throw new AppError('EMPTY_CART', 'Cart has no items', 422);
   }
@@ -271,8 +309,21 @@ async function toOrderItems(workspaceId, cartId) {
   };
 }
 
-async function markConverted(workspaceId, cartId, orderId) {
-  await db.Cart.update({ status: 'converted' }, { where: { id: cartId, workspaceId } });
+/** The refusal for a cart that is not there to be ordered: never opened, or an order already. */
+const cartNotFound = () => new AppError('CART_NOT_FOUND', 'No active cart found for this token', 404);
+
+/**
+ * Holds an open cart for the order being made from it, until that order
+ * commits: the same cart sent from another tab waits here, then finds it
+ * ordered. Not FOR UPDATE, which would stop at any line being added to it.
+ */
+async function takeForOrder(workspaceId, cartId, transaction) {
+  const cart = await db.Cart.findOne({ where: { id: cartId, workspaceId }, attributes: ['id', 'status'], transaction, lock: transaction.LOCK.NO_KEY_UPDATE });
+  if (!cart || cart.status !== 'active') throw cartNotFound();
 }
 
-module.exports = { getOrCreateCart, getCart, addItem, updateItemQuantity, removeItem, toOrderItems, markConverted };
+async function markConverted(workspaceId, cartId, orderId, transaction = null) {
+  await db.Cart.update({ status: 'converted', convertedOrderId: orderId }, { where: { id: cartId, workspaceId, status: 'active' }, transaction });
+}
+
+module.exports = { getOrCreateCart, getCart, addItem, updateItemQuantity, removeItem, toOrderItems, takeForOrder, markConverted, cartNotFound, unavailableRefusal };

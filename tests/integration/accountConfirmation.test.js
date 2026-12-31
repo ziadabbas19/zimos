@@ -308,3 +308,48 @@ describe('access that used to rely on "active" meaning "confirmed"', () => {
     expect((await invite()).status).toBe(201);
   });
 });
+
+describe('a confirmed phone says nothing about whose email it is', () => {
+  /** Somebody signs up with an address that may not be theirs, and confirms their own phone. */
+  async function phoneOnlyAccount() {
+    const account = await softAccount();
+    await db.User.update({ phoneVerifiedAt: new Date() }, { where: { id: account.userId } });
+    return account;
+  }
+
+  it('they sign in and run their own store', async () => {
+    const account = await phoneOnlyAccount();
+    const signedIn = await login({ identifier: account.email });
+    expect(signedIn.status).toBe(200);
+    expect((await me(signedIn.body.accessToken)).body.confirmed).toBe(true);
+    const ws = await createWorkspace(signedIn.body.accessToken, 'Own Store');
+    const site = await websiteWithPage(ws.id, bearer(signedIn.body.accessToken));
+    const published = await request(app).post(`/api/v1/workspaces/${ws.id}/websites/${site.id}/publish`).set(bearer(signedIn.body.accessToken)).send({});
+    expect(published.status).toBe(201);
+  });
+
+  it("an invitation to the address does not let them into somebody's store until they confirm the email, which they still can", async () => {
+    const owner = await registerAndActivate();
+    const ws = await createWorkspace(owner.accessToken, 'Team Store');
+    const role = await db.Role.findOne({ where: { workspaceId: ws.id, key: 'order_operator' } });
+    const account = await phoneOnlyAccount();
+    const invite = () => request(app).post(`/api/v1/workspaces/${ws.id}/members`).set(bearer(owner.accessToken)).send({ email: account.email, roleId: role.id });
+
+    const refused = await invite();
+    expect(refused.status).toBe(409);
+    expect(refused.body.error.code).toBe('INVITEE_NOT_CONFIRMED');
+    expect(await db.Membership.count({ where: { workspaceId: ws.id, userId: account.userId } })).toBe(0);
+
+    expect((await confirmCode(account.accessToken, lastCode())).status).toBe(200);
+    expect((await db.User.findByPk(account.userId)).emailVerifiedAt).toBeTruthy();
+    expect((await invite()).status).toBe(201);
+  });
+
+  it('a console role is refused the same way', async () => {
+    const creator = await makePlatformUser('creator');
+    const account = await phoneOnlyAccount();
+    const refused = await request(app).post('/api/v1/admin/admins').set(bearer(creator.accessToken)).send({ email: account.email, role: 'admin' });
+    expect(refused.status).toBe(409);
+    expect(refused.body.error.code).toBe('USER_NOT_ACTIVE');
+  });
+});

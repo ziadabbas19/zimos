@@ -4,6 +4,7 @@ const { Router } = require('express');
 const Joi = require('joi');
 const validate = require('../../core/middleware/validate');
 const asyncHandler = require('express-async-handler');
+const { PERMISSIONS } = require('../../core/security/permissions');
 const reports = require('./reportsService');
 const { compareQuery } = require('./compareQuery');
 
@@ -39,7 +40,16 @@ const send = (key, load) =>
   });
 
 router.get('/sales', validate(schemas.sales), send('report', reports.getSalesReport));
-router.get('/products', validate(schemas.list), send('report', reports.getProductsReport));
+router.get(
+  '/products',
+  validate(schemas.list),
+  asyncHandler(async (req, res) => {
+    const report = await reports.getProductsReport(req.tenant.workspaceId, req.query);
+    // A product's margin gives its cost away: financial_reports.view, as the profit reports ask.
+    if (!req.tenant.hasPermission(PERMISSIONS.FINANCIAL_REPORTS_VIEW)) for (const row of report.products) delete row.margin;
+    res.json({ report });
+  })
+);
 router.get('/delivery', validate(schemas.plain), send('report', reports.getDeliveryReport));
 router.get('/customers', validate(schemas.plain), send('report', reports.getCustomersReport));
 router.get('/insights', validate(schemas.plain), send('insights', reports.getInsights));
@@ -63,7 +73,6 @@ router.use(require('./board/boardRoutes'));
 // The order table names customers only to a teammate who may see orders.
 const detailed = require('./orderProductReports');
 const { requireStoreFeature } = require('../../core/middleware/storeFeatures');
-const { PERMISSIONS } = require('../../core/security/permissions');
 
 const gated = requireStoreFeature('order_product_reports');
 const STAGE_KEYS = require('../orders/orderStage').STAGES;

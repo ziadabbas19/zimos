@@ -1,6 +1,7 @@
 'use strict';
 const Joi = require('joi');
 const joiEmail = require('../../core/utils/joiEmail');
+const joiPhone = require('../../core/utils/joiPhone');
 const { workspaceRef } = require('../../core/utils/workspaceSlug');
 const { customizationsInputSchema } = require('../catalog/customFields');
 const { formFieldsBodySchema } = require('./checkoutForm');
@@ -14,8 +15,8 @@ const MAX_LINE_QUANTITY = 1000;
 
 const contact = Joi.object({
   fullName: Joi.string().max(200).required(),
-  phone: Joi.string().max(32).required(),
-  alternatePhone: Joi.string().max(32).allow(null, '').optional(),
+  phone: joiPhone().required(),
+  alternatePhone: joiPhone().allow(null, '').optional(),
   email: joiEmail().allow(null, '').optional(),
 });
 

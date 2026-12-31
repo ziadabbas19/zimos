@@ -3,6 +3,7 @@
 const env = require('../../config/env');
 const logger = require('../../core/utils/logger');
 const db = require('../../db/models');
+const { isTransient } = require('../../core/utils/retry');
 const emailTemplates = require('./emailTemplates');
 const brevoEmailProvider = require('./brevoEmailProvider');
 const twilioSmsProvider = require('./twilioSmsProvider');
@@ -94,6 +95,10 @@ async function persist({ workspaceId, channel, provider, recipient, template, st
   });
 }
 
+// A failed send answers `permanent: true` when trying again cannot help (the provider refused
+// this message: a 4xx). Without it the caller's job may throw, and the queue tries again later.
+const permanence = (err) => (err && !isTransient(err) ? { permanent: true } : {});
+
 async function sendEmail({ recipient, template, data, workspaceId = null, orderId = null }) {
   const provider = env.notifications.emailProvider;
   // The console's sender name, signature and footer links (PLATFORM_SETTINGS_ENABLED); null = as before. Never throws.
@@ -114,6 +119,7 @@ async function sendEmail({ recipient, template, data, workspaceId = null, orderI
   let error = null;
   let attempts = 1;
   let messageId = null;
+  let failure = null;
   try {
     if (provider === 'console') {
       messageId = consoleMessageId();
@@ -130,18 +136,19 @@ async function sendEmail({ recipient, template, data, workspaceId = null, orderI
       attempts = sent.attempts || attempts;
       messageId = sent.messageId ? String(sent.messageId).trim().replace(/^<|>$/g, '') : null;
     } else {
-      throw new Error(`Email provider "${provider}" is not configured`);
+      throw Object.assign(new Error(`Email provider "${provider}" is not configured`), { permanent: true });
     }
   } catch (err) {
     status = 'failed';
     error = err.message;
     attempts = err.attempts || attempts;
+    failure = err;
     logger.error(`[notification:email] ${template} -> ${recipient} failed after ${attempts} attempt(s): ${err.message}`);
   }
 
   await persist({ workspaceId, channel: 'email', provider, recipient, template, status, error, attempts, orderId, subject, providerMessageId: status === 'sent' ? messageId : null });
   if (status === 'sent' && provider === 'console') delivery.simulate.afterConsoleSend({ channel: 'email', recipient, messageId });
-  return { status, error, subject, attempts };
+  return { status, error, subject, attempts, ...permanence(failure) };
 }
 
 async function sendChannel(channel, provider, { recipient, template, data, workspaceId = null, orderId = null }) {
@@ -149,11 +156,12 @@ async function sendChannel(channel, provider, { recipient, template, data, works
   let error = null;
   let attempts = 1;
   let messageId = null;
+  let failure = null;
   try {
     if (provider === 'console') {
       // WhatsApp's console reaches nobody: in production that is a failed send, so every
       // caller falls back to SMS (or, for sign-in codes, email) — PLATFORM_WHATSAPP.md.
-      if (channel === 'whatsapp' && env.isProduction) throw new Error('WHATSAPP_PROVIDER is console: nothing is sent in production');
+      if (channel === 'whatsapp' && env.isProduction) throw Object.assign(new Error('WHATSAPP_PROVIDER is console: nothing is sent in production'), { permanent: true });
       messageId = consoleMessageId();
       // Nothing leaves the server: logged, as before.
       logger.info(`[notification:${channel}] ${template} -> ${recipient}`, { data: loggable(data) });
@@ -165,18 +173,19 @@ async function sendChannel(channel, provider, { recipient, template, data, works
       attempts = sent.attempts || attempts;
       messageId = sent.sid || null;
     } else {
-      throw new Error(`Notification provider "${provider}" is not configured with credentials`);
+      throw Object.assign(new Error(`Notification provider "${provider}" is not configured with credentials`), { permanent: true });
     }
   } catch (err) {
     status = 'failed';
     error = err.message;
     attempts = err.attempts || attempts;
+    failure = err;
     logger.error(`[notification:${channel}] ${template} -> ${recipient} failed after ${attempts} attempt(s): ${err.message}`);
   }
 
   await persist({ workspaceId, channel, provider, recipient, template, status, error, attempts, orderId, subject: orderId ? smsBody(template, data) : null, providerMessageId: status === 'sent' ? messageId : null });
   if (status === 'sent' && provider === 'console') deliveryStatus().simulate.afterConsoleSend({ channel, recipient, messageId });
-  return { status, error, attempts };
+  return { status, error, attempts, ...permanence(failure) };
 }
 
 /** Why an SMS to `recipient` may not be sent (SMS_ALLOWED_COUNTRIES), or null. Read as Twilio is given it. */
@@ -200,7 +209,7 @@ async function refuseSms({ recipient, template, workspaceId = null, orderId = nu
 
 async function sendSms(opts) {
   const refusal = smsCountryRefusal(opts.recipient);
-  if (refusal) return refuseSms(opts, refusal);
+  if (refusal) return { ...(await refuseSms(opts, refusal)), permanent: true };
   // The daily caps (SMS_PLATFORM_DAILY_CAP, SMS_STORE_DAILY_CAP), counted for every send attempted.
   const budget = await require('./smsBudget').reserve({ workspaceId: opts.workspaceId || null });
   if (!budget.ok) return refuseSms(opts, budget.error);

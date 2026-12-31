@@ -10,12 +10,11 @@ const { creditNoteForRefund } = require('../invoices/invoiceService');
 const gateways = require('./gateways');
 const gatewayRuntime = require('./gatewayRuntime');
 const { GatewayRejectedError, GatewayAuthError } = require('./gateways/gatewayErrors');
+const { STORE_TENDERS } = require('./storeTenders');
 
 // `mock` authorises and captures in-process without moving any money, so it is
 // a development/test fixture only — never a production gateway. `cod` is real:
 // the money is collected by the courier on delivery.
-// Store-held tenders: refunded to the card or the balance, never through a gateway.
-const STORE_TENDERS = ['gift_card', 'store_credit', 'loyalty'];
 const PROVIDERS = {
   mock: require('./providers/mockProvider'),
   cod: require('./providers/codProvider'),
@@ -491,4 +490,5 @@ module.exports = {
   applyProcessedRefund,
   financialStateAfterRefund,
   listRefunds,
+  sumRefunds,
 };

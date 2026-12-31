@@ -19,8 +19,9 @@ const {
   EMPTY_TREE,
 } = require('./funnelGraph');
 const { conditionProblem, pickNextEdge } = require('./funnelRouting');
-const { assertBumpOfferUsable, bumpProblem, presentBump } = require('../checkout/orderBump');
+const { assertBumpOfferUsable, bumpProblem, loadBumpOffer, presentBump } = require('../checkout/orderBump');
 const funnelOfferMerge = require('./funnelOfferMerge');
+const { versionOf, assertNotNewer } = require('../pages/draftVersion');
 const entitlements = require('../billing/entitlementsService');
 
 const Op = db.Sequelize.Op;
@@ -66,10 +67,11 @@ async function loadFunnel(workspaceId, funnelId, transaction) {
   return scoped(db.Funnel, workspaceId).findByPkOrThrow(funnelId, transaction ? { transaction } : {});
 }
 
-async function loadStep(workspaceId, funnelId, stepId, transaction) {
+async function loadStep(workspaceId, funnelId, stepId, transaction, lock) {
   const step = await db.FunnelStep.findOne({
     where: { id: stepId, funnelId, workspaceId },
     ...(transaction ? { transaction } : {}),
+    ...(lock ? { lock } : {}),
   });
   if (!step) throw new NotFoundError('FunnelStep');
   return step;
@@ -181,8 +183,11 @@ async function getFunnel(workspaceId, funnelId) {
     });
     if (rev) publishedRevision = rev;
   }
-  return { funnel, steps, edges, publishedRevision };
+  return { funnel, steps: steps.map(withDraftVersion), edges, publishedRevision };
 }
+
+/** A step with which draft of its page it holds (pages/draftVersion.js), for the editor to give back with its next save. */
+const withDraftVersion = (step) => ({ ...step.toJSON(), draftVersion: versionOf(step.builderData) });
 
 async function updateFunnel(workspaceId, funnelId, data, req) {
   const funnel = await loadFunnel(workspaceId, funnelId);
@@ -302,7 +307,7 @@ async function duplicateFunnel(workspaceId, funnelId, data, req) {
       transaction: t,
     });
 
-    return { funnel, steps, edges };
+    return { funnel, steps: steps.map(withDraftVersion), edges };
   });
 }
 
@@ -373,7 +378,12 @@ async function getStep(workspaceId, funnelId, stepId) {
 
 async function updateStep(workspaceId, funnelId, stepId, data, req) {
   await loadFunnel(workspaceId, funnelId);
-  const step = await loadStep(workspaceId, funnelId, stepId);
+  return db.sequelize.transaction((t) => saveStep(workspaceId, funnelId, stepId, data, req, t));
+}
+
+async function saveStep(workspaceId, funnelId, stepId, data, req, t) {
+  // A page is saved over the one it was made from: of two at once, the second waits and is checked.
+  const step = await loadStep(workspaceId, funnelId, stepId, t, data.builderData !== undefined && t.LOCK.UPDATE);
   const before = step.toJSON();
 
   const patch = {};
@@ -381,10 +391,11 @@ async function updateStep(workspaceId, funnelId, stepId, data, req) {
   if (data.name !== undefined) patch.name = data.name;
   if (data.seo !== undefined) patch.seo = data.seo;
   if (data.builderData !== undefined) {
+    assertNotNewer(data.draftVersion, before.builderData, data.builderData, 'The page was changed somewhere else', 'PAGE_CHANGED');
     validateStepData(data.builderData, { label: `step "${step.key}"` });
     patch.builderData = data.builderData;
     // A copied "HTML code" section gets its own copy of the code (customCode/htmlBlocks.js).
-    await require('../customCode/htmlBlocks').keepCopies(workspaceId, data.builderData);
+    await require('../customCode/htmlBlocks').keepCopies(workspaceId, data.builderData, { transaction: t });
   }
   if (data.offerId !== undefined) {
     if (data.offerId) await assertOfferUsable(workspaceId, data.offerId);
@@ -400,7 +411,7 @@ async function updateStep(workspaceId, funnelId, stepId, data, req) {
     patch.bumpOfferId = null;
   }
 
-  await step.update(patch);
+  await step.update(patch, { transaction: t });
   await recordAudit({
     workspaceId,
     actorUserId: req.user.id,
@@ -410,6 +421,7 @@ async function updateStep(workspaceId, funnelId, stepId, data, req) {
     before,
     after: step.toJSON(),
     req,
+    transaction: t,
   });
   return step;
 }
@@ -574,9 +586,12 @@ async function publishFunnel(workspaceId, funnelId, userId, note, req) {
     });
 
     // A countdown's "N hours" becomes a fixed date the first time it goes live (pages/countdownDeadline.js).
+    const redrafted = [];
     for (const row of stepRows) {
       const stamped = require('../pages/countdownDeadline').stampCountdowns(row.builderData);
-      if (stamped.changed) await row.update({ builderData: stamped.tree }, { transaction: t });
+      if (!stamped.changed) continue;
+      await row.update({ builderData: stamped.tree }, { transaction: t });
+      redrafted.push({ id: row.id, key: row.key, builderData: row.builderData, draftVersion: versionOf(row.builderData) });
     }
     // …and on the pages of the split tests running on it (splitTestCountdowns.js).
     await require('./splitTestCountdowns').stampRunning(workspaceId, funnelId, t);
@@ -610,18 +625,10 @@ async function publishFunnel(workspaceId, funnelId, userId, note, req) {
         }
       }
       if (s.bumpOfferId) {
-        const bump = await db.Offer.findOne({
-          where: { id: s.bumpOfferId, workspaceId },
-          include: [
-            { model: db.Product, as: 'product', attributes: ['id', 'status', 'customFields'] },
-            { model: db.OfferVariant, as: 'lines', include: [{ model: db.ProductVariant, as: 'variant', attributes: ['id', 'status'] }] },
-          ],
-          transaction: t,
-        });
-        if (bumpProblem(bump)) {
+        if (bumpProblem(await loadBumpOffer(workspaceId, s.bumpOfferId, t))) {
           problems.push({
             field: `steps.${s.key}.bumpOfferId`,
-            message: `The order bump on step "${s.key}" can no longer be offered (archived, unpriced or asks for custom details)`,
+            message: `The order bump on step "${s.key}" can no longer be offered (archived, unpriced or asks the shopper for details or a choice)`,
           });
         }
       }
@@ -669,7 +676,7 @@ async function publishFunnel(workspaceId, funnelId, userId, note, req) {
       transaction: t,
     });
 
-    return { funnel, revision };
+    return { funnel, revision, steps: redrafted };
   });
 }
 
@@ -843,6 +850,14 @@ async function loadPublishedSnapshot(workspaceId, funnelId, transaction) {
   return { funnel, snapshot: revision.snapshot || {} };
 }
 
+/** Whether the visitor may go on to the offers after the order this session already placed. */
+async function stillBuying(workspaceId, snapshot, session, transaction = undefined) {
+  const step = (snapshot.steps || []).find((s) => s.key === session.currentStepKey);
+  const offer = step && step.offerId ? await db.Offer.findOne({ where: { id: step.offerId, workspaceId }, attributes: ['id', 'countdownMinutes'], transaction }) : null;
+  const order = await db.Order.findOne({ where: { id: session.orderId, workspaceId }, transaction });
+  return funnelOfferMerge.orderTakesOffers(workspaceId, order, offer, transaction);
+}
+
 async function startSession(workspaceId, funnelRef, body) {
   const where = { workspaceId };
   if (UUID_RE.test(funnelRef)) where.id = funnelRef;
@@ -860,6 +875,12 @@ async function startSession(workspaceId, funnelRef, body) {
     where: { workspaceId, funnelId: funnel.id, visitorId: body.visitorId, status: 'active' },
     order: [['createdAt', 'DESC']],
   });
+  // A visitor who bought and left before the end comes back to a new journey, not to the offers after that order.
+  if (session && session.orderId && !(await stillBuying(workspaceId, snapshot, session))) {
+    // `silent`: the offer's countdown runs from the row's last move, and a tab may still be open on it.
+    await session.update({ status: 'abandoned' }, { silent: true });
+    session = null;
+  }
   if (!session) {
     session = await db.FunnelSession.create({
       workspaceId,
@@ -915,6 +936,8 @@ async function getSessionStep(workspaceId, funnelId, sessionId) {
     await resetSessionToEntry(session, snapshot);
   }
   const payload = await resolveStepPayload(workspaceId, snapshot, session.currentStepKey, session);
+  // An offer that can no longer be taken after this order is not shown, as an archived one isn't.
+  if (payload.offer && session.orderId && !(await stillBuying(workspaceId, snapshot, session))) delete payload.offer;
   // Whether accepting this offer joins the checkout order (funnelOfferMerge) — the card says so.
   if (payload.offer) payload.offerJoinsOrder = await funnelOfferMerge.offerJoinsOrder(workspaceId, session);
   return { funnel: publicFunnel(funnel), session: publicSession(session), ...payload };
@@ -953,6 +976,8 @@ async function createFollowOnOrder(workspaceId, funnelId, step, session, req, tr
   // Its countdown ran out (the session has stayed on this step since it began).
   const countdown = require('../offers/offerCountdown');
   countdown.assertOpen(offer, session.updatedAt, countdown.funnelOfferExpired);
+  // The order it would follow was cancelled, or is no longer a fresh purchase.
+  if (!(await funnelOfferMerge.orderTakesOffers(workspaceId, original, offer, transaction))) throw countdown.funnelOfferExpired();
 
   const { order } = await orderService.createOrder(
     workspaceId,
@@ -1037,6 +1062,9 @@ async function advanceSession(workspaceId, funnelId, sessionId, body, req) {
     if (outcome.type === 'accepted_offer' && OFFER_STEP_TYPES.has(currentStep.stepType)) {
       accepted = await funnelOfferMerge.acceptOffer({ workspaceId, funnelId, step: currentStep, session, req, variantId: outcome.variantId }, t);
       if (!accepted) followOn = await createFollowOnOrder(workspaceId, funnelId, currentStep, session, req, t, outcome.variantId);
+      // The order that took the offer counts for the variant of this step the visitor saw.
+      const took = followOn ? followOn.order : accepted.merged || accepted.followOn;
+      if (took) await require('./splitTests').recordOrder(workspaceId, funnelId, session.visitorId, took.id, t, { stepKey: currentStep.key });
     }
 
     // completed_checkout carries the order just placed on this step. An order
@@ -1086,6 +1114,7 @@ async function advanceSession(workspaceId, funnelId, sessionId, body, req) {
       }
       await session.save({ transaction: t });
       const payload = await resolveStepPayload(workspaceId, snapshot, session.currentStepKey, session);
+      if (payload.offer && session.orderId && !(await stillBuying(workspaceId, snapshot, session, t))) delete payload.offer;
       // Whether accepting this offer joins the checkout order (funnelOfferMerge) — the card says so.
       if (payload.offer) payload.offerJoinsOrder = await funnelOfferMerge.offerJoinsOrder(workspaceId, session, t);
       result = { ...(finished ? { done: true } : {}), session: publicSession(session), ...payload };
@@ -1129,6 +1158,7 @@ module.exports = {
   updateFunnel,
   duplicateFunnel,
   deleteFunnel,
+  withDraftVersion,
   createStep,
   listSteps,
   getStep,

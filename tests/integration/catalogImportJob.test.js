@@ -41,6 +41,17 @@ describe('runImport', () => {
     expect(await db.Product.count({ where: { workspaceId: workspace.id } })).toBe(2);
   });
 
+  it('leaves out an offer an older export wrote without a price of its own', async () => {
+    const offer = (name, fields) => ({ name, lines: [{ variantIndex: 0, quantity: 2 }], ...fields });
+    const mug = { ...good('Mug', 1), offers: [offer('Two mugs', { pricingMode: 'fixed', priceAmount: 4000 }), offer('Old pack', { pricingMode: 'computed', priceAmount: null })] };
+    const { row, workspace } = await importRow({ payload: [mug], total: 1 });
+    await transfer.runImport(row.id);
+    expect((await db.CatalogImport.findByPk(row.id)).status).toBe('done');
+    const names = (await db.Offer.findAll({ where: { workspaceId: workspace.id } })).map((o) => o.name);
+    expect(names).toContain('Two mugs');
+    expect(names).not.toContain('Old pack');
+  });
+
   it('writes its counts while it runs, so the dashboard can show them', async () => {
     const payload = [good('One', 1), noPrice('Two', 2), good('Three', 3)];
     const { row } = await importRow({ payload, total: payload.length });

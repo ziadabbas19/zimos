@@ -14,6 +14,7 @@ const orderDocuments = require('./orderDocuments');
 const trackingImport = require('./trackingImport');
 const { invoicePdf: buildInvoicePdf } = require('./orderInvoicePdf');
 const orderLock = require('./orderLock');
+const { afterOrderCompleted } = require('./orderCompletion');
 
 // Every order a handler answers with goes out through the lock (orderLock):
 // a locked order's customer details hidden, `contactLocked` on every order.
@@ -28,8 +29,13 @@ const create = asyncHandler(async (req, res) => {
   const { order, items } = await service.createOrder(req.tenant.workspaceId, body, req, {
     shippingOverride: manualOrder.shippingOverrideOf({ shippingAmount }),
   });
+  // The checkout this customer left before they phoned is no longer a lost one.
+  if (order.completedAt) await afterOrderCompleted(req.tenant.workspaceId, order);
   res.status(201).json({ order: await present(req, { ...order.toJSON(), items }) });
 });
+
+/** The order a repeated request had already made (core/middleware/idempotency). */
+const created = async (req, orderId) => ({ order: await present(req, await service.getOrder(req.tenant.workspaceId, orderId)) });
 
 const manualPreview = asyncHandler(async (req, res) => {
   res.json({ preview: await manualOrder.preview(req.tenant.workspaceId, req.body, req) });
@@ -205,6 +211,7 @@ const updateShipment = asyncHandler(async (req, res) => {
 
 module.exports = {
   create,
+  created,
   get,
   list,
   pipeline,

@@ -3,7 +3,14 @@
 const crypto = require('crypto');
 const Joi = require('joi');
 const carrierHttp = require('./carrierHttp');
-const { CarrierAuthError, CarrierPermissionError, CarrierError, sanitizeCarrierMessage } = require('./carrierErrors');
+const {
+  CarrierAuthError,
+  CarrierPermissionError,
+  CarrierError,
+  bookingUnclear,
+  checkBeforeRebooking,
+  sanitizeCarrierMessage,
+} = require('./carrierErrors');
 const { AppError } = require('../../../core/errors/AppError');
 const { assertInt } = require('../../../core/utils/money');
 const { normalizePhone } = require('../../../core/utils/phone');
@@ -143,7 +150,7 @@ async function tokenFor(creds, { fresh = false } = {}) {
 const DENIED = /authorization has been denied/i;
 const isDenied = (res) => res.status === 401 || Boolean(res.json && DENIED.test(String(res.json.Message || '')));
 
-function failFrom(res, creds) {
+function failFrom(res, creds, action) {
   const body = res.json || {};
   if (isDenied(res)) {
     // Reached only with a token Mylerz issued moments ago: the login works,
@@ -153,7 +160,9 @@ function failFrom(res, creds) {
     );
   }
   const message = sanitizeCarrierMessage(body.ErrorDescription || body.Message, secretsOf(creds));
-  return new CarrierError(message ? `Mylerz: ${message}` : `Mylerz returned HTTP ${res.status}`, { httpStatus: res.status });
+  const said = message ? `Mylerz: ${message}` : `Mylerz returned HTTP ${res.status}`;
+  const unclear = action === 'create' && bookingUnclear(res);
+  return new CarrierError(unclear ? `${said.replace(/[.\s]+$/, '')}. ${checkBeforeRebooking('Mylerz', 'package')}` : said, { httpStatus: res.status });
 }
 
 /**
@@ -176,8 +185,7 @@ async function call(creds, { method = 'GET', path, body, retry = false, action, 
     } catch (err) {
       if (action === 'create') {
         throw new CarrierError(
-          `Mylerz did not respond (${err.message || 'network error'}). The package may still have been created — ` +
-            'check your Mylerz dashboard before booking this order again.'
+          `Mylerz did not respond (${err.message || 'network error'}). ${checkBeforeRebooking('Mylerz', 'package')}`
         );
       }
       throw new CarrierError(`Mylerz did not respond (${err.message || 'network error'})`);
@@ -190,7 +198,7 @@ async function call(creds, { method = 'GET', path, body, retry = false, action, 
     const retry = await tokenFor(creds, { fresh: true });
     res = await send(retry.token);
   }
-  if (!res.ok || !res.json || res.json.IsErrorState === true || res.json.Message) throw failFrom(res, creds);
+  if (!res.ok || !res.json || res.json.IsErrorState === true || res.json.Message) throw failFrom(res, creds, action);
   return res.json.Value;
 }
 
@@ -424,7 +432,9 @@ async function createShipment(creds, input) {
   const refusal = (created && created.ErrorMessage) || (value && value.ErrorMessage);
   if (!created || !created.BarCode) {
     const message = sanitizeCarrierMessage(refusal, secretsOf(creds));
-    throw new CarrierError(message ? `Mylerz: ${message}` : 'Mylerz accepted the order but returned no barcode');
+    throw new CarrierError(
+      message ? `Mylerz: ${message}` : `Mylerz accepted the order but returned no barcode. ${checkBeforeRebooking('Mylerz', 'package')}`
+    );
   }
   return {
     trackingNumber: String(created.BarCode),

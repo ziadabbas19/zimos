@@ -3,7 +3,6 @@
 const { Op } = require('sequelize');
 const db = require('../../db/models');
 const queue = require('../../core/queue');
-const logger = require('../../core/utils/logger');
 
 /**
  * WhatsApp quick-reply confirmation (SPEC §14.2, template 1).
@@ -70,22 +69,20 @@ function intentOf(msg) {
   return null;
 }
 
-/** Called by the webhook for every new inbound message; queues the ones that are replies. */
+/**
+ * Called by the webhook for every new inbound message; queues the ones that are
+ * replies. A failure is thrown, so Meta sends the message again (whatsappService).
+ */
 async function enqueue(workspaceId, msg, phoneNormalized) {
-  try {
-    const found = intentOf(msg);
-    if (!found) return false;
-    await queue.add(
-      'notifications',
-      JOB,
-      { intent: found.intent, isButton: found.isButton, phoneNormalized, repliedToWaMessageId: (msg.context && msg.context.id) || null, waMessageId: msg.id || null },
-      { workspaceId, dedupeKey: msg.id ? `waqr:${msg.id}` : undefined }
-    );
-    return true;
-  } catch (err) {
-    logger.error(`[whatsapp.quick_reply] could not queue a reply for ${workspaceId}: ${err.message}`);
-    return false;
-  }
+  const found = intentOf(msg);
+  if (!found) return false;
+  await queue.add(
+    'notifications',
+    JOB,
+    { intent: found.intent, isButton: found.isButton, phoneNormalized, repliedToWaMessageId: (msg.context && msg.context.id) || null, waMessageId: msg.id || null },
+    { workspaceId, dedupeKey: msg.id ? `waqr:${msg.id}` : undefined }
+  );
+  return true;
 }
 
 /** { order } for the reply, or { order: null, reason } when it answers nothing it may act on. */

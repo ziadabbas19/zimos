@@ -106,7 +106,7 @@ router.post(
     body: Joi.object({
       code: Joi.string().trim().min(1).max(100).required(),
       items: Joi.array()
-        .items(Joi.object({ variantId: uuid.required(), offerId: uuid.optional(), quantity: Joi.number().integer().min(1).max(1000).default(1) }))
+        .items(require('../storefront/storefrontValidation').quotedItem)
         .min(1)
         .max(50)
         .required(),

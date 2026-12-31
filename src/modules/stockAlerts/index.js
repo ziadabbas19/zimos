@@ -106,20 +106,36 @@ async function notify(event) {
   const options = variant.optionValues && Object.keys(variant.optionValues).length ? ` (${Object.values(variant.optionValues).join(' / ')})` : '';
   const name = `${variant.product.name}${options}`;
   const send = require('../notifications/notify');
+  // Only a message that went out ends the wait. Those left waiting are the oldest, so the next batch starts after them.
+  let left = 0;
+  let toRetry = 0;
   for (;;) {
-    const batch = await db.StockAlert.findAll({ where: { variantId: variant.id, status: 'waiting' }, limit: BATCH, order: [['createdAt', 'ASC']] });
+    const batch = await db.StockAlert.findAll({ where: { variantId: variant.id, status: 'waiting' }, limit: BATCH, offset: left, order: [['createdAt', 'ASC'], ['id', 'ASC']] });
     if (!batch.length) break;
+    const before = toRetry;
     for (const a of batch) {
+      // Taken before it is sent: two restocks at once tell a shopper once.
+      const [taken] = await db.StockAlert.update({ status: 'notified', notifiedAt: new Date() }, { where: { id: a.id, status: 'waiting' } });
+      if (taken !== 1) continue;
       const lang = (a.locale || (workspace && workspace.defaultLocale)) === 'en' ? 'en' : 'ar';
+      let sent;
       if (a.channel === 'email') {
-        await send.email({ recipient: a.target, template: 'back_in_stock', data: { productName: name, url, storeName: workspace ? workspace.name : '', locale: lang }, workspaceId });
+        sent = await send.email({ recipient: a.target, template: 'back_in_stock', data: { productName: name, url, storeName: workspace ? workspace.name : '', locale: lang }, workspaceId });
       } else {
         const body = lang === 'en' ? `${name} is back in stock at ${workspace.name}: ${url}` : `${name} رجع متاح في ${workspace.name}: ${url}`;
-        await send.sms({ recipient: a.target, template: 'back_in_stock', data: { body }, workspaceId });
+        sent = await send.sms({ recipient: a.target, template: 'back_in_stock', data: { body }, workspaceId });
       }
-      await a.update({ status: 'notified', notifiedAt: new Date() });
+      if (sent.status !== 'sent') {
+        await db.StockAlert.update({ status: 'waiting', notifiedAt: null }, { where: { id: a.id } });
+        left += 1;
+        if (sent.status === 'failed' && !sent.permanent) toRetry += 1;
+      }
     }
+    // Not one of a batch went: the provider is down, or the day's SMS cap is reached.
+    if (toRetry - before === batch.length) break;
   }
+  // The queue runs this again for the ones still waiting.
+  if (toRetry > 0) throw new Error(`${toRetry} back-in-stock message(s) could not be sent`);
   return null;
 }
 

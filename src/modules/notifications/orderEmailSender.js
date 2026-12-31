@@ -7,6 +7,7 @@ const db = require('../../db/models');
 const validate = require('../../core/middleware/validate');
 const joiEmail = require('../../core/utils/joiEmail');
 const { recordAudit } = require('../audit/auditService');
+const { changeSetting } = require('../workspaces/workspaceSettings');
 
 /**
  * Who the store's order emails are from (SPEC §14.5 "the 'From' email for
@@ -46,12 +47,12 @@ async function get(workspaceId) {
 }
 
 async function set(workspaceId, { fromName, replyTo }, req) {
-  const workspace = await db.Workspace.findByPk(workspaceId);
-  const before = read(workspace.settings);
   const next = { fromName: fromName ? String(fromName).trim() : null, replyTo: replyTo ? String(replyTo).trim().toLowerCase() : null };
-  workspace.settings = { ...(workspace.settings || {}), [SETTINGS_KEY]: next };
-  workspace.changed('settings', true);
-  await workspace.save();
+  let before;
+  const workspace = await changeSetting(workspaceId, SETTINGS_KEY, (current) => {
+    before = read(current.settings);
+    return next;
+  });
   await recordAudit({ workspaceId, actorUserId: req.user.id, action: 'order_email.sender_update', entityType: 'Workspace', entityId: workspaceId, before, after: next, req });
   return { sender: read(workspace.settings), storeName: workspace.name };
 }

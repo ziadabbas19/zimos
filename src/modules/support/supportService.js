@@ -34,7 +34,8 @@ const PRIORITY_RANK_SQL = db.sequelize.literal(
 );
 const CATEGORIES = ['general', 'billing', 'orders', 'shipping', 'payments', 'technical', 'account'];
 
-const MERCHANT_LIST_CAP = 100;
+// The page counts and searches what it holds, so it is given them all.
+const MERCHANT_LIST_CAP = 1000;
 const ADMIN_LIMIT_DEFAULT = 50;
 const ADMIN_LIMIT_MAX = 200;
 

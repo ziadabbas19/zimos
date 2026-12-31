@@ -4,6 +4,7 @@ const db = require('../../db/models');
 const { QueryTypes } = require('sequelize');
 const { scoped } = require('../../core/utils/scopedRepository');
 const { normalizePhone } = require('../../core/utils/phone');
+const latinDigits = require('../../core/utils/latinDigits');
 const { AppError, NotFoundError, ConflictError } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
 const { rulesSchema, STATS_CTE, statsCteOf, DELIVERY_RATE_SQL, toSql } = require('./segmentRules');
@@ -15,7 +16,7 @@ const { rulesSchema, STATS_CTE, statsCteOf, DELIVERY_RATE_SQL, toSql } = require
  */
 
 const MAX_TAGS = 50;
-const EXPORT_LIMIT = 10000;
+const EXPORT_BATCH = 5000;
 
 /** Trimmed, lower-cased, de-duplicated; a tag is at most 60 characters. */
 function cleanTags(tags) {
@@ -86,9 +87,10 @@ async function buildFilter(workspaceId, { q, type, tag, consent, segmentId, rule
   if (segmentId) add(toSql(await loadSegmentRules(workspaceId, segmentId), 'seg'));
   if (rules) add(toSql(rules, 'adhoc'));
 
-  const text = String(q || '').trim();
+  // Digits typed on an Arabic keyboard find the same phone; names are compared as the orders list compares them.
+  const text = latinDigits(q || '').trim();
   if (text) {
-    const parts = ['c.full_name ILIKE :qLike', 'c.email ILIKE :qLike'];
+    const parts = ['zimos_normalize_search(c.full_name) LIKE zimos_normalize_search(:qLike)', 'c.email ILIKE :qLike'];
     replacements.qLike = `%${text.replace(/[\\%_]/g, '\\$&')}%`;
     const digits = text.replace(/\D/g, '');
     if (digits.length >= 3) {
@@ -179,15 +181,26 @@ function csvCell(value) {
 }
 
 async function exportContacts(workspaceId, params, req) {
-  const { where, replacements } = await buildFilter(workspaceId, params);
-  const rows = await db.sequelize.query(
-    `WITH ${STATS_CTE}
-     ${SELECT_SQL}
-     WHERE ${where}
-     ORDER BY c.created_at DESC, c.id DESC
-     LIMIT ${EXPORT_LIMIT}`,
+  const { where, replacements, onOrders } = await buildFilter(workspaceId, params);
+  // Everyone the filter matches, then their details a batch at a time: the file is whole however many they are.
+  const matched = await db.sequelize.query(
+    `${onOrders ? `WITH ${STATS_CTE} ` : ''}SELECT c.id FROM customers c${onOrders ? ' LEFT JOIN stats s ON s.customer_id = c.id' : ''}
+      WHERE ${where}
+      ORDER BY c.created_at DESC, c.id DESC`,
     { replacements, type: QueryTypes.SELECT }
   );
+  const rows = [];
+  for (let i = 0; i < matched.length; i += EXPORT_BATCH) {
+    const ids = matched.slice(i, i + EXPORT_BATCH).map((row) => row.id);
+    const batch = await db.sequelize.query(
+      `WITH ${statsCteOf('IN (:ids)')}
+     ${SELECT_SQL}
+     WHERE c.id IN (:ids)
+     ORDER BY c.created_at DESC, c.id DESC`,
+      { replacements: { workspaceId, ids }, type: QueryTypes.SELECT }
+    );
+    for (const row of batch) rows.push(row);
+  }
   const header = ['name', 'phone', 'email', 'type', 'tags', 'orders', 'total_spent', 'last_order_at', 'delivery_rate', 'governorate', 'marketing_consent', 'source', 'created_at'];
   // Hidden contacts export as •••• (orders/orderLock).
   const shown = await require('../orders/orderLock').presentCustomers(workspaceId, rows.map(view));
@@ -352,8 +365,10 @@ function segmentView(segment, counts) {
 
 async function listSegments(workspaceId) {
   const segments = await db.Segment.findAll({ where: { workspaceId }, order: [['createdAt', 'DESC']] });
-  const counts = await Promise.all(segments.map((s) => countContacts(workspaceId, { segmentId: s.id })));
-  return { segments: segments.map((s, i) => segmentView(s, counts[i])) };
+  // One after another: each count reads all the store's orders, and together they took every connection there is.
+  const views = [];
+  for (const s of segments) views.push(segmentView(s, await countContacts(workspaceId, { segmentId: s.id })));
+  return { segments: views };
 }
 
 async function saveSegment(workspaceId, segmentId, data, req) {

@@ -154,6 +154,24 @@ async function offerJoinsOrder(workspaceId, session, transaction) {
   return Boolean(task && task.availableAt && task.availableAt > new Date());
 }
 
+/**
+ * Whether the checkout order may still be followed by an offer: it stands, and
+ * the shopper bought it minutes ago. An accepted offer ships free and skips the
+ * fraud rules because it is the end of that purchase, so it cannot be taken
+ * weeks later or after the order was cancelled. The time is the store's own
+ * thank-you upsell's, longer when the store's joining window or the offer's
+ * countdown is, and runs from when the order became a sale: one paid online
+ * may have been placed well before.
+ */
+async function orderTakesOffers(workspaceId, order, offer = null, transaction = undefined) {
+  if (!order || order.cancelledAt || order.confirmationState === 'rejected') return false;
+  const workspace = await db.Workspace.findByPk(workspaceId, { attributes: ['id', 'settings'], transaction });
+  const merge = mergeSettings(workspace && workspace.settings);
+  const base = Math.max(require('../offers/offerRules').UPSELL_WINDOW_MINUTES, merge.enabled ? merge.windowMinutes : 0);
+  const minutes = base + (Number(offer && offer.countdownMinutes) || 0);
+  return Date.now() - new Date(order.completedAt || order.createdAt).getTime() <= minutes * 60 * 1000;
+}
+
 const offerUnavailable = (resource) => new AppError('FUNNEL_OFFER_UNAVAILABLE', `${resource} not found`, 404);
 
 /** The order is still open for a line to join it (and its task waits in the window). */
@@ -283,6 +301,7 @@ async function acceptOffer({ workspaceId, funnelId, step, session, req, variantI
     return { merged: publicOrder(order, order.items), addedItemId: item.id };
   }
 
+  if (!(await orderTakesOffers(workspaceId, order, offer, transaction))) throw countdown.funnelOfferExpired();
   // Too late to join it: its own order, as with the merge off, without a second shipping fee.
   const { order: followOn } = await orderService.createOrder(
     workspaceId,
@@ -366,5 +385,6 @@ module.exports = {
   closeOfferWindow,
   afterSessionMove,
   offerJoinsOrder,
+  orderTakesOffers,
   acceptOffer,
 };

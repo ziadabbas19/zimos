@@ -5,6 +5,8 @@ const { context, windowSql, autoUnit, SHIPPED_STAGES } = require('../reportsServ
 const { STOCK_SQL } = require('../orderProductReports');
 const { countsAsSaleSql } = require('../../orders/orderStage');
 const { PERMISSIONS } = require('../../../core/security/permissions');
+const { maskPhone } = require('../../../core/utils/phoneMask');
+const orderLock = require('../../orders/orderLock');
 
 /**
  * The reports in the Analytics page's list that are neither a number over
@@ -69,6 +71,9 @@ const optionsText = (options) =>
     .filter((v) => typeof v === 'string')
     .join(' / ');
 
+// A customer with no name is listed by their phone.
+const CUSTOMER_SQL = (alias = '') => `coalesce(nullif(${alias}full_name, ''), ${alias}phone_normalized) AS customer, nullif(${alias}full_name, '') IS NULL AS "byPhone"`;
+
 // Every order that stands, of the range's buyers: when they first bought, and what they bought in all.
 const BUYERS = `
       SELECT p.customer_id, min(p.created_at) AS first_at, max(p.created_at) AS last_at, count(*) AS orders, sum(p.total_amount) AS sales
@@ -81,7 +86,7 @@ const customersWho = (condition) => ({
   columns: { customer: 'customer', orders: 'count', sales: 'money', lastOrder: 'date' },
   sql: ({ ORDERS }) => `
     WITH ord AS (${ORDERS}), buyers AS (${BUYERS})
-    SELECT c.id AS "customerId", coalesce(nullif(c.full_name, ''), c.phone_normalized) AS customer,
+    SELECT c.id AS "customerId", ${CUSTOMER_SQL('c.')},
            b.orders, b.sales, b.last_at AS "lastOrder"
       FROM buyers b JOIN customers c ON c.id = b.customer_id AND c.workspace_id = :workspaceId
      WHERE ${condition}
@@ -366,11 +371,11 @@ const REPORTS = {
     columns: { customer: 'customer', sales: 'money', orders: 'count', rewards: 'count' },
     sql: ({ ORDERS }) => `
     WITH ord AS (${ORDERS})
-    SELECT c.id AS "customerId", coalesce(nullif(c.full_name, ''), c.phone_normalized) AS customer, sum(ord.total) AS sales,
+    SELECT c.id AS "customerId", ${CUSTOMER_SQL('c.')}, sum(ord.total) AS sales,
            count(*) AS orders, count(*) FILTER (WHERE r.status = 'rewarded') AS rewards
       FROM customer_referrals r JOIN ord ON ord.id = r.order_id AND ord.live
       JOIN customers c ON c.id = r.referrer_customer_id
-     WHERE r.workspace_id = :workspaceId GROUP BY c.id ORDER BY 3 DESC, c.id LIMIT ${LIMIT}`,
+     WHERE r.workspace_id = :workspaceId GROUP BY c.id ORDER BY sales DESC, c.id LIMIT ${LIMIT}`,
   },
   returning_customers: customersWho('b.orders > 1'),
 
@@ -453,10 +458,10 @@ const REPORTS = {
     columns: { customer: 'customer', sales: 'money', orders: 'count', averageOrderValue: 'money', refunds: 'money' },
     sql: ({ ORDERS }) => `
     WITH ord AS (${ORDERS})
-    SELECT c.id AS "customerId", coalesce(nullif(c.full_name, ''), c.phone_normalized) AS customer, sum(ord.total) AS sales,
+    SELECT c.id AS "customerId", ${CUSTOMER_SQL('c.')}, sum(ord.total) AS sales,
            count(*) AS orders, round(avg(ord.total)) AS "averageOrderValue", sum(ord.refunded) AS refunds
       FROM ord JOIN customers c ON c.id = ord.customer_id AND c.workspace_id = :workspaceId
-     WHERE ord.live GROUP BY c.id ORDER BY 3 DESC, c.id LIMIT ${LIMIT}`,
+     WHERE ord.live GROUP BY c.id ORDER BY sales DESC, c.id LIMIT ${LIMIT}`,
   },
   discount_codes: {
     columns: { code: 'text', orders: 'count', discounts: 'money', sales: 'money', averageOrderValue: 'money' },
@@ -606,7 +611,7 @@ const REPORTS = {
     needs: CUSTOMERS_VIEW,
     columns: { date: 'date', customer: 'customer', creditKind: 'word', change: 'money', balance: 'money' },
     sql: () => `
-    SELECT c.id AS "customerId", coalesce(nullif(c.full_name, ''), c.phone_normalized) AS customer, t.created_at AS date,
+    SELECT c.id AS "customerId", ${CUSTOMER_SQL('c.')}, t.created_at AS date,
            t.kind AS "creditKind", t.amount AS change, t.balance_after AS balance
       FROM store_credit_transactions t JOIN customers c ON c.id = t.customer_id
      WHERE t.workspace_id = :workspaceId AND t.created_at >= :start AND t.created_at < :end
@@ -617,7 +622,7 @@ const REPORTS = {
     now: true,
     columns: { customer: 'customer', balance: 'money' },
     sql: () => `
-    SELECT id AS "customerId", coalesce(nullif(full_name, ''), phone_normalized) AS customer, store_credit_amount AS balance
+    SELECT id AS "customerId", ${CUSTOMER_SQL()}, store_credit_amount AS balance
       FROM customers WHERE workspace_id = :workspaceId AND store_credit_amount > 0
      ORDER BY store_credit_amount DESC, id LIMIT ${LIMIT}`,
   },
@@ -927,7 +932,19 @@ function clean(row, columns) {
 /** The permission a report asks for beside analytics.view, if any. */
 const neededPermission = (name) => REPORTS[name].needs;
 
-async function getListReport(workspaceId, name, query = {}) {
+/**
+ * A report of customers as this reader may see it: one who comes hidden is
+ * listed without a name (orders/orderLock), and a phone standing in for a name
+ * is partly hidden without customers.reveal_sensitive, as in every list.
+ */
+async function presentCustomers(workspaceId, rows, { reveal }) {
+  if (!rows.some((row) => row.customerId)) return rows;
+  const shown = rows.map(({ byPhone, ...row }) => (byPhone && !reveal ? { ...row, customer: maskPhone(row.customer) } : row));
+  return orderLock.presentCustomers(workspaceId, shown, { pick: (r) => r.customerId, mask: (r) => orderLock.maskFields(r, ['customer']) });
+}
+
+/** `reveal`: whether the reader may see a customer's phone in full (customers.reveal_sensitive). */
+async function getListReport(workspaceId, name, query = {}, { reveal = false } = {}) {
   const report = REPORTS[name];
   const ctx = await context(workspaceId, query);
   const sql = windowSql(workspaceId, ctx.window, ctx.tz);
@@ -935,7 +952,7 @@ async function getListReport(workspaceId, name, query = {}) {
   const days = Math.max(1, Math.ceil((ctx.window.end - ctx.window.start) / DAY_MS));
   const read = (whole) => sql.run(report.sql(sql), { unit, step: `1 ${unit}`, days, whole });
   const [found, whole] = await Promise.all([read(false), report.columns.bucket ? read(true) : null]);
-  const rows = found.map((row) => clean(row, report.columns));
+  const rows = await presentCustomers(workspaceId, found.map((row) => clean(row, report.columns)), { reveal });
   return {
     name,
     // A balance is what it is today, whatever dates are picked.

@@ -65,7 +65,9 @@ async function refundToCredit(workspaceId, orderId, { amount, reason }, req) {
     if (!order) throw new NotFoundError('Order');
     if (!order.customerId) throw new AppError('ORDER_HAS_NO_CUSTOMER', 'This order has no customer to credit', 422);
     if (order.currency !== (await currencyOf(workspaceId, transaction))) throw new AppError('STORE_CREDIT_CURRENCY', 'Store credit is in the store currency only', 422);
-    const eligible = Number(order.amountPaid) - Number(order.amountRefunded);
+    // A gateway refund still on its way counts as given back already.
+    const pending = await require('../payments/paymentService').sumRefunds({ orderId: order.id, status: 'pending' }, transaction);
+    const eligible = Number(order.amountPaid) - Number(order.amountRefunded) - pending;
     if (amount > eligible) throw new AppError('REFUND_EXCEEDS_ELIGIBLE_AMOUNT', `Cannot refund ${amount}; only ${Math.max(0, eligible)} was paid and not refunded`, 422);
     const refund = await db.Refund.create(
       { workspaceId, orderId: order.id, paymentId: null, amount, reason: `Store credit: ${reason}`.slice(0, 500), status: 'processed', processedAt: new Date(), source: 'merchant', processedByUserId: req.user.id },

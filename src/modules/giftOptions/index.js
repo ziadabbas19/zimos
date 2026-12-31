@@ -11,6 +11,7 @@ const { requirePermission } = require('../../core/middleware/rbac');
 const { PERMISSIONS } = require('../../core/security/permissions');
 const { ValidationError } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
+const { changeSetting } = require('../workspaces/workspaceSettings');
 const { effectiveVariantPrice } = require('../catalog/productPage');
 const { requireStoreFeature, storeFeatureOn } = require('../../core/middleware/storeFeatures');
 
@@ -91,11 +92,9 @@ staff.put(
     if (req.body.wrapVariantId && !(await db.ProductVariant.count({ where: { id: req.body.wrapVariantId, workspaceId: req.tenant.workspaceId } }))) {
       throw new ValidationError([{ field: 'wrapVariantId', message: 'Pick a product of this store' }]);
     }
-    const workspace = await db.Workspace.findByPk(req.tenant.workspaceId);
-    const next = { ...settingsOf(workspace), ...req.body };
-    await workspace.update({ settings: { ...(workspace.settings || {}), gift_options: next } });
+    const workspace = await changeSetting(req.tenant.workspaceId, 'gift_options', (current) => ({ ...settingsOf(current), ...req.body }));
     require('../storefront/storefrontCache').invalidate(workspace.id);
-    await recordAudit({ workspaceId: workspace.id, actorUserId: req.user.id, action: 'gift_options.update', entityType: 'Workspace', entityId: workspace.id, after: next, req });
+    await recordAudit({ workspaceId: workspace.id, actorUserId: req.user.id, action: 'gift_options.update', entityType: 'Workspace', entityId: workspace.id, after: workspace.settings.gift_options, req });
     res.json(settingsOf(workspace));
   })
 );

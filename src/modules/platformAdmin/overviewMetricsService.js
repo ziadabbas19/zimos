@@ -4,9 +4,15 @@ const { Op, QueryTypes } = require('sequelize');
 const db = require('../../db/models');
 const { listSubscriptions, aggregateMrr } = require('./platformAdminService');
 const { countsAsSaleSql } = require('../orders/orderStage');
+const { dayWindow, zonedMidnight } = require('../../core/utils/zonedMonth');
 
-// Windows the console draws. Daily series cover today plus the 29 UTC days
-// before it; the trend covers the current month plus the 11 before it. Every
+// Days are the platform's own, in Cairo, as its plan limits count them
+// (billing/entitlementsService): from midnight on the console's "today" is the
+// day it is there, not the one UTC is still in for two or three hours.
+const TIME_ZONE = 'Africa/Cairo';
+
+// Windows the console draws. Daily series cover today plus the 29 days
+// before it; the trend covers the current UTC month plus the 11 before it. Every
 // bucket is zero-filled server-side, so the client never has to decide whether
 // a missing bucket means "no activity" or "no data".
 const DAY_MS = 86400000;
@@ -33,10 +39,12 @@ function utcDayKey(date) {
   return new Date(date).toISOString().slice(0, 10);
 }
 
-/** The last `count` UTC day keys, oldest first, ending with today. */
-function recentUtcDays(now, count) {
-  const todayUtc = Date.parse(`${utcDayKey(now)}T00:00:00Z`);
-  return Array.from({ length: count }, (_, i) => utcDayKey(todayUtc - (count - 1 - i) * DAY_MS));
+/** The last `count` day keys, oldest first, ending with today, and the moment the first one began. */
+function recentDays(now, count) {
+  const today = Date.parse(`${dayWindow(now, TIME_ZONE).day}T00:00:00Z`);
+  const labels = Array.from({ length: count }, (_, i) => utcDayKey(today - (count - 1 - i) * DAY_MS));
+  const [year, month, day] = labels[0].split('-').map(Number);
+  return { labels, start: zonedMidnight(year, month - 1, day, TIME_ZONE) };
 }
 
 /** The last `count` UTC month keys ("2026-09"), oldest first, ending with this month. */
@@ -88,7 +96,7 @@ function totalInOneCurrency(amountByCurrency) {
 // --------------------------------------------------------------------- queries
 
 /**
- * Orders in the window, bucketed by UTC day and by currency.
+ * Orders in the window, bucketed by day and by currency.
  *
  * Cancelled orders are excluded here rather than per-metric, so the three
  * numbers this feeds — `ordersPerDay`, `ordersToday` and `gmv30d` — all
@@ -104,7 +112,7 @@ function totalInOneCurrency(amountByCurrency) {
  */
 function orderBuckets(since) {
   return db.sequelize.query(
-    `SELECT to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
+    `SELECT to_char(created_at AT TIME ZONE '${TIME_ZONE}', 'YYYY-MM-DD') AS day,
             currency,
             COUNT(*)::int AS orders,
             SUM(total_amount) AS gross
@@ -141,7 +149,7 @@ function shipmentBuckets(since) {
 
 function signupBuckets(since) {
   return db.sequelize.query(
-    `SELECT to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day, COUNT(*)::int AS n
+    `SELECT to_char(created_at AT TIME ZONE '${TIME_ZONE}', 'YYYY-MM-DD') AS day, COUNT(*)::int AS n
        FROM workspaces
       WHERE created_at >= :since
       GROUP BY day`,
@@ -325,7 +333,7 @@ function buildMrrTrend(rows, monthLabels) {
  * behind an amount span currencies, the amount and its currency both come back
  * null. Chart labels are raw ISO bucket keys ("2026-09-16" daily, "2026-09"
  * monthly) so the console can format them in either of its languages, and
- * every bucket is a UTC calendar day or month.
+ * a day is one of Cairo's (TIME_ZONE), a month one of UTC's.
  *
  * `workspaces` and `recentSignups` are deliberately absent: the console
  * derives both from /admin/workspaces, which already returns createdAt and
@@ -333,9 +341,8 @@ function buildMrrTrend(rows, monthLabels) {
  */
 async function getOverview() {
   const now = new Date();
-  const dayLabels = recentUtcDays(now, WINDOW_DAYS);
+  const { labels: dayLabels, start: windowStart } = recentDays(now, WINDOW_DAYS);
   const monthLabels = recentUtcMonths(now, TREND_MONTHS);
-  const windowStart = new Date(`${dayLabels[0]}T00:00:00Z`);
   const trendStart = new Date(`${monthLabels[0]}-01T00:00:00Z`);
 
   const [subs, orders, shipments, signups, invoices, domains] = await Promise.all([
@@ -396,8 +403,8 @@ async function getOverview() {
       gmv30d: gmv.amount,
       gmv30dCurrency: gmv.currency,
       gmv30dByCurrency: gmv.byCurrency,
-      // The UTC calendar day, which is the day the last bucket of
-      // `ordersPerDay` covers — not the viewer's local today.
+      // The day the last bucket of `ordersPerDay` covers — the platform's
+      // today, not the viewer's.
       ordersToday: ordersPerDayTotals[dayLabels[dayLabels.length - 1]] || 0,
       // A fraction, and null rather than 0 when nothing finished: "nothing was
       // delivered" and "nothing was shipped" are different statements, and a

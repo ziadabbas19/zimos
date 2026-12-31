@@ -114,6 +114,23 @@ describe('the till', () => {
     expect((await api('get', `/pos/sales/${order.id}`)).body.sale).toMatchObject({ orderNumber: sale.orderNumber, changeAmount: 5000 });
   });
 
+  it('a sale whose answer was lost is not rung up twice', async () => {
+    const location = await main();
+    const body = { locationId: location.id, items: [{ variantId: ctx.variant.id, quantity: 2 }], paymentMethod: 'cash', cashReceivedAmount: 10000 };
+    const send = () => api('post', '/pos/sales').set('Idempotency-Key', 'till-1').send(body);
+    const first = await send();
+    expect(first.status).toBe(201);
+    // As the key is left by a till request that failed after the sale was saved.
+    const row = { workspaceId: ctx.workspace.id, key: 'till-1' };
+    while (!(await db.IdempotencyKey.findOne({ where: { ...row, status: 'completed' } }))) await new Promise((resolve) => setTimeout(resolve, 20));
+    await db.IdempotencyKey.update({ status: 'failed', responseStatus: null, responseBody: { orderId: first.body.sale.orderId } }, { where: row });
+    const again = await send();
+    expect(again.status).toBe(201);
+    expect(again.body.sale).toEqual(first.body.sale);
+    expect(await db.Order.count({ where: { workspaceId: ctx.workspace.id } })).toBe(1);
+    expect((await variantNow()).stockOnHand).toBe(8);
+  });
+
   it('refuses a sale the location cannot cover, and takes nothing', async () => {
     const shop = await addLocation('Stall');
     await place(shop, 2);

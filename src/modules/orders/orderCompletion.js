@@ -23,8 +23,14 @@ const discountService = require('../discounts/discountService');
  *
  * After that transaction commits (bookkeeping about the order, never part of
  * it — a failure is logged, not thrown):
- *   - the cart the order came from is marked converted
+ *   - the cart the order came from is marked converted (a cash on delivery
+ *     order already did it with the order itself: orderService.createOrder)
  *   - the autosaved checkout sessions for this shopper are converted
+ *
+ * createOrder leaves this half to its caller, whose transaction it may be part
+ * of. Every way of entering a sale calls it: the storefront, an order typed by
+ * staff, the till and the public API. Otherwise the buyer is still told they
+ * left their cart. It sends the shopper nothing and is safe to run again.
  */
 
 /**

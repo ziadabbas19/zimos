@@ -114,6 +114,20 @@ describe('quickstart server-rendered storefront', () => {
     expect(ty.text).toContain(order.orderNumber);
   });
 
+  it('shows the price it charges when the default offer has another', async () => {
+    const { wid, H } = await setup();
+    await provision(wid, H);
+    const product = await db.Product.findOne({ where: { workspaceId: wid } });
+    await db.Offer.update({ priceAmount: 14900 }, { where: { productId: product.id } });
+    await db.ProductVariant.update({ priceAmount: 25900 }, { where: { productId: product.id } });
+    require('../../src/modules/storefront/storefrontCache').invalidate(wid);
+    for (const path of ['', `/products/${product.id}`, `/checkout?productId=${product.id}`]) {
+      const { text } = await request(app).get(`/shop/${wid}${path}`);
+      expect(text).toContain('259.00');
+      expect(text).not.toContain('149.00');
+    }
+  });
+
   it('rejects a nonsense price with a re-rendered form, not a crash', async () => {
     const { wid, H } = await setup();
     const res = await provision(wid, H, { price: 'free!' });
@@ -146,5 +160,19 @@ describe('quickstart server-rendered storefront', () => {
     const { wid } = await setup();
     const res = await request(app).get(`/api/v1/workspaces/${wid}/quickstart`);
     expect(res.status).toBe(401);
+  });
+});
+
+describe('branding', () => {
+  it('does not put on a theme the store may not use', async () => {
+    const { wid, H } = await setup();
+    await db.Theme.findOrCreate({ where: { key: 'priced' }, defaults: { key: 'priced', name: { en: 'Priced' }, priceAmount: 50000, priceCurrency: 'EGP' } });
+    const brand = (themeSettings) => request(app).patch(`/api/v1/workspaces/${wid}/quickstart/branding`).set(H).send({ themeSettings });
+
+    const refused = await brand({ storeTheme: 'priced' });
+    expect(refused.status).toBe(402);
+    expect(refused.body.error.code).toBe('THEME_PURCHASE_UNAVAILABLE');
+    expect((await db.Workspace.findByPk(wid)).themeSettings.storeTheme).toBeUndefined();
+    expect((await brand({ primaryColor: '#112233' })).status).toBe(200);
   });
 });

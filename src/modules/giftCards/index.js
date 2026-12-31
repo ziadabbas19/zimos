@@ -14,6 +14,7 @@ const { giftCardCheckLimiter } = require('../../core/middleware/rateLimiters');
 const { recordAudit } = require('../audit/auditService');
 const svc = require('./giftCardService');
 const { requireStoreFeature } = require('../../core/middleware/storeFeatures');
+const { changeSetting } = require('../workspaces/workspaceSettings');
 
 // Routes for gift cards (giftCardService.js). Off (STORE_FEATURES without gift_cards): 404.
 
@@ -43,12 +44,14 @@ staff.put(
   '/settings',
   validate({ params: Joi.object(ws), body: Joi.object({ productIds: Joi.array().items(uuid).max(50).unique().required(), validityDays: Joi.number().integer().min(1).max(3650).allow(null) }) }),
   asyncHandler(async (req, res) => {
-    const workspace = await db.Workspace.findByPk(wid(req));
-    const found = await db.Product.count({ where: { id: req.body.productIds, workspaceId: workspace.id } });
+    const found = await db.Product.count({ where: { id: req.body.productIds, workspaceId: wid(req) } });
     if (found !== req.body.productIds.length) return res.status(422).json({ error: { code: 'VALIDATION_ERROR', message: 'Some products are not in this store', details: [{ field: 'productIds', message: 'Pick products of this store' }] } });
-    const before = svc.settingsOf(workspace);
     const next = { productIds: req.body.productIds, validityDays: req.body.validityDays ?? null };
-    await workspace.update({ settings: { ...(workspace.settings || {}), gift_cards: next } });
+    let before;
+    const workspace = await changeSetting(wid(req), 'gift_cards', (current) => {
+      before = svc.settingsOf(current);
+      return next;
+    });
     await recordAudit({ workspaceId: workspace.id, actorUserId: req.user.id, action: 'gift_cards.settings', entityType: 'Workspace', entityId: workspace.id, before, after: next, req });
     return res.json(next);
   })

@@ -26,6 +26,11 @@ module.exports = {
             variantId: uuid.required(),
             offerId: uuid.optional(),
             quantity: Joi.number().integer().min(1).max(100).required(),
+            // The rest of the cart line (cartValidation.addItem), so a recovery link brings back the same one.
+            options: require('../catalog/menuOptions').optionsInputSchema.optional(),
+            customizations: require('../catalog/customFields').customizationsInputSchema.optional(),
+            comboId: uuid.optional(),
+            comboSelection: require('../combos/comboValidation').comboSelectionSchema.optional(),
           })
         )
         .min(1)

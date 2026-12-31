@@ -567,8 +567,9 @@ async function getDeliveryReport(workspaceId, query = {}) {
     run(`WITH ord AS (${ORDERS}) SELECT stage, count(*) AS orders, coalesce(sum(total), 0) AS sales FROM ord GROUP BY 1`),
     run(`
       WITH ord AS (${ORDERS})
+      -- No governorate on the address (it is optional at checkout): one row, name null.
       SELECT governorate AS name, ${DELIVERY_AGG}
-        FROM ord WHERE governorate IS NOT NULL
+        FROM ord
        GROUP BY 1 ORDER BY orders DESC, sales DESC LIMIT 40`),
     run(`
       WITH ord AS (${ORDERS})
@@ -780,7 +781,7 @@ async function getInsights(workspaceId, query = {}) {
     insights.push({ key: 'low_confirmation', tone: 'bad', params: { rate: total.confirmationRate, orders: total.codOrders } });
   }
 
-  const shippedPlaces = deliveryReport.governorates.filter((g) => ended(g) >= DAY_ORDER_MIN);
+  const shippedPlaces = deliveryReport.governorates.filter((g) => g.name && ended(g) >= DAY_ORDER_MIN);
   if (ended(total) >= 10 && shippedPlaces.length >= 2) {
     const worst = shippedPlaces.slice().sort((a, b) => a.deliveryRate - b.deliveryRate)[0];
     const best = shippedPlaces.slice().sort((a, b) => b.deliveryRate - a.deliveryRate)[0];

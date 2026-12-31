@@ -229,12 +229,14 @@ const deliversPaidProduct = (eventType, subject) =>
  * An outbox event happened: send the store's email for it, if that template
  * is switched on, the customer left an email address and the order (or lost
  * checkout) is not locked — a digital delivery paid online goes even then.
- * Never throws.
+ * Throws only when the provider could not be reached and nothing went out, so
+ * the queue tries again.
  * The merchant's choice on a cancellation or refund wins over the switch:
  * `payload.notifyCustomer` false sends nothing, true sends the template
  * (its built-in text when never customised) even while it is off.
  */
 async function handleEvent(workspaceId, eventType, payload = {}) {
+  const results = [];
   try {
     const keys = KEYS.filter((k) => TEMPLATES[k].event === eventType);
     if (keys.length === 0 || payload.notifyCustomer === false) return [];
@@ -259,6 +261,10 @@ async function handleEvent(workspaceId, eventType, payload = {}) {
     // and it ends with an unsubscribe link (marketingUnsubscribe.js).
     let unsubscribeUrl = null;
     if (subject.kind === 'checkout') {
+      if (subject.session.convertedOrderId || (await require('../checkoutSessions/checkoutSessionService').orderedSince(subject.session))) {
+        logger.info(`[orderEmails] ${eventType} for ${workspaceId} not sent: the customer has ordered since`);
+        return [];
+      }
       const refused = await require('../automations/marketingGuard').refusal(workspaceId, subject.phone, subject.email);
       if (refused) {
         logger.info(`[orderEmails] ${eventType} for ${workspaceId} not sent: ${refused}`);
@@ -268,7 +274,6 @@ async function handleEvent(workspaceId, eventType, payload = {}) {
       unsubscribeUrl = require('./marketingUnsubscribe').linkFor(base, workspaceId, subject.session.id);
     }
     const brand = await brandOf(workspaceId);
-    const results = [];
     for (const row of rows) {
       const current = view(row.key, row);
       const sent = await notify.email({
@@ -279,13 +284,15 @@ async function handleEvent(workspaceId, eventType, payload = {}) {
         orderId: payload.orderId || null,
         data: { ...composeData(current, subject.vars, brand, tableOf(subject)), ...(await require('./orderEmailSender').senderFor(workspaceId)), unsubscribeUrl },
       });
-      results.push({ key: row.key, status: sent.status });
+      results.push({ key: row.key, status: sent.status, ...(sent.status === 'failed' && !sent.permanent ? { retry: sent.error } : {}) });
     }
-    return results;
   } catch (err) {
     logger.error(`[orderEmails] ${eventType} for workspace ${workspaceId} failed: ${err.message}`);
     return [];
   }
+  // The provider was down and nothing went out: the queue tries again. Not when one did go, which would be sent twice.
+  if (results.length && results.every((r) => r.retry)) throw new Error(`the order email could not be sent: ${results[0].retry}`);
+  return results;
 }
 
 module.exports = { TEMPLATES, KEYS, EVENTS, list, update, preview, sendTest, handleEvent };

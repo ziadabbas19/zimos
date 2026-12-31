@@ -201,12 +201,23 @@ async function create(workspaceId, body, req) {
   });
 }
 
-async function update(workspaceId, settlementId, body, req) {
-  const s = await db.CodSettlement.findOne({ where: { id: settlementId, workspaceId } });
+/** The draft; inside a transaction it is locked as confirm locks it, so one confirmed meanwhile is refused. */
+async function findDraft(workspaceId, settlementId, message, transaction) {
+  const s = await db.CodSettlement.findOne({
+    where: { id: settlementId, workspaceId },
+    ...(transaction ? { transaction, lock: transaction.LOCK.UPDATE } : {}),
+  });
   if (!s) throw new NotFoundError('Settlement');
-  if (s.status !== 'draft') throw new AppError('SETTLEMENT_CONFIRMED', 'A confirmed settlement cannot be changed', 409);
-  const built = body.lines ? await buildLines(workspaceId, body.lines, { excludeSettlementId: s.id }) : null;
+  if (s.status !== 'draft') throw new AppError('SETTLEMENT_CONFIRMED', message, 409);
+  return s;
+}
+
+async function update(workspaceId, settlementId, body, req) {
+  const changed = 'A confirmed settlement cannot be changed';
+  await findDraft(workspaceId, settlementId, changed);
+  const built = body.lines ? await buildLines(workspaceId, body.lines, { excludeSettlementId: settlementId }) : null;
   await db.sequelize.transaction(async (transaction) => {
+    const s = await findDraft(workspaceId, settlementId, changed, transaction);
     const patch = {};
     for (const k of ['carrierCode', 'reference', 'periodStart', 'periodEnd', 'notes']) if (body[k] !== undefined) patch[k] = body[k] || null;
     if (patch.carrierCode === null) delete patch.carrierCode;
@@ -216,18 +227,18 @@ async function update(workspaceId, settlementId, body, req) {
       Object.assign(patch, totals(built));
     }
     await s.update(patch, { transaction });
+    await recordAudit({ workspaceId, actorUserId: req.user.id, action: 'settlement.update', entityType: 'CodSettlement', entityId: s.id, req, transaction });
   });
-  await recordAudit({ workspaceId, actorUserId: req.user.id, action: 'settlement.update', entityType: 'CodSettlement', entityId: s.id, req });
-  return s.id;
+  return settlementId;
 }
 
 async function remove(workspaceId, settlementId, req) {
-  const s = await db.CodSettlement.findOne({ where: { id: settlementId, workspaceId } });
-  if (!s) throw new NotFoundError('Settlement');
-  if (s.status !== 'draft') throw new AppError('SETTLEMENT_CONFIRMED', 'A confirmed settlement cannot be deleted', 409);
-  await s.destroy();
-  await recordAudit({ workspaceId, actorUserId: req.user.id, action: 'settlement.delete', entityType: 'CodSettlement', entityId: s.id, req });
-  return { deleted: true, id: s.id };
+  await db.sequelize.transaction(async (transaction) => {
+    const s = await findDraft(workspaceId, settlementId, 'A confirmed settlement cannot be deleted', transaction);
+    await s.destroy({ transaction });
+    await recordAudit({ workspaceId, actorUserId: req.user.id, action: 'settlement.delete', entityType: 'CodSettlement', entityId: s.id, req, transaction });
+  });
+  return { deleted: true, id: settlementId };
 }
 
 /** Records the cash as captured COD payments on each order and locks the settlement. */

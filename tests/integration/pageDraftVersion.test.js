@@ -70,4 +70,77 @@ describe("a page's draft in two editors", () => {
     expect(versionOf({ a: [1, 2] })).not.toBe(versionOf({ a: [2, 1] }));
     expect(versionOf(undefined)).toBe(versionOf(null));
   });
+
+  it('a publish that turns a countdown into a date answers with the draft it wrote, to be edited on', async () => {
+    const { created, publish, save, read } = await pageOf();
+    const timed = tree('two');
+    timed.sections[0].rows[0].columns[0].elements[0] = { id: 'e1', type: 'countdown', props: { endsInHours: 5 } };
+    const saved = await save({ draftData: timed, draftVersion: created.draftVersion });
+    expect(saved.status).toBe(200);
+
+    const { pages } = (await publish()).body;
+    expect(pages.map((p) => p.id)).toEqual([created.id]);
+    const page = await read();
+    expect(pages[0]).toMatchObject({ draftData: page.draftData, draftVersion: page.draftVersion });
+    expect(pages[0].draftVersion).not.toBe(saved.body.page.draftVersion);
+    expect((await save({ draftData: tree('three'), draftVersion: pages[0].draftVersion })).status).toBe(200);
+
+    // Nothing was written to a draft: no page to take.
+    expect((await publish()).body.pages).toEqual([]);
+  });
+});
+
+describe('a funnel in two editors', () => {
+  async function funnelOf() {
+    const auth = await registerAndActivate();
+    const workspace = await createWorkspace(auth.accessToken);
+    const H = { Authorization: `Bearer ${auth.accessToken}` };
+    const base = `/api/v1/workspaces/${workspace.id}/funnels`;
+    const url = `${base}/${(await request(app).post(base).set(H).send({ name: 'Two tabs' })).body.funnel.id}`;
+    const step = (await request(app).post(`${url}/steps`).set(H).send({ key: 'landing', stepType: 'landing', name: 'L', builderData: tree('one') })).body.step;
+    const saveStep = (body) => request(app).patch(`${url}/steps/${step.id}`).set(H).send(body);
+    return {
+      step,
+      saveStep,
+      funnel: async () => (await request(app).get(url).set(H)).body,
+      map: async () => (await request(app).get(`${url}/draft`).set(H)).body,
+      saveMap: (body) => request(app).put(`${url}/draft`).set(H).send(body),
+      publish: () => request(app).post(`${url}/publish`).set(H).send({}),
+    };
+  }
+
+  it("a step's page: the second to save is refused, and what the first saved stays", async () => {
+    const { step, saveStep, funnel } = await funnelOf();
+    const held = step.draftVersion;
+    expect((await funnel()).steps[0].draftVersion).toBe(held);
+
+    const first = await saveStep({ builderData: tree('two'), draftVersion: held });
+    expect(first.status).toBe(200);
+    const late = await saveStep({ builderData: tree('three'), draftVersion: held });
+    expect(late.status).toBe(409);
+    expect(late.body.error.code).toBe('PAGE_CHANGED');
+    expect((await funnel()).steps[0]).toMatchObject({ builderData: tree('two'), draftVersion: first.body.step.draftVersion });
+
+    // A name is no newer page, and a save that names no version is not checked.
+    expect((await saveStep({ name: 'Landing' })).body.step.draftVersion).toBe(first.body.step.draftVersion);
+    expect((await saveStep({ builderData: tree('four') })).status).toBe(200);
+
+    const now = (await funnel()).steps[0].draftVersion;
+    const both = await Promise.all(['five', 'six'].map((text) => saveStep({ builderData: tree(text), draftVersion: now })));
+    expect(both.map((res) => res.status).sort()).toEqual([200, 409]);
+  });
+
+  it('the map: the second to save is refused, from the first save on', async () => {
+    const { map, saveMap } = await funnelOf();
+    const empty = await map();
+    expect(empty.draft).toBeNull();
+
+    const first = await saveMap({ draft: { steps: [1] }, draftVersion: empty.draftVersion });
+    expect(first.status).toBe(200);
+    expect((await map()).draftVersion).toBe(first.body.draftVersion);
+    const late = await saveMap({ draft: { steps: [2] }, draftVersion: empty.draftVersion });
+    expect(late.status).toBe(409);
+    expect((await map()).draft).toEqual({ steps: [1] });
+    expect((await saveMap({ draft: { steps: [3] } })).status).toBe(200);
+  });
 });

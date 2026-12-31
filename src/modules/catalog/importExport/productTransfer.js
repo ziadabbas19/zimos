@@ -474,6 +474,8 @@ async function importOne(workspaceId, source, req, collectionCache) {
     for (const offer of Array.isArray(source.offers) ? source.offers : []) {
       const lines = (offer.lines || []).map((line) => ({ variantId: variantIds[line.variantIndex], quantity: line.quantity }));
       if (lines.length === 0 || lines.some((line) => !line.variantId)) continue;
+      // Written by an earlier export: it never had a price to sell at.
+      if (offer.pricingMode === 'computed') continue;
       const data = check(schemas.offer.body, { ...pick(offer, ['name', 'pricingMode', 'priceAmount', 'currency', 'badge', 'isDefault']), lines }, `Offer "${offer.name}"`);
       await catalogService.createOffer(workspaceId, product.id, data, req);
     }

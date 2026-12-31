@@ -74,10 +74,11 @@ const setBillingCycle = asyncHandler(async (req, res) => {
 });
 
 // POST /api/v1/workspaces/:workspaceId/billing/payments  — the Pay button.
-// 201 with a new checkout; 200 when a second press gets the same one back.
+// 201 with a new checkout; 200 when a second press gets the same one back, and
+// when nothing is due: { payment: null, invoice } with the charge, now paid.
 const startOnlinePayment = asyncHandler(async (req, res) => {
-  const { payment, reused } = await onlineBilling.startPayment(req.tenant.workspaceId, req.body, req);
-  res.status(reused ? 200 : 201).json({ payment, reused });
+  const { payment, reused, invoice } = await onlineBilling.startPayment(req.tenant.workspaceId, req.body, req);
+  res.status(reused || invoice ? 200 : 201).json({ payment, reused, ...(invoice ? { invoice } : {}) });
 });
 
 // GET /api/v1/workspaces/:workspaceId/billing/payments/:paymentId  — where

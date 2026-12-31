@@ -16,6 +16,7 @@ const { recordAudit } = require('../audit/auditService');
 const { STAGE_SQL, ORDERS_WITH_STAGE_FROM } = require('../orders/orderStage');
 const { effectiveVariantPrice } = require('../catalog/productPage');
 const { requireStoreFeature, storeFeatureOn } = require('../../core/middleware/storeFeatures');
+const { changeSetting } = require('../workspaces/workspaceSettings');
 
 /*
  * VIP tiers. settings.vip_tiers =
@@ -129,9 +130,8 @@ staff.put(
   }),
   asyncHandler(async (req, res) => {
     if (req.body.enabled && !req.body.tiers.length) throw new ValidationError([{ field: 'tiers', message: 'Add at least one tier' }]);
-    const workspace = await db.Workspace.findByPk(req.tenant.workspaceId);
     const next = { ...req.body, windowDays: req.body.windowDays || null, tiers: req.body.tiers.map((t) => ({ ...t, id: t.id || crypto.randomUUID() })).sort((a, b) => a.threshold - b.threshold) };
-    await workspace.update({ settings: { ...(workspace.settings || {}), vip_tiers: next } });
+    const workspace = await changeSetting(req.tenant.workspaceId, 'vip_tiers', () => next);
     await recordAudit({ workspaceId: workspace.id, actorUserId: req.user.id, action: 'vip_tiers.update', entityType: 'Workspace', entityId: workspace.id, after: { enabled: next.enabled, tiers: next.tiers.length }, req });
     res.json(settingsOf(workspace));
   })

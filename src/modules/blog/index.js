@@ -14,6 +14,8 @@ const { requirePermission } = require('../../core/middleware/rbac');
 const { PERMISSIONS } = require('../../core/security/permissions');
 const { AppError, ConflictError, NotFoundError } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
+const { versionOf, assertNotNewer } = require('../pages/draftVersion');
+const { notHiddenSql } = require('../catalog/productPage');
 const { requireStoreFeature, storeFeatureOn } = require('../../core/middleware/storeFeatures');
 
 /*
@@ -81,7 +83,21 @@ const summary = (p) => ({
   publishedAt: p.publishedAt,
   readingMinutes: readingMinutes(p.blocks),
 });
-const staffView = (p) => ({ ...summary(p), state: stateOf(p), status: p.status, blocks: p.blocks, seo: p.seo, updatedAt: p.updatedAt });
+/** What a save replaces: its version goes back with the next save (pages/draftVersion.js). */
+const contentOf = (p) => ({
+  title: p.title,
+  slug: p.slug,
+  excerpt: p.excerpt,
+  coverUrl: p.coverUrl,
+  blocks: p.blocks,
+  authorName: p.authorName,
+  tags: p.tags,
+  categoryId: p.categoryId,
+  status: p.status,
+  publishedAt: p.publishedAt ? new Date(p.publishedAt).toISOString() : null,
+  seo: p.seo,
+});
+const staffView = (p) => ({ ...summary(p), state: stateOf(p), status: p.status, blocks: p.blocks, seo: p.seo, updatedAt: p.updatedAt, version: versionOf(contentOf(p)) });
 
 // ------------------------------------------------------------ categories --
 
@@ -158,7 +174,7 @@ async function getPost(workspaceId, id) {
   return { post: staffView(p) };
 }
 
-async function savePost(workspaceId, id, body, req) {
+async function savePost(workspaceId, id, { version, ...body }, req) {
   const row = id ? await db.BlogPost.findOne({ where: { id, workspaceId } }) : null;
   if (id && !row) throw new NotFoundError('Blog post');
   await assertRefs(workspaceId, body);
@@ -169,7 +185,15 @@ async function savePost(workspaceId, id, body, req) {
   }
   // Publishing without a date publishes now; a draft keeps no date.
   if (body.status === 'published' && body.publishedAt === undefined && !(row && row.publishedAt)) values.publishedAt = new Date();
-  const saved = row ? await row.update(values) : await db.BlogPost.create({ workspaceId, createdBy: req.user.id, ...values });
+  const saved = row
+    ? await db.sequelize.transaction(async (transaction) => {
+        // Saved over the post it was made from: of two at once, the second waits and is checked.
+        const stored = await db.BlogPost.findOne({ where: { id, workspaceId }, transaction, lock: transaction.LOCK.UPDATE });
+        if (!stored) throw new NotFoundError('Blog post');
+        assertNotNewer(version, contentOf(stored), contentOf({ ...stored.toJSON(), ...values }));
+        return stored.update(values, { transaction });
+      })
+    : await db.BlogPost.create({ workspaceId, createdBy: req.user.id, ...values });
   await recordAudit({ workspaceId, actorUserId: req.user.id, action: row ? 'blog.post_update' : 'blog.post_create', entityType: 'BlogPost', entityId: saved.id, after: { title: saved.title, slug: saved.slug, state: stateOf(saved) }, req });
   return getPost(workspaceId, saved.id);
 }
@@ -204,7 +228,7 @@ async function withProducts(workspaceId, blocks) {
   const ids = [...new Set(blocks.filter((b) => b.type === 'product').map((b) => b.productId))];
   if (!ids.length) return blocks;
   const products = await db.Product.findAll({
-    where: { id: ids, workspaceId, status: 'active' },
+    where: { id: ids, workspaceId, status: 'active', [Op.and]: [db.sequelize.literal(notHiddenSql('"Product"'))] },
     attributes: ['id', 'name', 'slug', 'media'],
     include: [{ model: db.ProductVariant, as: 'variants', attributes: ['id', 'priceAmount', 'compareAtAmount', 'currency', 'imageUrl', 'status'] }],
   });
@@ -281,7 +305,7 @@ staff.get(
 );
 staff.post('/posts', validate({ params: Joi.object(ws), body: Joi.object({ ...postBody, title: postBody.title.required() }) }), asyncHandler(async (req, res) => res.status(201).json(await savePost(wid(req), null, req.body, req))));
 staff.get('/posts/:id', validate({ params: Joi.object({ ...ws, id: uuid.required() }) }), asyncHandler(async (req, res) => res.json(await getPost(wid(req), req.params.id))));
-staff.patch('/posts/:id', validate({ params: Joi.object({ ...ws, id: uuid.required() }), body: Joi.object(postBody).min(1) }), asyncHandler(async (req, res) => res.json(await savePost(wid(req), req.params.id, req.body, req))));
+staff.patch('/posts/:id', validate({ params: Joi.object({ ...ws, id: uuid.required() }), body: Joi.object({ ...postBody, version: Joi.string().hex().length(16) }).min(1) }), asyncHandler(async (req, res) => res.json(await savePost(wid(req), req.params.id, req.body, req))));
 staff.delete('/posts/:id', validate({ params: Joi.object({ ...ws, id: uuid.required() }) }), asyncHandler(async (req, res) => res.json(await removePost(wid(req), req.params.id, req))));
 
 // Mounted at /api/v1/store/:workspaceId/blog.

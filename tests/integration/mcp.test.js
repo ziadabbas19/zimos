@@ -140,6 +140,15 @@ describe('products', () => {
 
     const changed = await call(secret, 'update_variant', { variantId: variant.id, price: 120, compareAtPrice: null, stock: 3 });
     expect(changed.value.variant).toMatchObject({ price: 120, compareAtPrice: null, stock: 3 });
+    // Orders hold two: what is left is not what is on the shelf, and the shelf is what is written.
+    await variant.reload();
+    await variant.update({ reservedStock: 2 });
+    const read = await call(secret, 'get_product', { productId: made.value.product.productId });
+    expect(read.value.product.variants[0]).toMatchObject({ stock: 1, onShelf: 3, reserved: 2 });
+    expect(read.value.product).toMatchObject({ stock: 1, onShelf: 3, reserved: 2 });
+    const same = await call(secret, 'update_variant', { variantId: variant.id, stock: read.value.product.variants[0].onShelf });
+    expect(same.value.variant).toMatchObject({ stock: 1, onShelf: 3 });
+    await variant.update({ reservedStock: 0 });
     expect(await db.AuditLog.count({ where: { workspaceId: workspace.id, action: 'inventory.adjust', entityId: variant.id } })).toBe(1);
 
     const live = await call(secret, 'update_product', { productId: made.value.product.productId, status: 'active' });

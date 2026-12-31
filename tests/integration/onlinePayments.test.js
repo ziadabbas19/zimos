@@ -580,6 +580,50 @@ describe('expiry', () => {
     expect(detail.body.order.stage).toBe('cancelled');
   });
 
+  it('files the shopper among the lost orders, tells the automations, and sends no cart reminder while they were paying', async () => {
+    const lostOrders = require('../../src/modules/checkoutSessions/lostOrderService');
+    const ctx = await store({ stock: 3 });
+    const items = [{ variantId: ctx.variant.id, quantity: 1 }];
+    const contact = { fullName: 'Online Shopper', phone: nextPhone(), email: 'shopper@example.com' };
+    const session = await request(app).post(`/api/v1/store/${ctx.wid}/checkout-sessions`).send({ contact, items, visitorId: 'visitor-paying-1' });
+    expect(session.status).toBe(200);
+    const placed = await placeOnline(ctx, { extra: { contact } });
+    const quiet = () => db.CheckoutSession.update({ lastActivityAt: new Date(Date.now() - 3600e3) }, { where: { workspaceId: ctx.wid } });
+    await quiet();
+    await lostOrders.detectAbandoned();
+    const events = async (type) => db.DomainEvent.count({ where: { workspaceId: ctx.wid, type } });
+    expect(await events('checkout.abandoned')).toBe(0);
+
+    await overdue(ctx, placed);
+    await shopper(ctx, placed.order.id, placed.token).status();
+    const [lost, ...more] = await db.CheckoutSession.findAll({ where: { workspaceId: ctx.wid } });
+    expect(more).toHaveLength(0);
+    expect(lost).toMatchObject({ id: session.body.session.id, status: 'in_progress', lostReason: 'payment_failed', reviewStatus: 'under_review' });
+    expect(lost.checkoutPayload.items).toEqual(items);
+    expect(await events('order.payment_failed')).toBe(1);
+    expect(await events('lost_order.created')).toBe(1);
+
+    // Asked again later, it is filed once.
+    await shopper(ctx, placed.order.id, placed.token).status();
+    expect(await events('order.payment_failed')).toBe(1);
+    await quiet();
+    await lostOrders.detectAbandoned();
+    expect(await events('checkout.abandoned')).toBe(1);
+  });
+
+  it('files nothing for a shopper who ordered again and paid another way', async () => {
+    const ctx = await store({ stock: 5 });
+    const contact = { fullName: 'Online Shopper', phone: nextPhone() };
+    await db.AutomationRule.create({ workspaceId: ctx.wid, name: 'failed', trigger: 'order.payment_failed', conditions: {}, actions: [{ type: 'sms', body: 'pay again' }], isActive: true });
+    const placed = await placeOnline(ctx, { extra: { contact } });
+    expect((await buyNow(ctx, { paymentMethod: 'cod', extra: { contact } })).status).toBe(201);
+    await overdue(ctx, placed);
+    await shopper(ctx, placed.order.id, placed.token).status();
+    expect((await db.Order.findByPk(placed.order.id)).cancellationReason).toBe('payment_expired');
+    expect(await db.CheckoutSession.count({ where: { workspaceId: ctx.wid, lostReason: 'payment_failed' } })).toBe(0);
+    expect((await db.AutomationRun.findAll({ where: { workspaceId: ctx.wid } })).map((r) => r.detail)).toEqual(['stopped: the customer has ordered since']);
+  });
+
   it('never expires an order Paymob could not be asked about', async () => {
     const ctx = await store();
     const placed = await placeOnline(ctx);

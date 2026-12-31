@@ -86,7 +86,15 @@ async function nextRegularPoll(adapter, row, now) {
 }
 
 async function pollSucceeded(adapter, row, result, now, outcome) {
-  const { changed } = await applyCarrierStatus(row.workspaceId, row.id, result, { trigger: 'poll' });
+  let changed;
+  try {
+    ({ changed } = await applyCarrierStatus(row.workspaceId, row.id, result, { trigger: 'poll' }));
+  } catch (err) {
+    // The carrier answered but the status could not be saved: this parcel is
+    // read again later, and the rest of the run goes on.
+    await pollFailed(adapter, row, now, outcome, err.message);
+    return;
+  }
   await setSchedule(row.id, {
     nextPollAt: await nextRegularPoll(adapter, row, now),
     lastPolledAt: now,

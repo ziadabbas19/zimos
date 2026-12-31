@@ -3,6 +3,7 @@
 const db = require('../../db/models');
 const { QueryTypes } = require('sequelize');
 const { normalizePhone } = require('../../core/utils/phone');
+const latinDigits = require('../../core/utils/latinDigits');
 const { PERMISSIONS } = require('../../core/security/permissions');
 const orderLock = require('../orders/orderLock');
 
@@ -10,6 +11,8 @@ const orderLock = require('../orders/orderLock');
  * Global search (SPEC §18.6, ⌘K): a few of the best matches from each kind of
  * record, in one request. Each group is only searched when the member's role
  * may see it; settings pages and commands are matched in the dashboard itself.
+ * Names are compared as the orders list compares them (zimos_normalize_search):
+ * Arabic spellings and digits typed either way find each other.
  */
 
 const PER_GROUP = 5;
@@ -21,7 +24,7 @@ async function searchOrders(workspaceId, term) {
   const lockCtx = await orderLock.contextFor(workspaceId);
   const visible = orderLock.visibleSql(lockCtx, 'o');
   const customerArm = (sql) => (visible === 'TRUE' ? sql : `(${sql} AND ${visible})`);
-  const arms = ['zimos_normalize_search(o.order_number) LIKE zimos_normalize_search(:number)', customerArm("o.contact_snapshot->>'fullName' ILIKE :text")];
+  const arms = ['zimos_normalize_search(o.order_number) LIKE zimos_normalize_search(:number)', customerArm("zimos_normalize_search(o.contact_snapshot->>'fullName') LIKE zimos_normalize_search(:text)")];
   const replacements = { workspaceId, number: like(term.replace(/^#/, '')), text: like(term), limit: PER_GROUP };
   const digits = term.replace(/\D/g, '');
   if (digits.length >= 4) {
@@ -55,9 +58,9 @@ async function searchProducts(workspaceId, term) {
     `SELECT p.id, p.name, p.product_code, p.status, p.media
        FROM products p
       WHERE p.workspace_id = :workspaceId AND p.status <> 'archived'
-        AND (p.name ILIKE :text OR p.product_code LIKE :code
+        AND (zimos_normalize_search(p.name) LIKE zimos_normalize_search(:text) OR p.product_code LIKE :code
              OR EXISTS (SELECT 1 FROM product_variants v WHERE v.product_id = p.id AND v.sku ILIKE :text))
-      ORDER BY (p.name ILIKE :prefix) DESC, p.updated_at DESC
+      ORDER BY (zimos_normalize_search(p.name) LIKE zimos_normalize_search(:prefix)) DESC, p.updated_at DESC
       LIMIT :limit`,
     {
       replacements: { workspaceId, text: like(term), prefix: `${term.replace(/[\\%_]/g, '\\$&')}%`, code: `${term.replace(/\D/g, '') || '\u0000'}%`, limit: PER_GROUP },
@@ -71,7 +74,7 @@ async function searchProducts(workspaceId, term) {
 }
 
 async function searchCustomers(workspaceId, term) {
-  const parts = ['c.full_name ILIKE :text', 'c.email ILIKE :text'];
+  const parts = ['zimos_normalize_search(c.full_name) LIKE zimos_normalize_search(:text)', 'c.email ILIKE :text'];
   const replacements = { workspaceId, text: like(term), limit: PER_GROUP };
   const digits = term.replace(/\D/g, '');
   if (digits.length >= 3) {
@@ -93,7 +96,12 @@ async function searchCustomers(workspaceId, term) {
 
 async function searchFunnels(workspaceId, term) {
   const rows = await db.Funnel.findAll({
-    where: { workspaceId, name: { [db.Sequelize.Op.iLike]: like(term) } },
+    where: {
+      workspaceId,
+      [db.Sequelize.Op.and]: db.sequelize.where(db.sequelize.fn('zimos_normalize_search', db.sequelize.col('name')), {
+        [db.Sequelize.Op.like]: db.sequelize.fn('zimos_normalize_search', like(term)),
+      }),
+    },
     attributes: ['id', 'name', 'status'],
     order: [['updatedAt', 'DESC']],
     limit: PER_GROUP,
@@ -102,7 +110,7 @@ async function searchFunnels(workspaceId, term) {
 }
 
 async function search(tenant, q) {
-  const term = String(q || '').trim();
+  const term = latinDigits(q || '').trim();
   const empty = { orders: [], products: [], customers: [], funnels: [] };
   if (term.length < 2) return empty;
   const { workspaceId } = tenant;

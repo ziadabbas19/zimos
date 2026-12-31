@@ -1,5 +1,7 @@
 'use strict';
 
+const latinDigits = require('./latinDigits');
+
 /**
  * Arabic written in Latin letters, the way it is typed in Egypt ("ساعة" →
  * "sa3a"), and accents dropped ("café" → "cafe"), for an address made from a
@@ -14,11 +16,9 @@ const LETTERS = {
 };
 
 function latinLetters(text) {
-  return String(text)
+  return latinDigits(text)
     .normalize('NFC')
     .replace(/[\u064B-\u0652\u0670\u0640]/g, '') // vowel marks and the stretching dash
-    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x660))
-    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x6f0))
     .replace(/[\u0621-\u06CC]/g, (c) => (LETTERS[c] === undefined ? c : LETTERS[c]))
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '');

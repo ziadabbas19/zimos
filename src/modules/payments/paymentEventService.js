@@ -23,7 +23,20 @@ const logger = require('../../core/utils/logger');
 
 const MAX_ATTEMPTS = 10;
 
+/**
+ * The key is unique per gateway, not per store, while a transaction number is
+ * only what a store's own signed callback says it is. When another store holds
+ * the key already, this store's event is written under a key of its own, so
+ * one store's callback never makes another's look like a repeat.
+ */
 async function insertEvent(account, parsed, source) {
+  const key = String(parsed.eventKey);
+  const found = await insertUnderKey(account, parsed, source, key.slice(0, 200));
+  if (!found.event || found.event.workspaceId === account.workspaceId) return found;
+  return insertUnderKey(account, parsed, source, `${account.workspaceId}:${key}`.slice(0, 200));
+}
+
+async function insertUnderKey(account, parsed, source, eventKey) {
   const tx = parsed.transaction || {};
   const [row] = await db.sequelize.query(
     `INSERT INTO payment_events
@@ -40,7 +53,7 @@ async function insertEvent(account, parsed, source) {
         workspaceId: account.workspaceId,
         accountId: account.id || null,
         providerCode: account.providerCode,
-        eventKey: String(parsed.eventKey).slice(0, 200),
+        eventKey,
         source,
         kind: tx.kind || null,
         providerOrderId: tx.providerOrderId || null,
@@ -52,7 +65,7 @@ async function insertEvent(account, parsed, source) {
   );
   if (row) return { event: await db.PaymentEvent.findByPk(row.id), created: true };
   const existing = await db.PaymentEvent.findOne({
-    where: { providerCode: account.providerCode, eventKey: String(parsed.eventKey).slice(0, 200) },
+    where: { providerCode: account.providerCode, eventKey },
   });
   return { event: existing, created: false };
 }

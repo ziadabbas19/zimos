@@ -217,6 +217,20 @@ describe('after a reset', () => {
     expect(audit.metadata).toEqual({ emailConfirmed: true, sessionsRevoked: 1 });
   });
 
+  it('lets go of the phone and the second step set on it while its email was not confirmed, and keeps them on a confirmed account', async () => {
+    for (const confirmed of [false, true]) {
+      const auth = await registerAndActivate();
+      const user = await db.User.findByPk(auth.userId);
+      await user.update({ phone: `+2010${String(Date.now()).slice(-8)}`, phoneVerifiedAt: new Date(), emailVerifiedAt: confirmed ? new Date() : null });
+      await db.UserTwoFactor.create({ userId: user.id, mode: 'whatsapp', enabledAt: new Date() });
+      await requestReset(auth.email);
+      expect((await confirm(lastToken())).status).toBe(200);
+      await user.reload();
+      expect(Boolean(user.phoneVerifiedAt)).toBe(confirmed);
+      expect((await db.UserTwoFactor.findOne({ where: { userId: user.id } })).mode).toBe(confirmed ? 'whatsapp' : 'off');
+    }
+  });
+
   it('leaves a confirmed email as it was', async () => {
     const auth = await registerAndActivate();
     const before = await db.User.findOne({ where: { email: auth.email } });

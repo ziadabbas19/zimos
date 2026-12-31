@@ -4,6 +4,7 @@ const db = require('../../db/models');
 const { NotFoundError, ValidationError } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
 const { validatePageTree } = require('../pages/pageTree');
+const { versionOf, assertNotNewer } = require('../pages/draftVersion');
 
 /**
  * Saved sections (SPEC §9.3): a section of a page kept in the workspace to be
@@ -41,6 +42,8 @@ const present = (row) => ({
   scope: row.scope,
   funnelId: row.funnelId,
   tree: row.tree,
+  // Given back with a save of its content, which is refused over a newer one (pages/draftVersion.js).
+  version: versionOf(row.tree),
   updatedAt: row.updatedAt,
 });
 
@@ -50,8 +53,8 @@ async function list(workspaceId, { funnelId } = {}) {
   return rows.filter((r) => r.scope === 'global' || (funnelId && r.funnelId === funnelId)).map(present);
 }
 
-async function load(workspaceId, id) {
-  const row = await db.SavedSection.findOne({ where: { id, workspaceId } });
+async function load(workspaceId, id, transaction) {
+  const row = await db.SavedSection.findOne({ where: { id, workspaceId }, ...(transaction ? { transaction, lock: transaction.LOCK.UPDATE } : {}) });
   if (!row) throw new NotFoundError('Saved section');
   return row;
 }
@@ -86,14 +89,17 @@ async function create(workspaceId, { name, type, scope, funnelId, section }, req
   return present(row);
 }
 
-async function update(workspaceId, id, { name, type, section }, req) {
-  const row = await load(workspaceId, id);
-  const before = { name: row.name, type: row.type };
+async function update(workspaceId, id, { name, type, section, version }, req) {
   const patch = {};
   if (name !== undefined) patch.name = name;
   if (type !== undefined) patch.type = type || null;
   if (section !== undefined) patch.tree = assertSection(section);
-  await row.update(patch);
+  const { row, before } = await db.sequelize.transaction(async (transaction) => {
+    const stored = await load(workspaceId, id, transaction);
+    if (section !== undefined) assertNotNewer(version, stored.tree, section);
+    const was = { name: stored.name, type: stored.type };
+    return { row: await stored.update(patch, { transaction }), before: was };
+  });
   await recordAudit({
     workspaceId,
     actorUserId: req.user.id,

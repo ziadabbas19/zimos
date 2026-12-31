@@ -1,7 +1,5 @@
 'use strict';
 
-const db = require('../../db/models');
-const { AppError } = require('../../core/errors/AppError');
 const rules = require('./cartRewardRules');
 
 /*
@@ -136,55 +134,27 @@ function lineSavings(lines) {
  * rewards are not in force (the quote is then exactly as before).
  *
  *   ctx.lines / subtotal   the quote's priced lines
- *   ctx.discountCode       the code typed at checkout, if any (checked like the
- *                          coupon preview: no for-whom rules)
- *   ctx.fees(free)         the delivery as the quote prices it: { amount, shipping }
+ *   ctx.discountCode       the code typed at checkout, if any
+ *   ctx.coupon / refused   it, or the automatic discount, evaluated; or why the
+ *                          code was refused (discounts/couponExtras.quoteExtras)
+ *   ctx.fees(free)         the delivery as the order would be charged for it: { amount, shipping }
  *   ctx.feeKnown           the amount does not wait for a governorate
- *   ctx.delivery           { pickup, zoneId }: the checkout's choice
+ *   ctx.pickup             the shopper picks the order up: no delivery
  */
 async function forQuote(workspaceId, ctx) {
   const settings = await require('./cartRewardService').activeSettings(workspaceId);
   if (!settings) return null;
   if (ctx.currency && settings.currency && ctx.currency !== settings.currency) return null;
 
-  const couponExtras = require('../discounts/couponExtras');
-  const discountService = require('../discounts/discountService');
-  const productIds = ctx.lines.filter((l) => !l.freeGift).map((l) => l.productId);
-  let coupon = null;
-  let refused = null;
-  if (ctx.discountCode) {
-    try {
-      const evaluation = await discountService.evaluate(workspaceId, String(ctx.discountCode).trim().toUpperCase(), {
-        subtotal: ctx.subtotal,
-        productIds,
-        lines: ctx.lines,
-        customerId: null,
-      });
-      coupon = { discount: evaluation.discount, amount: evaluation.amount, code: evaluation.discount.code, automatic: false };
-    } catch (err) {
-      if (!(err instanceof AppError) || err.statusCode !== 422) throw err;
-      refused = err.code;
-    }
-  } else {
-    const automatic = await couponExtras.bestAutomatic(workspaceId, { subtotal: ctx.subtotal, productIds, lines: ctx.lines, customerId: null, funnelId: null, who: null });
-    if (automatic) coupon = { discount: automatic.discount, amount: automatic.amount, code: null, automatic: true };
-  }
-
-  const delivery = ctx.delivery || {};
+  const { coupon, refused } = ctx;
   let fees = null;
-  let full = null;
   let free = null;
-  if (delivery.pickup) {
+  if (ctx.pickup) {
     fees = { full: 0, free: 0 };
   } else if (ctx.feeKnown) {
-    full = await ctx.fees(false);
+    const full = await ctx.fees(false);
     free = await ctx.fees(true);
     fees = { full: full.amount, free: free.amount };
-    if (delivery.zoneId) {
-      const zone = await db.DeliveryZone.findOne({ where: { id: delivery.zoneId, workspaceId, active: true } });
-      // A zone's fee replaces the destination price, as createOrder charges it; free shipping makes it 0.
-      if (zone) fees = { full: full.destinationIndependent ? full.amount : Number(zone.feeAmount), free: 0 };
-    }
   }
 
   const decision = await price(settings, { lines: ctx.lines, subtotal: ctx.subtotal, coupon, fees });

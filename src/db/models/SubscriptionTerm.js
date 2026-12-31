@@ -20,6 +20,8 @@ module.exports = (sequelize, DataTypes) => {
       chargesTotal: { type: DataTypes.INTEGER, allowNull: true, field: 'charges_total' },
       chargesUsed: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0, field: 'charges_used' },
       note: { type: DataTypes.TEXT, allowNull: false },
+      // The grant's Idempotency-Key, if it was sent with one (migration 791).
+      idempotencyKey: { type: DataTypes.STRING(200), allowNull: true, field: 'idempotency_key' },
       createdByUserId: { type: DataTypes.UUID, allowNull: true, field: 'created_by_user_id' },
     },
     { tableName: 'subscription_terms' }

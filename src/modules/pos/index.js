@@ -72,7 +72,7 @@ router.post(
   validate({ params: Joi.object(ws), body: sale(true) }),
   manage,
   requireLive,
-  idempotent('pos.sale')(async (req, res) => res.status(201).json({ sale: await pos.ringUp(wid(req), req.body, req) }))
+  idempotent('pos.sale', { answerFor: async (req, orderId) => ({ sale: await pos.getSale(wid(req), orderId) }) })(async (req, res) => res.status(201).json({ sale: await pos.ringUp(wid(req), req.body, req) }))
 );
 router.get(
   '/sales/:orderId',

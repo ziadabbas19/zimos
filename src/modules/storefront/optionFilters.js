@@ -8,7 +8,9 @@
  * as literal names ("option[Size]"); the validate middleware strips unknown
  * keys, so without this they would silently vanish. Names and values are
  * trimmed and checked by the Joi schema (storefrontValidation.listProducts)
- * right after. A value given as "M,L" is split, since some clients join them.
+ * right after. A value given as "M,L" is split, since some clients join them,
+ * and kept whole too: it can be one value with a comma in it ("30,5 cm").
+ * Values sent one by one are never split.
  */
 const OPTION_KEY = /^option\[(.{1,100})\]$/;
 
@@ -19,9 +21,9 @@ function collectOptionFilters(req, res, next) {
     const match = OPTION_KEY.exec(key);
     if (!match) continue;
     const name = match[1].trim();
-    const values = []
-      .concat(query[key])
-      .flatMap((value) => String(value).split(','))
+    const sent = query[key];
+    const values = (Array.isArray(sent) ? sent : [sent, ...String(sent).split(',')])
+      .map(String)
       .map((value) => value.trim())
       .filter(Boolean);
     delete query[key];

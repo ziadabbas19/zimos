@@ -9,6 +9,7 @@ const { scoped } = require('../../core/utils/scopedRepository');
 const { NotFoundError, ValidationError } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
 const entitlements = require('../billing/entitlementsService');
+const { versionOf, assertNotNewer } = require('../pages/draftVersion');
 const { validateGraph } = require('./funnelGraph');
 
 /**
@@ -26,7 +27,8 @@ const { validateGraph } = require('./funnelGraph');
 
 const SHARE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O, 1/I
 const MAX_DRAFT_BYTES = 500 * 1024;
-const PRODUCT_PROP_TYPES = new Set(['product_card', 'product_3d', 'price', 'reviews_list', 'cod_form', 'repeater']);
+// Where a page's elements name something of the store they were made in.
+const STORE_ID_PROPS = ['productId', 'altProductId', 'variantId', 'collectionId', 'imageId'];
 
 async function loadFunnel(workspaceId, funnelId, transaction) {
   const funnel = await db.Funnel.findOne({ where: { id: funnelId, workspaceId }, transaction });
@@ -84,27 +86,25 @@ async function unshareFunnel(workspaceId, funnelId, req) {
 }
 
 /**
- * A step's page with everything that points at the source store's catalogue
- * removed: product ids in product elements and the page's own product. The
- * copy then follows the importing store's products (empty = its newest).
+ * A step's page with everything that points at the source store removed: its
+ * products, categories and shoppable images, wherever an element names one
+ * (empty = "not picked yet": the element follows the importing store's own),
+ * the page's own product, and the link to a saved section, which leaves the
+ * section with the content it has. An "HTML code" element gets a block of its
+ * own, empty in another store: the code stays with the one that wrote it.
  */
 function withoutProducts(tree) {
   if (!tree || typeof tree !== 'object') return tree;
   const copy = JSON.parse(JSON.stringify(tree));
   delete copy.productId;
-  for (const section of copy.sections || []) {
-    for (const row of (section && section.rows) || []) {
-      for (const column of (row && row.columns) || []) {
-        for (const el of (column && column.elements) || []) {
-          if (el && el.props && PRODUCT_PROP_TYPES.has(el.type)) {
-            if ('productId' in el.props) el.props.productId = '';
-            if ('collectionId' in el.props) el.props.collectionId = '';
-          }
-        }
-      }
-    }
-  }
-  return copy;
+  const clear = (node) => {
+    if (!node || typeof node !== 'object') return;
+    for (const key of STORE_ID_PROPS) if (typeof node[key] === 'string') node[key] = '';
+    delete node.savedSectionId;
+    Object.values(node).forEach(clear);
+  };
+  clear(copy.sections);
+  return require('../pages/siteCopies').ownBlocks(copy);
 }
 
 /**
@@ -134,6 +134,9 @@ async function importFunnel(workspaceId, { shareCode, name }, req) {
     );
 
     for (const s of stepRows) {
+      const builderData = withoutProducts(s.builderData);
+      // A funnel brought back into its own store keeps its code (customCode/htmlBlocks.js).
+      await require('../customCode/htmlBlocks').keepCopies(workspaceId, builderData, { transaction: t });
       await db.FunnelStep.create(
         {
           workspaceId,
@@ -141,7 +144,7 @@ async function importFunnel(workspaceId, { shareCode, name }, req) {
           key: s.key,
           stepType: s.stepType,
           name: s.name,
-          builderData: withoutProducts(s.builderData),
+          builderData,
           offerId: null,
           bumpOfferId: null,
           seo: s.seo ? JSON.parse(JSON.stringify(s.seo)) : {},
@@ -185,25 +188,30 @@ async function getDraft(workspaceId, funnelId) {
   // The one read that wants the draft itself (the model hides it by default).
   const funnel = await db.Funnel.unscoped().findOne({ where: { id: funnelId, workspaceId } });
   if (!funnel) throw new NotFoundError('Funnel');
-  return { draft: funnel.draftData || null, draftUpdatedAt: funnel.draftUpdatedAt || null };
+  return { draft: funnel.draftData || null, draftUpdatedAt: funnel.draftUpdatedAt || null, draftVersion: versionOf(funnel.draftData || null) };
 }
 
 /** Auto-save: not audited (it fires every few seconds) and never validated as a graph — it is unfinished work. */
-async function saveDraft(workspaceId, funnelId, draft) {
+async function saveDraft(workspaceId, funnelId, draft, held) {
   if (Buffer.byteLength(JSON.stringify(draft), 'utf8') > MAX_DRAFT_BYTES) {
     throw new ValidationError([{ field: 'draft', message: 'The draft is too large to auto-save' }]);
   }
-  const funnel = await loadFunnel(workspaceId, funnelId);
-  // A copied "HTML code" section gets its own copy of the code (customCode/htmlBlocks.js).
-  await require('../customCode/htmlBlocks').keepCopies(workspaceId, draft);
-  await funnel.update({ draftData: draft, draftUpdatedAt: new Date() });
-  return { draftUpdatedAt: funnel.draftUpdatedAt };
+  return db.sequelize.transaction(async (transaction) => {
+    // Saved over the draft it was made from (pages/draftVersion.js): of two at once, the second waits and is checked.
+    const funnel = await db.Funnel.unscoped().findOne({ where: { id: funnelId, workspaceId }, transaction, lock: transaction.LOCK.UPDATE });
+    if (!funnel) throw new NotFoundError('Funnel');
+    assertNotNewer(held, funnel.draftData || null, draft, 'The funnel was changed somewhere else', 'PAGE_CHANGED');
+    // A copied "HTML code" section gets its own copy of the code (customCode/htmlBlocks.js).
+    await require('../customCode/htmlBlocks').keepCopies(workspaceId, draft, { transaction });
+    await funnel.update({ draftData: draft, draftUpdatedAt: new Date() }, { transaction });
+    return { draftUpdatedAt: funnel.draftUpdatedAt, draftVersion: versionOf(draft) };
+  });
 }
 
 async function discardDraft(workspaceId, funnelId) {
   const funnel = await loadFunnel(workspaceId, funnelId);
   await funnel.update({ draftData: null, draftUpdatedAt: null });
-  return { draft: null, draftUpdatedAt: null };
+  return { draft: null, draftUpdatedAt: null, draftVersion: versionOf(null) };
 }
 
 // --- issues ---------------------------------------------------------------
@@ -312,7 +320,7 @@ const schemas = {
       name: Joi.string().trim().min(1).max(200).optional(),
     }),
   },
-  saveDraft: { params: funnelParams, body: Joi.object({ draft: Joi.object().unknown(true).required() }) },
+  saveDraft: { params: funnelParams, body: Joi.object({ draft: Joi.object().unknown(true).required(), draftVersion: Joi.string().hex().length(16).optional() }) },
 };
 
 /**
@@ -353,7 +361,7 @@ function mount(router, { MANAGE, requireCreationAllowed }) {
     '/:funnelId/draft',
     validate(schemas.saveDraft),
     MANAGE,
-    asyncHandler(async (req, res) => res.json(await saveDraft(req.tenant.workspaceId, req.params.funnelId, req.body.draft)))
+    asyncHandler(async (req, res) => res.json(await saveDraft(req.tenant.workspaceId, req.params.funnelId, req.body.draft, req.body.draftVersion)))
   );
   router.delete(
     '/:funnelId/draft',
@@ -369,4 +377,4 @@ function mount(router, { MANAGE, requireCreationAllowed }) {
   );
 }
 
-module.exports = { mount, shareFunnel, unshareFunnel, importFunnel, getDraft, saveDraft, discardDraft, listIssues };
+module.exports = { mount, shareFunnel, unshareFunnel, withoutProducts, importFunnel, getDraft, saveDraft, discardDraft, listIssues };

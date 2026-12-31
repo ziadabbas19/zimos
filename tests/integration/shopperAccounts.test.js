@@ -104,6 +104,20 @@ describe('shopper accounts', () => {
     expect((await request(app).get(`${base}/me`).set(T)).status).toBe(401);
   });
 
+  it('on: offers switched off in the account stop the store\'s automations too, and on again lifts it', async () => {
+    env.storeFeatures.push('shopper_accounts');
+    const { base, workspace } = await storeWithAccounts();
+    const token = await signIn(base, '01099990007');
+    const offers = (marketingConsent) => request(app).patch(`${base}/me`).set('X-Shopper-Token', token).send({ marketingConsent }).expect(200);
+    const optOuts = () => db.MarketingOptOut.count({ where: { workspaceId: workspace.id, phoneNormalized: '201099990007' } });
+    await offers(true);
+    expect(await optOuts()).toBe(0);
+    await offers(false);
+    expect(await optOuts()).toBe(1);
+    await offers(true);
+    expect(await optOuts()).toBe(0);
+  });
+
   it('on: an email signs in only once the shopper verified it', async () => {
     env.storeFeatures.push('shopper_accounts');
     const { base } = await storeWithAccounts();

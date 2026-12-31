@@ -3,12 +3,11 @@
 const { Router } = require('express');
 const Joi = require('joi');
 const asyncHandler = require('express-async-handler');
-const db = require('../../db/models');
 const validate = require('../../core/middleware/validate');
 const { requirePermission } = require('../../core/middleware/rbac');
 const { PERMISSIONS } = require('../../core/security/permissions');
-const { NotFoundError } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
+const { changeWorkspace } = require('../workspaces/workspaceSettings');
 
 /**
  * "Reset" on the current theme (SPEC §8.1): the store goes back to how its
@@ -24,18 +23,18 @@ const { recordAudit } = require('../audit/auditService');
 const LOOK_KEYS = ['primaryColor', 'primaryColorSource', 'primaryColorDark', 'secondaryColor', 'fontFamily', 'cornerRadius'];
 
 async function reset(workspaceId, req) {
-  const workspace = await db.Workspace.findByPk(workspaceId);
-  if (!workspace) throw new NotFoundError('Workspace');
-  const current = { ...(workspace.themeSettings || {}) };
   const before = {};
-  for (const key of LOOK_KEYS) {
-    if (key in current) {
-      before[key] = current[key];
-      delete current[key];
+  const { themeSettings: current } = await changeWorkspace(workspaceId, (workspace) => {
+    const themeSettings = { ...(workspace.themeSettings || {}) };
+    for (const key of LOOK_KEYS) {
+      if (key in themeSettings) {
+        before[key] = themeSettings[key];
+        delete themeSettings[key];
+      }
     }
-  }
+    return { themeSettings };
+  });
   if (Object.keys(before).length > 0) {
-    await workspace.update({ themeSettings: current });
     // entityType Workspace: the storefront cache lets go of the store (storefrontCache.js).
     await recordAudit({
       workspaceId,

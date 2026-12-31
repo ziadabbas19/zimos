@@ -9,8 +9,10 @@ const { scoped } = require('../../core/utils/scopedRepository');
 const { normalizePhone } = require('../../core/utils/phone');
 const { AppError, NotFoundError, AuthenticationError } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
+const { versionOf, assertNotNewer } = require('../pages/draftVersion');
 const otpService = require('../otp/otpService');
 const { getStorage } = require('../media/storage');
+const { largeFileLink } = require('../digital/digitalService');
 
 /**
  * Courses (SPEC §18.3): courses → modules → lessons, sold through a product.
@@ -70,6 +72,23 @@ function courseView(course, extra = {}) {
   };
 }
 
+/** What the details form replaces, whether published or not. */
+const detailsOf = (c) => ({ title: c.title, slug: c.slug, description: c.description || null, coverUrl: c.coverUrl || null, productId: c.productId || null });
+
+/** A lesson as it is stored, from the outline a save sends. */
+const lessonValues = (l) => ({
+  title: l.title,
+  kind: l.kind,
+  videoUrl: l.kind === 'video' ? l.videoUrl || null : null,
+  body: l.body || null,
+  fileId: l.kind === 'file' ? l.fileId || null : null,
+  durationSeconds: l.durationSeconds || null,
+  isFreePreview: Boolean(l.isFreePreview),
+  dripDays: l.dripDays || 0,
+});
+
+const outlineContent = (modules) => modules.map((m) => ({ id: m.id || null, title: m.title, lessons: m.lessons.map((l) => ({ id: l.id || null, ...lessonValues(l) })) }));
+
 const TREE = () => [
   { model: db.CourseModule, as: 'modules' },
   { model: db.Lesson, as: 'lessons', include: [{ model: db.DigitalFile, as: 'file', attributes: ['id', 'name'] }] },
@@ -105,15 +124,17 @@ async function listCourses(workspaceId) {
   return { courses: courses.map((c) => courseView(c, { lessonsCount: lessons.get(c.id) || 0, studentsCount: students.get(c.id) || 0 })) };
 }
 
-async function loadCourse(workspaceId, courseId) {
-  const course = await db.Course.findOne({ where: { id: courseId, workspaceId }, include: TREE() });
+async function loadCourse(workspaceId, courseId, transaction) {
+  const course = await db.Course.findOne({ where: { id: courseId, workspaceId }, include: TREE(), transaction });
   if (!course) throw new NotFoundError('Course');
   return course;
 }
 
 async function getCourse(workspaceId, courseId) {
   const course = await loadCourse(workspaceId, courseId);
-  return courseView(course, { modules: outlineOf(course) });
+  const modules = outlineOf(course);
+  // Given back with a save of the details or of the outline, which is refused over a newer one (pages/draftVersion.js).
+  return courseView(course, { modules, version: versionOf(detailsOf(course)), outlineVersion: versionOf(outlineContent(modules)) });
 }
 
 async function checkProduct(workspaceId, productId) {
@@ -136,17 +157,21 @@ async function createCourse(workspaceId, data, req) {
   return getCourse(workspaceId, course.id);
 }
 
-async function updateCourse(workspaceId, courseId, data, req) {
+async function updateCourse(workspaceId, courseId, { version, ...data }, req) {
   const course = await scoped(db.Course, workspaceId, 'Course').findByPkOrThrow(courseId);
-  const before = courseView(course);
   const values = { ...data };
   if (values.productId !== undefined) await checkProduct(workspaceId, values.productId);
   if (values.slug !== undefined) values.slug = await freeSlug(workspaceId, values.slug || values.title || course.title, course.id);
   if (values.status === 'published' && (await db.Lesson.count({ where: { courseId } })) === 0) {
     throw new AppError('COURSE_EMPTY', 'Add at least one lesson before publishing the course', 409);
   }
-  await course.update(values);
-  await recordAudit({ workspaceId, actorUserId: req.user.id, action: 'course.update', entityType: 'Course', entityId: course.id, before, after: courseView(course), req });
+  const { before, after } = await db.sequelize.transaction(async (transaction) => {
+    await course.reload({ transaction, lock: transaction.LOCK.UPDATE });
+    assertNotNewer(version, detailsOf(course), detailsOf({ ...course.toJSON(), ...values }));
+    const was = courseView(course);
+    return { before: was, after: courseView(await course.update(values, { transaction })) };
+  });
+  await recordAudit({ workspaceId, actorUserId: req.user.id, action: 'course.update', entityType: 'Course', entityId: course.id, before, after, req });
   return getCourse(workspaceId, course.id);
 }
 
@@ -163,17 +188,20 @@ async function deleteCourse(workspaceId, courseId, req) {
  * with their id are kept (so students' progress stays attached); ones that
  * are gone from the payload are deleted; ones without an id are new.
  */
-async function saveOutline(workspaceId, courseId, modules, req) {
-  const course = await loadCourse(workspaceId, courseId);
+async function saveOutline(workspaceId, courseId, { modules, version }, req) {
   const fileIds = [...new Set(modules.flatMap((m) => m.lessons.map((l) => l.fileId).filter(Boolean)))];
   if (fileIds.length) {
     const found = await db.DigitalFile.count({ where: { workspaceId, id: fileIds } });
     if (found !== fileIds.length) throw new NotFoundError('File');
   }
-  const knownModules = new Map(course.modules.map((m) => [m.id, m]));
-  const knownLessons = new Map(course.lessons.map((l) => [l.id, l]));
 
   await db.sequelize.transaction(async (transaction) => {
+    // Saved over the outline it was made from: of two at once, the second waits and is checked.
+    await scoped(db.Course, workspaceId, 'Course').findByPkOrThrow(courseId, { transaction, lock: transaction.LOCK.UPDATE });
+    const course = await loadCourse(workspaceId, courseId, transaction);
+    assertNotNewer(version, outlineContent(outlineOf(course)), outlineContent(modules));
+    const knownModules = new Map(course.modules.map((m) => [m.id, m]));
+    const knownLessons = new Map(course.lessons.map((l) => [l.id, l]));
     const keptModules = new Set();
     const keptLessons = new Set();
     for (const [mi, m] of modules.entries()) {
@@ -183,19 +211,7 @@ async function saveOutline(workspaceId, courseId, modules, req) {
         : await db.CourseModule.create({ courseId, title: m.title, position: mi }, { transaction });
       keptModules.add(moduleRow.id);
       for (const [li, l] of m.lessons.entries()) {
-        const values = {
-          courseId,
-          moduleId: moduleRow.id,
-          title: l.title,
-          kind: l.kind,
-          videoUrl: l.kind === 'video' ? l.videoUrl || null : null,
-          body: l.kind === 'text' ? l.body || null : l.body || null,
-          fileId: l.kind === 'file' ? l.fileId || null : null,
-          durationSeconds: l.durationSeconds || null,
-          isFreePreview: Boolean(l.isFreePreview),
-          dripDays: l.dripDays || 0,
-          position: li,
-        };
+        const values = { courseId, moduleId: moduleRow.id, ...lessonValues(l), position: li };
         const row = l.id && knownLessons.get(l.id) ? await knownLessons.get(l.id).update(values, { transaction }) : await db.Lesson.create(values, { transaction });
         keptLessons.add(row.id);
       }
@@ -464,7 +480,10 @@ async function portalLessonFile(workspaceId, slug, lessonId, token) {
   const { lesson } = await openLesson(workspaceId, slug, lessonId, token);
   if (lesson.kind !== 'file' || !lesson.fileId) throw new NotFoundError('File');
   const file = await db.DigitalFile.findOne({ where: { id: lesson.fileId, workspaceId } });
-  const stored = file ? await getStorage().getPrivate(file.storageKey) : null;
+  if (!file) throw new NotFoundError('File');
+  const redirect = await largeFileLink(file);
+  if (redirect) return { redirect, name: file.name };
+  const stored = await getStorage().getPrivate(file.storageKey);
   if (!stored) throw new NotFoundError('File');
   return { buffer: stored.buffer, name: file.name, mimeType: file.mimeType };
 }

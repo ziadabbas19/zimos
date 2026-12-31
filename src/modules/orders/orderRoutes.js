@@ -27,7 +27,7 @@ router.post(
   validate(schemas.create),
   requirePermission(PERMISSIONS.ORDERS_MANAGE),
   requireLive,
-  idempotent('order.create')(controller.create)
+  idempotent('order.create', { answerFor: controller.created })(controller.create)
 );
 router.get('/', validate(schemas.list), requirePermission(PERMISSIONS.ORDERS_VIEW), controller.list);
 // Before '/:orderId', or Express matches "pipeline" as an order id and the

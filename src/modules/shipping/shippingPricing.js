@@ -177,6 +177,11 @@ async function findApplicableZone(workspaceId, country, region, transaction) {
     // LEFT JOIN filtered to active rates — a zone with no active rate still
     // comes back (with rates: []) and prices at the fallback.
     include: [{ model: db.ShippingRate, as: 'rates', where: { isActive: true }, required: false }],
+    // Two zones may both take the destination: the older one does, as the list shows them.
+    order: [
+      ['createdAt', 'ASC'],
+      ['id', 'ASC'],
+    ],
     transaction,
   });
   return zones.find((z) => matchesZone(z, region)) || null;
@@ -206,6 +211,9 @@ function matchesZone(zone, region) {
   return true;
 }
 
+// Tiers are saved in the order they were typed; the smallest that holds the order is its price.
+const upTo = (tiers, key) => [...(tiers || [])].sort((a, b) => a[key] - b[key]);
+
 function computeRateAmount(rate, { subtotal, totalWeightGrams, totalQuantity }) {
   switch (rate.rateType) {
     case 'free':
@@ -213,11 +221,11 @@ function computeRateAmount(rate, { subtotal, totalWeightGrams, totalQuantity }) 
     case 'flat':
       return rate.config.amount || 0;
     case 'weight_based': {
-      const tier = (rate.config.tiers || []).find((t) => totalWeightGrams <= t.upToGrams);
+      const tier = upTo(rate.config.tiers, 'upToGrams').find((t) => totalWeightGrams <= t.upToGrams);
       return tier ? tier.amount : rate.config.overflowAmount || 0;
     }
     case 'quantity_based': {
-      const tier = (rate.config.tiers || []).find((t) => totalQuantity <= t.upToQuantity);
+      const tier = upTo(rate.config.tiers, 'upToQuantity').find((t) => totalQuantity <= t.upToQuantity);
       return tier ? tier.amount : rate.config.overflowAmount || 0;
     }
     case 'order_value_based': {

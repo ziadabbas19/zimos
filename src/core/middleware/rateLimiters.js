@@ -282,7 +282,7 @@ const storefrontLimiter = createStorefrontLimiter({
  * counted or rejected — `validate` answers it with a 400 either way, and the
  * storefront limiter's per-IP ceiling above still bounds it.
  */
-const TRACKING_PHONE_PATTERN = /^[0-9]{10,15}$/;
+const TRACKING_PHONE_PATTERN = /^[0-9]{8,15}$/;
 const TRACKING_NUMBER_PATTERN = /^[A-Za-z0-9-]{3,40}$/;
 
 /** The shopper's { phone, number } bucket keys, or null if not keyable yet. */

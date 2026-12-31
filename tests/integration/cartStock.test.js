@@ -48,6 +48,29 @@ describe('the cart', () => {
     expect((await db.CartItem.findByPk(line.id)).quantity).toBe(2);
   });
 
+  it('keeps every piece of taps that land together, on one line', async () => {
+    const ctx = await store(50);
+    const all = await Promise.all([1, 2, 3, 4].map(() => ctx.add({ quantity: 1 })));
+    expect(all.map((res) => res.status)).toEqual([201, 201, 201, 201]);
+    const cart = await db.Cart.findOne({ where: { workspaceId: ctx.workspace.id } });
+    expect((await db.CartItem.findAll({ where: { cartId: cart.id } })).map((line) => line.quantity)).toEqual([4]);
+  });
+
+  it('hears the count at checkout only from its own staff', async () => {
+    const ctx = await store(2);
+    const order = { contact: { fullName: 'Curious Visitor', phone: '01077001100' }, shippingAddress: { country: 'EG', city: 'Cairo', addressLine: '1 St' }, paymentMethod: 'cod' };
+    const send = (path, body, headers = {}) =>
+      request(app).post(path).set({ 'Idempotency-Key': `cs-${Date.now()}-${Math.random()}`, ...headers }).send({ ...order, ...body });
+
+    refused(await send(`/api/v1/store/${ctx.workspace.id}/checkout`, { item: { variantId: ctx.variant.id, quantity: 1000 } }));
+    await ctx.add({ quantity: 2 });
+    await db.ProductVariant.update({ stockOnHand: 1 }, { where: { id: ctx.variant.id } });
+    refused(await send(`/api/v1/store/${ctx.workspace.id}/checkout`, {}, { 'X-Cart-Token': ctx.token }));
+
+    const staff = await send(`/api/v1/workspaces/${ctx.workspace.id}/orders`, { items: [{ variantId: ctx.variant.id, quantity: 7 }] }, ctx.H);
+    expect(staff.body.error).toMatchObject({ code: 'INSUFFICIENT_STOCK', message: expect.stringContaining('requested 7, available 1') });
+  });
+
   it('counts the pieces of an offer with the plain line of the same variant', async () => {
     const ctx = await store(4);
     const pack = await offerOf(ctx, 3);

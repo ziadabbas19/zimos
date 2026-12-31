@@ -111,9 +111,13 @@ async function createWebsite(workspaceId, data, req) {
     if (data.templateVersionId) {
       templateVersion = await db.TemplateVersion.findOne({
         where: { id: data.templateVersionId, isActive: true },
+        // Only what the gallery offers: an unpublished template is not one of them.
+        include: [{ model: db.Template, as: 'template', attributes: ['id', 'isFree'], where: { isPublished: true } }],
         transaction: t,
       });
       if (!templateVersion) throw new NotFoundError('TemplateVersion');
+      // As with a paid theme (themes/themesCatalog.js): there is no way to buy one yet.
+      if (!templateVersion.template.isFree) throw new AppError('TEMPLATE_PURCHASE_UNAVAILABLE', 'Paid templates cannot be bought yet', 402);
     }
 
     const subdomain = await ensureUniqueSubdomain(data.subdomain || data.name, t);
@@ -519,10 +523,15 @@ async function publishWebsite(workspaceId, websiteId, userId, note, req, { withL
     const revisionNumber = (maxRow ? maxRow.revisionNumber : 0) + 1;
 
     const snapshotPages = [];
+    // The drafts this publish wrote to: the editor takes them, or its next save would be made over an old one.
+    const redrafted = [];
     for (const p of pages) {
       // A countdown's "N hours" becomes a fixed date the first time it goes live (countdownDeadline.js).
       const stamped = require('./countdownDeadline').stampCountdowns(p.draftData);
-      if (stamped.changed) await p.update({ draftData: stamped.tree }, { transaction: t });
+      if (stamped.changed) {
+        await p.update({ draftData: stamped.tree }, { transaction: t });
+        redrafted.push({ id: p.id, path: p.path, draftData: p.draftData, draftVersion: versionOf(p.draftData) });
+      }
       await p.update({ publishedData: p.draftData }, { transaction: t });
       snapshotPages.push({
         id: p.id,
@@ -578,7 +587,7 @@ async function publishWebsite(workspaceId, websiteId, userId, note, req, { withL
       transaction: t,
     });
 
-    return { website, revision };
+    return { website, revision, pages: redrafted };
   });
 }
 
