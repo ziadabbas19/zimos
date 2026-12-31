@@ -46,6 +46,8 @@ const PAGE_SETTINGS_DEFAULTS = Object.freeze({
   hide_header: false,
   hide_quantity_selector: false,
   hidden: false,
+  // Shown for display while the store has no products of its own; nobody can order it (catalog/sampleProducts.js).
+  sample: false,
   hide_related_products: false,
   landing_page_id: null,
   countdown: null,
@@ -64,6 +66,7 @@ const pageSettingsSchema = Joi.object({
   hide_header: Joi.boolean(),
   hide_quantity_selector: Joi.boolean(),
   hidden: Joi.boolean(),
+  sample: Joi.boolean(),
   hide_related_products: Joi.boolean(),
   landing_page_id: Joi.string().uuid().allow(null),
   // A real deadline: once it passes the server sells at the compare-at price.
@@ -156,6 +159,10 @@ function effectiveVariantPrice(variant, product, now = new Date()) {
 /** SQL for "not hidden from listings", on a products alias. */
 const notHiddenSql = (alias = 'p') => `COALESCE((${alias}.page_settings ->> 'hidden')::boolean, false) = false`;
 
+/** SQL for "a sample, not a product the store sells", on a products alias. */
+const sampleSql = (alias = 'p') => `COALESCE((${alias}.page_settings ->> 'sample')::boolean, false) = true`;
+const notSampleSql = (alias = 'p') => `NOT (${sampleSql(alias)})`;
+
 module.exports = {
   OPTION_DISPLAY_TYPES,
   PAGE_SETTINGS_DEFAULTS,
@@ -168,4 +175,6 @@ module.exports = {
   countdownEnded,
   effectiveVariantPrice,
   notHiddenSql,
+  sampleSql,
+  notSampleSql,
 };

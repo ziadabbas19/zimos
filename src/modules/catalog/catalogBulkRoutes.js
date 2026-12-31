@@ -54,6 +54,7 @@ const schemas = {
     params: Joi.object({ workspaceId: uuid.required() }),
     query: Joi.object(productListFilters),
   },
+  samples: { params: Joi.object({ workspaceId: uuid.required() }) },
   // The ticked products, or every product the list's filters match (a chunk
   // per request, `cursor` from the previous answer); never both.
   bulkDelete: {
@@ -139,6 +140,17 @@ router.post(
   productBulkDeleteLimiter,
   asyncHandler(async (req, res) => {
     res.json(await bulk.bulkDeleteProducts(req.tenant.workspaceId, req.body, req));
+  })
+);
+
+// The samples a new store opened with (sampleProducts.js), removed in one press:
+// 200 { deleted, kept, collections }.
+router.delete(
+  '/products/samples',
+  validate(schemas.samples),
+  canManage,
+  asyncHandler(async (req, res) => {
+    res.json(await require('./sampleProducts').removeSamples(req.tenant.workspaceId, req));
   })
 );
 

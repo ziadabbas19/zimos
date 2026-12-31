@@ -788,6 +788,19 @@ pick the status, the numbers do not follow them. `total` is active plus draft;
 `outOfStock` is active products with no variant that can still be sold. Two
 queries; `catalog.view`. No migration.
 
+### Sample products — `pageSettings.sample` and `DELETE /catalog/products/samples`
+
+What a new store opens with. A product with `pageSettings.sample: true` shows in
+the storefront like any other, but it is not for sale: adding it to a cart or
+ordering it answers 422 `SAMPLE_PRODUCT`. It is left out of the product feeds
+and the sitemap, and does not tick the setup guide's `product` step. A new name
+or other pictures on `PATCH /catalog/products/:id` take the mark off; so does
+`pageSettings.sample: false`. The product list, count, summary and bulk delete
+take `?sample=true|false`. The DELETE removes every sample for good, with the
+categories that held nothing else and were never edited: `{ deleted, kept,
+collections }`, `kept` being samples an order or a funnel holds.
+`products.manage`. No migration.
+
 ### The store look as a draft — `PATCH /websites/:websiteId` `{ lookDraft }` (migration 766)
 
 `{ look, base }` or `null`: the store look the merchant is still editing and

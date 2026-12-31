@@ -208,9 +208,10 @@ async function addItem(workspaceId, cartId, { variantId, offerId, quantity, cust
   // A draft or archived product isn't for sale, even if its variant row is active.
   const variant = await db.ProductVariant.findOne({
     where: { id: variantId, workspaceId, status: 'active' },
-    include: [{ model: db.Product, as: 'product', where: { status: 'active' }, attributes: ['id', 'customFields'] }],
+    include: [{ model: db.Product, as: 'product', where: { status: 'active' }, attributes: ['id', 'customFields', 'pageSettings'] }],
   });
   if (!variant) throw new NotFoundError('ProductVariant');
+  require('../catalog/sampleProducts').assertNotSample(variant.product);
 
   // Checked against the product's fields as the shopper adds it; checked again
   // at checkout. A photo must be this visitor's, or already in this cart.

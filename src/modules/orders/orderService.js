@@ -85,6 +85,7 @@ async function priceLine(workspaceId, line, transaction, { forSale = true } = {}
     transaction,
   });
   if (!variant) throw new NotFoundError('ProductVariant');
+  if (forSale) require('../catalog/sampleProducts').assertNotSample(variant.product);
   // Priced custom fields the shopper filled in add to the unit price (catalog/customFieldPricing.js).
   const customDelta = require('../catalog/customFieldPricing').customFieldsDelta(variant.product.customFields, customizations);
   // Menu options (catalog/menuOptions.js): checked against the product's menu and priced from the
