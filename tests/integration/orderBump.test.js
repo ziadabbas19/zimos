@@ -116,6 +116,32 @@ describe('order bump — store settings', () => {
   });
 });
 
+describe('order bump — a product that gained a choice the shopper must make', () => {
+  it('is not shown, not accepted, not chosen, and the order goes through without it', async () => {
+    const ctx = await setup();
+    await enableBump(ctx);
+    const menu = (required) =>
+      ctx.api('put', `/product-options/${ctx.bump.product.id}`).send({ groups: [{ name: 'Size', required, choices: [{ name: 'S' }, { name: 'L' }] }] });
+    const shown = async () => (await request(app).get(`/api/v1/store/${ctx.ws}`)).body.store.orderBump;
+
+    // Extras nobody has to pick change nothing.
+    await menu(false);
+    expect(await shown()).toMatchObject({ offerId: ctx.offer.id });
+    expect((await checkout(ctx, { orderBump: { offerId: ctx.offer.id } })).status).toBe(201);
+
+    await menu(true);
+    expect(await shown()).toBeNull();
+    // A page opened before: the add-on is what is refused, not the shopper's own product.
+    const ticked = await checkout(ctx, { orderBump: { offerId: ctx.offer.id } });
+    expect([ticked.status, ticked.body.error.code]).toEqual([409, 'ORDER_BUMP_UNAVAILABLE']);
+    expect((await checkout(ctx, {})).status).toBe(201);
+
+    const picked = await setBump(ctx, { enabled: true, offer_id: ctx.offer.id });
+    expect([picked.status, picked.body.error.details[0].code]).toEqual([422, 'BUMP_OFFER_MENU_OPTIONS']);
+    expect((await ctx.api('get', '/catalog/offers')).body.offers.find((o) => o.id === ctx.offer.id).bumpProblem).toBe('menu_options');
+  });
+});
+
 describe('order bump — checkout', () => {
   it('adds the bump as a line of the same order, priced from the offer, stock reserved', async () => {
     const ctx = await setup();

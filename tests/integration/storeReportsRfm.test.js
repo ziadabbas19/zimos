@@ -3,7 +3,7 @@
 // Store reports (modules/storeReports, STORE_FEATURES store_reports) and RFM customer scores
 // (modules/rfm, STORE_FEATURES rfm): read-only, from the tables we have.
 
-const { app, request, setupWorkspaceWithProduct } = require('../helpers/factories');
+const { app, request, setupWorkspaceWithProduct, addMemberWithRole } = require('../helpers/factories');
 const db = require('../../src/db/models');
 const env = require('../../src/config/env');
 
@@ -53,6 +53,36 @@ describe('store reports and RFM', () => {
     expect(Number(value.body.totals.value)).toBeGreaterThan(0);
     const csv = await request(app).get(`${base}/inventory-value`).query({ format: 'csv' }).set(H);
     expect(csv.headers['content-type']).toMatch(/text\/csv/);
+  });
+
+  it("a product's cost and margin take financial_reports.view", async () => {
+    env.storeFeatures.push('store_reports');
+    const { auth, workspace, H } = await storeWithDeliveredOrders();
+    const member = await addMemberWithRole(auth.accessToken, workspace.id, 'editor');
+    const role = await db.Role.create({ workspaceId: workspace.id, key: 'analyst', name: 'Analyst', permissions: ['analytics.view'] });
+    await db.Membership.update({ roleId: role.id }, { where: { workspaceId: workspace.id, userId: member.userId } });
+    const analyst = { Authorization: `Bearer ${member.accessToken}` };
+    const get = async (path, headers, query = {}) => {
+      const res = await request(app).get(`/api/v1/workspaces/${workspace.id}/${path}`).query(query).set(headers);
+      expect([path, res.status]).toEqual([path, 200]);
+      return res;
+    };
+
+    expect((await get('analytics/reports/products', H)).body.report.products[0].margin).toBe(24000);
+    const [row] = (await get('analytics/reports/products', analyst)).body.report.products;
+    expect(row.sales).toBe(40000);
+    expect(row).not.toHaveProperty('margin');
+
+    // A sale long ago: slow stock, worth its cost.
+    await db.sequelize.query(`UPDATE orders SET created_at = now() - interval '200 days' WHERE workspace_id = $ws`, { bind: { ws: workspace.id } });
+    const query = { includeNew: true };
+    expect((await get('store-reports/slow-stock', H, query)).body.variants[0].unitCost).toBe('4000');
+    const slow = (await get('store-reports/slow-stock', analyst, query)).body;
+    expect(slow.variants[0]).toMatchObject({ unitCost: null, valueTiedUp: null });
+    expect(slow.variants[0].freeUnits).toBeGreaterThan(0);
+    expect(slow.totals.valueTiedUp).toBeNull();
+    const csv = (await get('store-reports/slow-stock', analyst, { ...query, format: 'csv' })).text;
+    expect(csv).not.toMatch(/unitCost|valueTiedUp/);
   });
 
   it('on: RFM scores the customers with delivered orders', async () => {

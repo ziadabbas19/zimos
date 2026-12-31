@@ -22,6 +22,8 @@ module.exports = (sequelize, DataTypes) => {
       commissionRateBp: { type: DataTypes.INTEGER, allowNull: true, field: 'commission_rate_bp' },
       active: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
       createdByUserId: { type: DataTypes.UUID, allowNull: true, field: 'created_by_user_id' },
+      // 'console', or 'merchant': a store owner's own code, one an account (migration 790).
+      origin: { type: DataTypes.STRING(10), allowNull: false, defaultValue: 'console' },
       // Who may enter it: 'new' | 'existing' | 'any' (referrals/redemptionService).
       audience: { type: DataTypes.STRING(10), allowNull: false, defaultValue: 'any' },
       startsAt: { type: DataTypes.DATE, allowNull: true, field: 'starts_at' },

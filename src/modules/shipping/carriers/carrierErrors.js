@@ -49,6 +49,15 @@ class CarrierError extends AppError {
 }
 
 /**
+ * A booking whose answer does not say whether the carrier took it: a 5xx, or a
+ * body that cannot be read. As with no answer at all, the parcel may exist, and
+ * booking again could make a second one, so the merchant is told where to look.
+ */
+const bookingUnclear = (res) => res.status >= 500 || !res.json;
+const checkBeforeRebooking = (carrierName, what) =>
+  `The ${what} may still have been created — check your ${carrierName} dashboard before booking this order again.`;
+
+/**
  * A carrier's error text, safe to show a merchant: any credential value that
  * might have been echoed back is cut out, control characters are dropped, and
  * the length is capped.
@@ -63,4 +72,11 @@ function sanitizeCarrierMessage(message, secrets = []) {
   return text.length > 300 ? `${text.slice(0, 300)}…` : text;
 }
 
-module.exports = { CarrierAuthError, CarrierPermissionError, CarrierError, sanitizeCarrierMessage };
+module.exports = {
+  CarrierAuthError,
+  CarrierPermissionError,
+  CarrierError,
+  bookingUnclear,
+  checkBeforeRebooking,
+  sanitizeCarrierMessage,
+};

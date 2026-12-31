@@ -60,9 +60,12 @@ class IdempotencyKeyReplayError extends AppError {
   }
 }
 
+// `message` may hold the count, for staff and the log; whoever is not signed in
+// as staff is answered `publicMessage` (errorHandler): a store's stock is its own.
 class InsufficientStockError extends AppError {
   constructor(message = 'Insufficient stock available') {
     super('INSUFFICIENT_STOCK', message, 409);
+    this.publicMessage = 'This quantity is not available';
   }
 }
 

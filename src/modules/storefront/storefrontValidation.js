@@ -6,7 +6,23 @@ const { CATALOG_SORTS } = require('./catalogSettings');
 const uuid = Joi.string().uuid();
 const workspaceIdParam = workspaceRef().required();
 
+// A line whose cost a page asks for: in the shipping quote and in the coupon preview.
+const quotedItem = Joi.object({
+  // Not needed for a combo: its products name their own variants.
+  variantId: uuid.when('comboId', { is: Joi.exist(), then: Joi.optional(), otherwise: Joi.required() }),
+  offerId: uuid.optional(),
+  quantity: Joi.number().integer().min(1).max(1000).default(1),
+  // A whole combo (modules/combos) and the variants picked in it, as the cart line holds it.
+  comboId: uuid.optional(),
+  comboSelection: require('../combos/comboValidation').comboSelectionSchema.optional(),
+  // The product form's custom-field answers: a priced field changes the subtotal.
+  customizations: require('../catalog/customFields').customizationsInputSchema.optional(),
+  // Menu options picked: their prices count in the quoted subtotal.
+  options: require('../catalog/menuOptions').optionsInputSchema.optional(),
+});
+
 module.exports = {
+  quotedItem,
   listProducts: {
     params: Joi.object({ workspaceId: workspaceIdParam }),
     query: Joi.object({
@@ -56,7 +72,7 @@ module.exports = {
   track: {
     params: Joi.object({ workspaceId: workspaceIdParam }),
     query: Joi.object({
-      phone: Joi.string().required().regex(/^[0-9]{10,15}$/),
+      phone: Joi.string().required().regex(/^[0-9]{8,15}$/),
       number: Joi.string().required().trim().regex(/^[A-Za-z0-9-]{3,40}$/),
     }),
   },
@@ -68,28 +84,14 @@ module.exports = {
       country: Joi.string().length(2).uppercase().default('EG'),
       governorate: Joi.string().max(100).allow(null, '').optional(),
       items: Joi.array()
-        .items(
-          Joi.object({
-            // Not needed for a combo: its products name their own variants.
-            variantId: uuid.when('comboId', { is: Joi.exist(), then: Joi.optional(), otherwise: Joi.required() }),
-            offerId: uuid.optional(),
-            quantity: Joi.number().integer().min(1).max(1000).default(1),
-            // A whole combo (modules/combos) and the variants picked in it, as the cart line holds it.
-            comboId: uuid.optional(),
-            comboSelection: require('../combos/comboValidation').comboSelectionSchema.optional(),
-            // The product form's custom-field answers: a priced field changes the subtotal.
-            customizations: require('../catalog/customFields').customizationsInputSchema.optional(),
-            // Menu options picked: their prices count in the quoted subtotal.
-            options: require('../catalog/menuOptions').optionsInputSchema.optional(),
-          })
-        )
+        .items(quotedItem)
         .min(1)
         .max(50)
         .optional(),
       // Quoted for a funnel's checkout: the funnel's shipping group applies.
       funnelId: uuid.optional(),
-      // The checkout's choices, read only for cart rewards (modules/cartRewards): the code it
-      // weighs the reward against, and what the delivery costs (pickup, a zone, an option).
+      // The checkout's choices, read for the order's tax and for cart rewards (modules/cartRewards):
+      // the code, and what the delivery costs (pickup, a zone, an option).
       discountCode: Joi.string().trim().max(100).allow('', null).optional(),
       deliveryMethod: Joi.string().valid('delivery', 'pickup').allow(null).optional(),
       deliveryZoneId: uuid.allow(null).optional(),

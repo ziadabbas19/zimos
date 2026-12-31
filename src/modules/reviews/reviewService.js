@@ -433,9 +433,6 @@ async function publicPhoto(workspaceId, uploadId) {
   return require('../customerUploads/customerUploadService').readUpload(uploadId);
 }
 
-/** Kept for callers of the old name: the product's rating and published reviews. */
-const publicRatingFor = publicProductReviews;
-
 module.exports = {
   MAX_PHOTOS,
   ACTIONS,
@@ -450,5 +447,4 @@ module.exports = {
   publicStoreReviews,
   publicExternal,
   publicPhoto,
-  publicRatingFor,
 };

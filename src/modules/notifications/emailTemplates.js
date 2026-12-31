@@ -112,6 +112,16 @@ ${codeHtml}
 const link = (path, token) =>
   `${env.frontendUrl.replace(/\/$/, '')}${path}?token=${encodeURIComponent(token)}`;
 
+/** The unsubscribe line at the end of a store's marketing email (marketingUnsubscribe.js); empty without a link. */
+function unsubscribeFoot(data) {
+  const url = data.unsubscribeUrl && /^https?:\/\//.test(data.unsubscribeUrl) ? String(data.unsubscribeUrl) : null;
+  if (!url) return { html: '', text: null };
+  return {
+    html: `\n<p style="font-size:13px;color:#6b7280;margin:14px 0 0">لا تريد رسائل تسويقية من ${escapeHtml(data.storeName || '')}؟ <a href="${escapeHtml(url)}" style="color:#6b7280">إلغاء الاشتراك</a></p>`,
+    text: `إلغاء الاشتراك من الرسائل التسويقية: ${url}`,
+  };
+}
+
 const templates = {
   // The sign-up code (otp/verificationCodeService), in the language the
   // person signed up in. Deliberately no link anywhere: the code is typed
@@ -344,17 +354,14 @@ ${codeHtml}
           .join('\n');
     const logo = data.logoUrl && /^https?:\/\//.test(data.logoUrl) ? `<img src="${escapeHtml(data.logoUrl)}" alt="${store}" style="max-height:48px;max-width:180px" />` : `<strong style="font-size:18px">${store}</strong>`;
     // A marketing email (the abandoned cart) ends with its unsubscribe link (marketingUnsubscribe.js).
-    const unsubscribe = data.unsubscribeUrl && /^https?:\/\//.test(data.unsubscribeUrl) ? String(data.unsubscribeUrl) : null;
-    const unsubscribeHtml = unsubscribe
-      ? `\n<p style="font-size:13px;color:#6b7280;margin:14px 0 0">لا تريد رسائل تسويقية من ${store}؟ <a href="${escapeHtml(unsubscribe)}" style="color:#6b7280">إلغاء الاشتراك</a></p>`
-      : '';
+    const unsubscribe = unsubscribeFoot(data);
     return {
       subject,
       ...wrap(
         `<div style="border-top:4px solid ${color};padding-top:18px;margin-bottom:18px">${logo}</div>
 ${paragraphs}
-<p style="color:#6b7280;margin:18px 0 0">${store}</p>${unsubscribeHtml}`,
-        [data.bodyText || data.body, data.storeName, unsubscribe && `إلغاء الاشتراك من الرسائل التسويقية: ${unsubscribe}`].filter(Boolean).join('\n\n'),
+<p style="color:#6b7280;margin:18px 0 0">${store}</p>${unsubscribe.html}`,
+        [data.bodyText || data.body, data.storeName, unsubscribe.text].filter(Boolean).join('\n\n'),
         { dir: 'rtl', arabicFooter: true }
       ),
     };
@@ -369,9 +376,11 @@ ${paragraphs}
       .map((p) => `<p>${escapeHtml(p).replace(/\n/g, '<br />')}</p>`)
       .join('\n');
     const signature = data.storeName ? `<p style="color:#6b7280">${escapeHtml(data.storeName)}</p>` : '';
+    // A cart reminder or a review request ends with its unsubscribe link, as the abandoned-cart email does.
+    const unsubscribe = unsubscribeFoot(data);
     return {
       subject,
-      ...wrap(`${paragraphs}\n${signature}`, [data.body, data.storeName].filter(Boolean).join('\n\n'), { dir: 'rtl', arabicFooter: true }),
+      ...wrap(`${paragraphs}\n${signature}${unsubscribe.html}`, [data.body, data.storeName, unsubscribe.text].filter(Boolean).join('\n\n'), { dir: 'rtl', arabicFooter: true }),
     };
   },
 

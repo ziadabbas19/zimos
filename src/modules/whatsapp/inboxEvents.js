@@ -66,8 +66,8 @@ async function lastChange(workspaceId) {
   return row && row.at ? new Date(row.at).getTime() : 0;
 }
 
-/** Holds the response open and writes events until the browser goes away. */
-async function stream(workspaceId, req, res) {
+/** Holds the response open and writes events until the browser goes away, or `allowed` says the teammate no longer may. */
+async function stream(workspaceId, req, res, { allowed = null } = {}) {
   res.status(200).set({
     'Content-Type': 'text/event-stream; charset=utf-8',
     'Cache-Control': 'no-cache, no-transform',
@@ -89,6 +89,10 @@ async function stream(workspaceId, req, res) {
 
   const poll = setInterval(async () => {
     try {
+      if (allowed && !(await allowed())) {
+        stop();
+        return;
+      }
       const now = await lastChange(workspaceId);
       // Skip what publish() already told this connection about.
       if (now > seen && Date.now() - lastPublished > POLL_MS) write({ type: 'change', at: new Date(now).toISOString() });
@@ -99,12 +103,13 @@ async function stream(workspaceId, req, res) {
   }, POLL_MS);
   const heartbeat = setInterval(() => res.write(': ping\n\n'), HEARTBEAT_MS);
 
-  req.on('close', () => {
+  function stop() {
     clearInterval(poll);
     clearInterval(heartbeat);
     emitter.off(workspaceId, onEvent);
     res.end();
-  });
+  }
+  req.on('close', stop);
 }
 
 module.exports = { issueTicket, readTicket, publish, stream, TICKET_TTL_MS };

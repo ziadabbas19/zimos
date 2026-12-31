@@ -191,8 +191,9 @@ const offer = {
   params: Joi.object({ workspaceId: uuid.required(), productId: uuid.required() }),
   body: Joi.object({
     name: Joi.string().min(1).max(200).required(),
-    pricingMode: Joi.string().valid('fixed', 'computed').default('fixed'),
-    priceAmount: Joi.number().integer().min(0).when('pricingMode', { is: 'fixed', then: Joi.required() }),
+    // Nothing works out a 'computed' price, so an offer always has its own.
+    pricingMode: Joi.string().valid('fixed').default('fixed'),
+    priceAmount: Joi.number().integer().min(0).required(),
     // Unset: the store's own currency (currencies/baseCurrency.js).
     currency: Joi.string().length(3).uppercase().optional(),
     badge: Joi.string().max(100).allow(null, '').optional(),
@@ -229,8 +230,8 @@ const offerUpdate = {
   params: offerParams,
   body: Joi.object({
     name: Joi.string().min(1).max(200).optional(),
-    pricingMode: Joi.string().valid('fixed', 'computed').optional(),
-    priceAmount: Joi.number().integer().min(0).allow(null).optional(),
+    pricingMode: Joi.string().valid('fixed').optional(),
+    priceAmount: Joi.number().integer().min(0).optional(),
     currency: Joi.string().length(3).optional(),
     badge: Joi.string().max(100).allow(null, '').optional(),
     isDefault: Joi.boolean().optional(),

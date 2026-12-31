@@ -77,6 +77,23 @@ describe('catalog CRUD', () => {
     expect((await db.ProductVariant.findByPk(variant.id)).status).toBe('archived');
   });
 
+  it('takes no offer without a price of its own', async () => {
+    const { auth, workspace, product, variant } = await setupWorkspaceWithProduct({ price: 5000 });
+    const H = bearer(auth.accessToken);
+    const base = `/api/v1/workspaces/${workspace.id}/catalog`;
+    const create = (extra) =>
+      request(app).post(`${base}/products/${product.id}/offers`).set(H).send({ name: 'Duo', lines: [{ variantId: variant.id, quantity: 2 }], ...extra });
+
+    expect((await create({ pricingMode: 'computed' })).status).toBe(422);
+    expect((await create({})).status).toBe(422);
+    const made = await create({ priceAmount: 9000 });
+    expect(made.status).toBe(201);
+    for (const change of [{ priceAmount: null }, { pricingMode: 'computed' }]) {
+      expect((await request(app).patch(`${base}/offers/${made.body.offer.id}`).set(H).send(change)).status).toBe(422);
+    }
+    expect(Number((await db.Offer.findByPk(made.body.offer.id)).priceAmount)).toBe(9000);
+  });
+
   it('lists, gets, updates and archives offers', async () => {
     const { auth, workspace, product, variant } = await setupWorkspaceWithProduct();
     const H = bearer(auth.accessToken);

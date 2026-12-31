@@ -151,6 +151,25 @@ describe('menu options: pricing on the server only', () => {
     expect(await db.Order.count({ where: { workspaceId: ctx.ws } })).toBe(1);
   });
 
+  it('asks for no more than the choices still on: a group switched off choice by choice never blocks the order', async () => {
+    const ctx = await setup();
+    const menu = (on, min = 1) =>
+      ctx.api('put', `/product-options/${ctx.productId}`).send({
+        groups: [{ id: ctx.size.id, name: 'الحجم', required: true, minSelect: min, maxSelect: 2, choices: ctx.size.choices.map((c, i) => ({ id: c.id, name: c.name, active: i < on })) }],
+      });
+    const asked = async () => (await request(app).get(`/api/v1/store/${ctx.ws}/products/${ctx.productId}`)).body.product.optionGroups.map((g) => g.minSelect);
+
+    // Two must be picked, one is left: that one is enough, and still needed.
+    await menu(1, 2);
+    expect(await asked()).toEqual([1]);
+    expect((await buyNow(ctx, [ctx.pick.small])).status).toBe(201);
+    expect((await buyNow(ctx, undefined)).body.error.details[0]).toMatchObject({ code: 'REQUIRED', min: 1 });
+    // None left: the page asks nothing, and neither does the order.
+    await menu(0);
+    expect(await asked()).toEqual([]);
+    expect((await buyNow(ctx, undefined)).status).toBe(201);
+  });
+
   it('keeps the order snapshot and its total when the menu changes later', async () => {
     const ctx = await setup();
     const res = await buyNow(ctx, [ctx.pick.large]);
@@ -244,6 +263,45 @@ describe('menu options: cart, funnel and payment paths', () => {
     const order = await db.Order.findByPk(res.body.order.id);
     expect(order.paymentMethod).toBe('bank_transfer');
     expect(Number(order.totalAmount)).toBe(13000);
+  });
+
+  it('keeps both lines of one product with other picks when the order is edited', async () => {
+    const ctx = await setup();
+    const { token } = await cartWith(ctx, [
+      { variantId: ctx.variant.id, quantity: 1, options: [ctx.pick.small] },
+      { variantId: ctx.variant.id, quantity: 1, options: [ctx.pick.large] },
+    ]);
+    const placed = await request(app)
+      .post(`/api/v1/store/${ctx.ws}/checkout`)
+      .set('X-Cart-Token', token)
+      .set('Idempotency-Key', key())
+      .send({ contact: { fullName: 'Menu Buyer', phone: nextPhone() }, shippingAddress: ADDRESS, paymentMethod: 'cod' });
+    expect(placed.status).toBe(201);
+    const orderId = placed.body.order.id;
+    const items = async () => db.OrderItem.findAll({ where: { orderId }, order: [['unitPriceAmount', 'ASC']] });
+    const [small, large] = await items();
+    const edit = (rows) => ctx.api('put', `/orders/${orderId}/items`).send({ items: rows });
+    const row = (item, quantity) => ({ orderItemId: item.id, variantId: ctx.variant.id, quantity });
+
+    const saved = await edit([row(small, 1), row(large, 2)]);
+    expect(saved.status).toBe(200);
+    expect((await items()).map((i) => [i.id, i.quantity, Number(i.unitPriceAmount)])).toEqual([
+      [small.id, 1, 10000],
+      [large.id, 2, 13000],
+    ]);
+    expect(Number((await db.Order.findByPk(orderId)).subtotalAmount)).toBe(36000);
+
+    // The one line is taken off, the other stays as it was sold.
+    expect((await edit([row(large, 2)])).status).toBe(200);
+    expect((await items()).map((i) => i.id)).toEqual([large.id]);
+
+    // Not twice, not another order's line, and unnamed lines as before.
+    expect((await edit([row(large, 1), row(large, 1)])).status).toBe(422);
+    expect((await edit([row(small, 1)])).status).toBe(422);
+    const unnamed = { variantId: ctx.variant.id, quantity: 1 };
+    expect((await edit([unnamed, unnamed])).status).toBe(422);
+    expect((await edit([unnamed])).status).toBe(200);
+    expect((await items()).map((i) => i.id)).toEqual([large.id]);
   });
 
   it('shows the picks on the delivery sheet and the waybill', async () => {

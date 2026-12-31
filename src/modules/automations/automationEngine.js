@@ -52,12 +52,12 @@ function targetOf(payloadOrOrderId) {
   return null;
 }
 
-/** Runs every active rule of this trigger. `subject` is an order id or an outbox payload. */
-async function run(workspaceId, trigger, subject) {
+/** Runs every active rule of this trigger, once per `eventId`. `subject` is an order id or an outbox payload. */
+async function run(workspaceId, trigger, subject, eventId = null) {
   const target = targetOf(subject);
   if (!target) return [];
   // Lazy: the executor pulls in the queue, which loads every module's jobs.js.
-  return require('./automationExecutor').trigger(workspaceId, trigger, target);
+  return require('./automationExecutor').trigger(workspaceId, trigger, target, eventId);
 }
 
 /**

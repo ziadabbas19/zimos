@@ -13,9 +13,10 @@ const { requirePermission } = require('../../core/middleware/rbac');
 const { PERMISSIONS } = require('../../core/security/permissions');
 const { AppError, NotFoundError, ValidationError } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
-const { REASON_CODES } = require('./returnService');
+const { REASON_CODES, returnedUnits } = require('./returnService');
 const exchange = require('./returnExchange');
 const { requireStoreFeature, storeFeatureOn } = require('../../core/middleware/storeFeatures');
+const { changeSetting } = require('../workspaces/workspaceSettings');
 
 /*
  * The shopper asks for a return themselves, from the
@@ -169,9 +170,7 @@ async function requestReturn(workspace, order, { reasonCode, reasonDetail, items
     // Counted again under the order's lock: two requests at once queue here, and the second
     // sees what the first asked for — the same pieces can't be asked back twice.
     await db.Order.findOne({ where: { id: order.id, workspaceId: workspace.id }, attributes: ['id'], lock: transaction.LOCK.UPDATE, transaction });
-    const earlier = await db.ReturnRequest.findAll({ where: { orderId: order.id, workspaceId: workspace.id, status: { [Op.ne]: 'rejected' } }, attributes: ['items'], transaction });
-    const asked = new Map();
-    for (const r of earlier) for (const l of r.items || []) asked.set(l.orderItemId, (asked.get(l.orderItemId) || 0) + Number(l.quantity));
+    const asked = await returnedUnits(workspace.id, order.id, transaction);
     const late = [];
     items.forEach((line, i) => {
       const l = byId.get(line.orderItemId);
@@ -250,10 +249,12 @@ staff.put(
     }),
   }),
   asyncHandler(async (req, res) => {
-    const workspace = await db.Workspace.findByPk(req.tenant.workspaceId);
-    const before = settingsOf(workspace);
-    const next = { ...before, ...req.body };
-    await workspace.update({ settings: { ...(workspace.settings || {}), shopper_returns: next } });
+    let before;
+    const workspace = await changeSetting(req.tenant.workspaceId, 'shopper_returns', (current) => {
+      before = settingsOf(current);
+      return { ...before, ...req.body };
+    });
+    const next = workspace.settings.shopper_returns;
     await recordAudit({ workspaceId: workspace.id, actorUserId: req.user.id, action: 'shopper_returns.update', entityType: 'Workspace', entityId: workspace.id, before, after: next, req });
     res.json(next);
   })

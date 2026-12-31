@@ -126,7 +126,13 @@ async function updateCustomer(workspaceId, customerId, data, req) {
   }
 
   try {
-    await customer.update(updates);
+    await db.sequelize.transaction(async (transaction) => {
+      await customer.update(updates, { transaction });
+      // Offers switched off stop the automations too, not only the email campaigns.
+      if (before.marketingConsent !== customer.marketingConsent) {
+        await require('../notifications/marketingUnsubscribe').consentChanged(customer, { by: 'staff' }, transaction);
+      }
+    });
   } catch (err) {
     if (err.name === 'SequelizeUniqueConstraintError') {
       throw new ConflictError('Another customer in this workspace already uses that phone number', 'PHONE_TAKEN');

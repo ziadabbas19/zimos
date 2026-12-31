@@ -1,5 +1,8 @@
 'use strict';
+const { isDeepStrictEqual } = require('util');
+const { Op } = require('sequelize');
 const asyncHandler = require('express-async-handler');
+const db = require('../../db/models');
 const env = require('../../config/env');
 const { storeFeatureOn } = require('../../core/middleware/storeFeatures');
 const cartService = require('../cart/cartService');
@@ -30,6 +33,43 @@ async function creditProductTests(workspaceId, orderItems, visitorId, orderId) {
   }
 }
 
+// How long after an order the same cart sent again is taken for the same order.
+const REPEAT_WINDOW_MS = 60 * 60 * 1000;
+
+/** The same details, whatever order their keys are in and with fields left empty. */
+const sameDetails = (a, b) => {
+  const filled = (v) => Object.fromEntries(Object.entries(v || {}).filter(([, x]) => x !== null && x !== undefined && x !== ''));
+  return isDeepStrictEqual(filled(a), filled(b));
+};
+
+/**
+ * The order this cart became, when this request is that order sent again: a
+ * second tab, or a shopper who never got the first answer and pressed again.
+ * Only cash on delivery, for the same person, address and code, and only for a
+ * while; anything else is not the same order, and the cart is simply gone.
+ * An online or transfer order has a payment token only its first answer holds.
+ */
+async function orderOfCart({ headers, tenant: { workspaceId }, body }) {
+  const cartToken = headers['x-cart-token'];
+  if (!cartToken || body.paymentMethod !== 'cod') return null;
+  const cart = await db.Cart.findOne({ where: { workspaceId, guestToken: cartToken, status: 'converted' }, attributes: ['convertedOrderId'] });
+  if (!cart || !cart.convertedOrderId) return null;
+  const order = await db.Order.findOne({
+    where: { id: cart.convertedOrderId, workspaceId, paymentMethod: 'cod', cancelledAt: null, createdAt: { [Op.gt]: new Date(Date.now() - REPEAT_WINDOW_MS) } },
+    include: [{ model: db.OrderItem, as: 'items' }],
+    order: [[{ model: db.OrderItem, as: 'items' }, 'createdAt', 'ASC']],
+  });
+  if (!order || order.confirmationState === 'rejected') return null;
+  const pickup = body.deliveryMethod === 'pickup';
+  const coupon = (order.discountsSnapshot || []).find((d) => d && d.code);
+  const same =
+    pickup === (order.deliveryMethod === 'pickup') &&
+    sameDetails(body.contact, order.contactSnapshot) &&
+    (pickup || sameDetails(body.shippingAddress, order.shippingAddressSnapshot)) &&
+    (body.discountCode || null) === (coupon ? coupon.code : null);
+  return same ? { order: shopperOrder(order, order.items) } : null;
+}
+
 /**
  * Guest checkout (no login). Runs the same orderService.createOrder as the
  * staff API. Two ways in: an `X-Cart-Token` header builds the order from that
@@ -46,7 +86,7 @@ async function creditProductTests(workspaceId, orderItems, visitorId, orderId) {
  * payment still answers 201 with payment.status 'failed', so the shopper can
  * retry or switch to cash on delivery on the order that now exists.
  */
-const checkout = asyncHandler(async (req, res) => {
+async function placeOrder(req, res) {
   const cartToken = req.headers['x-cart-token'];
   const { item, extraItems, orderBumps, checkoutSessionId, paymentProvider, returnUrl, orderBump, formFields, manualPaymentMethodId, gift, giftCardCode: cardCode, useStoreCredit, loyaltyPoints, referralCode, marketingConsent, marketingConsentSource, ...orderBody } = req.body;
   const workspace = req.publicWorkspace;
@@ -107,10 +147,10 @@ const checkout = asyncHandler(async (req, res) => {
   let cart = null;
 
   if (cartToken) {
-    cart = await require('../../db/models').Cart.findOne({
+    cart = await db.Cart.findOne({
       where: { workspaceId, guestToken: cartToken, status: 'active' },
     });
-    if (!cart) throw new AppError('CART_NOT_FOUND', 'No active cart found for this token', 404);
+    if (!cart) throw cartService.cartNotFound();
     ({ items } = await cartService.toOrderItems(workspaceId, cart.id));
     // Adding the same product again adds to its line, so a cart line can grow past what one add allows.
     if (items.some((line) => Number(line.quantity) > MAX_LINE_QUANTITY)) {
@@ -195,6 +235,7 @@ const checkout = asyncHandler(async (req, res) => {
   if (!isOnline) {
     const { order, items: orderItems } = await orderService.createOrder(workspaceId, { ...orderBody, items }, req, {
       customFields,
+      cartId: context.cartId,
       // The store's cart rewards (modules/cartRewards); a funnel prices its own way.
       cartRewards: !orderBody.funnelId,
       // A funnel with offers after its checkout (and the store's
@@ -235,6 +276,7 @@ const checkout = asyncHandler(async (req, res) => {
     req,
     {
       customFields,
+      cartId: context.cartId,
       cartRewards: !orderBody.funnelId,
       awaitingPayment: {
         expiresAt: prepared.expiresAt,
@@ -271,6 +313,22 @@ const checkout = asyncHandler(async (req, res) => {
     },
     paymentToken: prepared.token,
   });
+}
+
+const checkout = asyncHandler(async (req, res) => {
+  const first = await orderOfCart(req);
+  if (first) return res.status(201).json(first);
+  try {
+    return await placeOrder(req, res);
+  } catch (err) {
+    // Another tab ordered this cart while this request was on its way.
+    const again = err.code === 'CART_NOT_FOUND' ? await orderOfCart(req) : null;
+    if (again) return res.status(201).json(again);
+    // A cart holding something taken off sale since: the answer names those lines, so the shopper knows what to remove.
+    const cartToken = req.headers['x-cart-token'];
+    const named = cartToken && ['NOT_FOUND', 'OPTIONS_INVALID'].includes(err.code) ? await cartService.unavailableRefusal(req.tenant.workspaceId, cartToken) : null;
+    throw named || err;
+  }
 });
 
 module.exports = { checkout };

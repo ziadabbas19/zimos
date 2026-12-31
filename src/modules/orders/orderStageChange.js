@@ -11,6 +11,7 @@ const statusHistory = require('./orderStatusHistory');
 const { insertShipment, transitionShipment } = require('./shipmentLifecycle');
 const storePickup = require('../shipping/storePickup');
 const couriers = require('../couriers/couriersService');
+const { dropReturnedTenders } = require('../payments/storeTenders');
 const { isFree, movesFor } = require('./orderFreeStatus');
 const {
   setConfirmationState,
@@ -86,7 +87,8 @@ async function backToQueue(workspaceId, orderId, { reason }, req, outer = null) 
  * Un-cancel. Takes the order's stock again (409 INSUFFICIENT_STOCK when it is
  * gone — the order stays cancelled), clears the cancellation, and puts a COD
  * order back in the call queue. A rejection recorded on a call is uncounted
- * from the customer, as a correction would.
+ * from the customer, as a correction would. A gift card, credit or points the
+ * cancellation gave back are no longer paid on it.
  */
 async function reopen(workspaceId, orderId, { reason }, req, outer = null) {
   return inTransaction(outer, async (transaction) => {
@@ -111,6 +113,7 @@ async function reopen(workspaceId, orderId, { reason }, req, outer = null) {
         { where: { id: order.customerId }, transaction }
       );
     }
+    await dropReturnedTenders(order, req, transaction);
     await order.update({ cancelledAt: null, cancellationReason: null }, { transaction });
     await setConfirmationState(workspaceId, order.id, 'pending', req, transaction);
     if (order.paymentMethod === 'cod') {

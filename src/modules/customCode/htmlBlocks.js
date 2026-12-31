@@ -143,9 +143,9 @@ async function stampForPublish(workspaceId, tree, { transaction } = {}) {
 
 /**
  * Removes the code of blocks nothing names any more: no page (draft or live),
- * funnel step, funnel map draft or saved section. Only a day after their last
- * edit, so a block typed into a page that is still being saved is kept. The code
- * itself stays as a version, which is where codeOf finds it again.
+ * funnel step, split-test page, funnel map draft or saved section. Only a day
+ * after their last edit, so a block typed into a page that is still being saved
+ * is kept. The code itself stays as a version, which is where codeOf finds it again.
  */
 async function dropUnused(workspaceId, { transaction } = {}) {
   if (!storeFeatureOn('html_blocks')) return;
@@ -157,6 +157,7 @@ async function dropUnused(workspaceId, { transaction } = {}) {
         AND NOT EXISTS (SELECT 1 FROM website_pages p WHERE p.workspace_id = b.workspace_id
                          AND (${names("coalesce(p.draft_data::text, '')")} OR ${names("coalesce(p.published_data::text, '')")}))
         AND NOT EXISTS (SELECT 1 FROM funnel_steps s WHERE s.workspace_id = b.workspace_id AND ${names("coalesce(s.builder_data::text, '')")})
+        AND NOT EXISTS (SELECT 1 FROM experiments x WHERE x.workspace_id = b.workspace_id AND ${names("coalesce(x.variants::text, '')")})
         AND NOT EXISTS (SELECT 1 FROM funnels f WHERE f.workspace_id = b.workspace_id AND ${names("coalesce(f.draft_data::text, '')")})
         AND NOT EXISTS (SELECT 1 FROM saved_sections v WHERE v.workspace_id = b.workspace_id AND ${names("coalesce(v.tree::text, '')")})`,
     { replacements: { workspaceId }, transaction }

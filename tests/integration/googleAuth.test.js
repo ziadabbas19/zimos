@@ -13,6 +13,8 @@ const db = require('../../src/db/models');
 const env = require('../../src/config/env');
 const { hashPassword } = require('../../src/core/security/password');
 const { signAccessToken } = require('../../src/core/security/tokens');
+const otpService = require('../../src/modules/otp/otpService');
+const authService = require('../../src/modules/auth/authService');
 
 beforeEach(() => googleClient.fetchProfile.mockReset());
 
@@ -154,6 +156,32 @@ describe('Google OAuth login', () => {
     expect(oldPassword.body.error.code).toBe('INVALID_CREDENTIALS');
     const oldRefresh = await request(app).post('/api/v1/auth/refresh').send({ refreshToken: reg.body.refreshToken });
     expect(oldRefresh.status).toBe(401);
+  });
+
+  it('a phone confirmed on that account changes nothing: the password, the sessions and the phone stop opening it', async () => {
+    const reg = await request(app)
+      .post('/api/v1/auth/register')
+      .send({ phone: '01012345679', email: 'phoned@example.com', password: 'Passw0rd!123', fullName: 'Not The Owner' });
+    expect(reg.status).toBe(201);
+    const before = await db.User.findOne({ where: { email: 'phoned@example.com' } });
+    await before.update({ phoneVerifiedAt: new Date() });
+    // A reset code the stranger asked for just before the owner arrives.
+    const sms = jest.spyOn(require('../../src/modules/notifications/notify'), 'sms');
+    await otpService.generateAndSendOtp('01012345679', 'password_reset');
+    const { code } = sms.mock.calls.pop()[0].data;
+    sms.mockRestore();
+
+    googleClient.fetchProfile.mockResolvedValueOnce({ googleId: 'g-6006', email: 'phoned@example.com', emailVerified: true, fullName: 'The Owner' });
+    expect((await callback('code=phoned-code')).status).toBe(302);
+
+    const after = await db.User.findByPk(before.id);
+    expect(after.googleId).toBe('g-6006');
+    expect(after.passwordHash).toBeNull();
+    expect(after.phoneVerifiedAt).toBeNull();
+    expect((await request(app).post('/api/v1/auth/refresh').send({ refreshToken: reg.body.refreshToken })).status).toBe(401);
+
+    await expect(authService.resetPasswordSms('01012345679', code, 'An0ther!pass')).rejects.toMatchObject({ code: 'INVALID_CODE' });
+    expect((await db.User.findByPk(before.id)).passwordHash).toBeNull();
   });
 
   it('Google login on a pending_verification password account activates it and its tokens reach protected routes', async () => {

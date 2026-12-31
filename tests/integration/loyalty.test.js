@@ -82,6 +82,18 @@ describe('loyalty points', () => {
     expect(await pointsOf(customerId)).toBe(100);
   });
 
+  it('on: a cancel and a return handled at the same moment take the points back once', async () => {
+    env.storeFeatures.push('shopper_accounts', 'loyalty');
+    const { customerId, delivered } = await member('01014140009');
+    const orderId = await delivered();
+    await delivered();
+    expect(await pointsOf(customerId)).toBe(200);
+    const back = (note) => db.sequelize.transaction((t) => loyalty.reverseEarned(orderId, t, note));
+    await Promise.all([back('order cancelled'), back('order returned'), back('order returned')]);
+    expect(await pointsOf(customerId)).toBe(100);
+    expect(await db.LoyaltyTransaction.count({ where: { orderId, kind: 'reverse' } })).toBe(1);
+  });
+
   it('on: a VIP tier multiplies the points; a balance with no activity expires', async () => {
     env.storeFeatures.push('shopper_accounts', 'loyalty', 'vip_tiers');
     const { workspace, customerId, delivered } = await member('01014140003');

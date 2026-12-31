@@ -6,6 +6,7 @@ const { NotFoundError } = require('../../core/errors/AppError');
 const { ancestryOf, descendantsOf } = require('../catalog/collectionTree');
 const { loadPublicProducts } = require('./publicProduct');
 const { notHiddenSql } = require('../catalog/productPage');
+const latinDigits = require('../../core/utils/latinDigits');
 
 /*
  * The storefront's product listing with search, filters, sort, paging and
@@ -72,9 +73,9 @@ const SORT_ORDER = {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** Collapses whitespace and caps the length; the database does the folding. */
+/** Collapses whitespace and caps the length, digits as 0-9 (a SKU is compared as it is); the database folds the letters. */
 function cleanQuery(raw) {
-  return String(raw || '')
+  return latinDigits(raw || '')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 100);
@@ -579,7 +580,7 @@ async function suggest(workspaceId, rawQuery) {
   const collections = await select(
     `SELECT c.id, c.name, c.slug, c.image_url AS "imageUrl"
        FROM collections c
-      WHERE c.workspace_id = ${ws}
+      WHERE c.workspace_id = ${ws} AND c.hidden = false
         AND zimos_normalize_search(c.name) LIKE ('%' || zimos_normalize_search(${escaped}) || '%') ESCAPE '\\'
       ORDER BY (zimos_normalize_search(c.name) LIKE (zimos_normalize_search(${escaped}) || '%') ESCAPE '\\') DESC,
                c.position ASC, c.name ASC

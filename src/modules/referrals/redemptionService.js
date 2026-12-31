@@ -7,6 +7,7 @@ const { recordAudit } = require('../audit/auditService');
 const { planPrice } = require('../billing/planPricing');
 const { normalizeCode, CODE_PATTERN, canBeEntered } = require('./referralCodeService');
 const { emailKey } = require('./emailKey');
+const { storeFeatureOn } = require('../../core/middleware/storeFeatures');
 const pricing = require('./referralPricing');
 const agentLinks = require('./agentLinkService');
 
@@ -145,6 +146,23 @@ function checkRestrictions(code, { plan, cycle }, subscription) {
   }
 }
 
+/**
+ * A store owner's own code (merchantReferrals), whichever way
+ * REFERRAL_CODES_V2_ENABLED is set: only while the feature is on, never on a
+ * store of theirs (their account, or another with the same email or phone),
+ * and only by a merchant new to Zimos, or two stores already paying could
+ * each take a share of the other's subscription.
+ */
+async function checkMerchantCode(code, { workspaceId, owner, key }, transaction) {
+  if (!storeFeatureOn('merchant_referrals')) throw invalid();
+  const referrer = await db.User.findByPk(code.agentId, { attributes: ['id', 'email', 'phone'], transaction });
+  const same = owner && referrer && (owner.id === referrer.id || (key && key === emailKey(referrer.email)) || (owner.phone && owner.phone === referrer.phone));
+  if (same) throw refuse('REFERRAL_CODE_OWN', "This is your own code, so it can't be used on a store of yours.");
+  if (owner && (await merchantKind(workspaceId, owner.id, transaction)) !== 'new') {
+    throw refuse('REFERRAL_CODE_NEW_MERCHANTS_ONLY', 'This code is for new merchants only.', { audience: 'new' });
+  }
+}
+
 /** The once-per-store / account / email rule, against every earlier use (backfilled ones included). */
 async function checkUsedBefore(code, { workspaceId, ownerUserId, key }, transaction) {
   const or = [{ workspaceId }];
@@ -170,11 +188,12 @@ async function assess(subscription, input, { planId = null, billingCycle = null,
 
   const workspace = await db.Workspace.findByPk(subscription.workspaceId, {
     attributes: ['id', 'ownerUserId'],
-    include: [{ model: db.User, as: 'owner', attributes: ['id', 'email'] }],
+    include: [{ model: db.User, as: 'owner', attributes: ['id', 'email', 'phone'] }],
     transaction,
   });
   const ownerUserId = workspace ? workspace.ownerUserId : null;
   const key = workspace && workspace.owner ? emailKey(workspace.owner.email) : null;
+  if (code.origin === 'merchant') await checkMerchantCode(code, { workspaceId: subscription.workspaceId, owner: workspace && workspace.owner, key }, transaction);
   let kind = null;
   if (v2) {
     checkWindow(code, now);

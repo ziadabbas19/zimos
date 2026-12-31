@@ -14,7 +14,7 @@ const NORMALIZED_PHONE = '201055551234';
 const track = (workspaceRef, query) => request(app).get(`/api/v1/store/${workspaceRef}/orders/track`).query(query);
 
 /** One COD order for RAW_PHONE, placed through the storefront checkout. */
-async function placeOrder({ price = 15000, quantity = 2 } = {}) {
+async function placeOrder({ price = 15000, quantity = 2, phone = RAW_PHONE } = {}) {
   const { workspace, variant } = await setupWorkspaceWithProduct({ price, stock: 50 });
 
   const res = await request(app)
@@ -22,7 +22,7 @@ async function placeOrder({ price = 15000, quantity = 2 } = {}) {
     .set('Idempotency-Key', `track-${Date.now()}-${Math.random().toString(36).slice(2)}`)
     .send({
       item: { variantId: variant.id, quantity },
-      contact: { fullName: 'Tracking Shopper', phone: RAW_PHONE },
+      contact: { fullName: 'Tracking Shopper', phone },
       shippingAddress: { country: 'EG', city: 'Cairo', addressLine: '5 Track St' },
       paymentMethod: 'cod',
     });
@@ -74,6 +74,7 @@ describe('public order tracking', () => {
       'items',
       'notes',
       'orderNumber',
+      'paymentMethod',
       'shipment',
       'shippingAmount',
       'shippingPending',
@@ -81,6 +82,7 @@ describe('public order tracking', () => {
       'state',
       'steps',
       'subtotalAmount',
+      'taxAmount',
       'totalAmount',
       'trackingToken',
       'updatedAt',
@@ -95,6 +97,13 @@ describe('public order tracking', () => {
       expect(res.status).toBe(200);
       expect(res.body.result.orderNumber).toBe(order.orderNumber);
     }
+  });
+
+  it('takes the eight digits a Gulf shopper knows their number by', async () => {
+    const { workspace, order } = await placeOrder({ phone: '51234567' });
+    const res = await track(workspace.id, { phone: '51234567', number: order.orderNumber });
+    expect(res.status).toBe(200);
+    expect(res.body.result).toMatchObject({ orderNumber: order.orderNumber });
   });
 
   it('matches the order number case-insensitively, and resolves the store by slug', async () => {
@@ -204,7 +213,7 @@ describe('public order tracking', () => {
 
     const cases = [
       { phone: '+20 100 555 1234', number: order.orderNumber }, // not digits-only
-      { phone: '2010', number: order.orderNumber }, // too short
+      { phone: '2010555', number: order.orderNumber }, // too short
       { phone: NORMALIZED_PHONE, number: 'AB' }, // too short
       { phone: NORMALIZED_PHONE, number: 'ORD_123' }, // underscore not allowed
       { phone: NORMALIZED_PHONE }, // number missing

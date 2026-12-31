@@ -5,6 +5,8 @@ const db = require('../../db/models');
 const { AppError, NotFoundError, ValidationError } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
 const inventoryService = require('../inventory/inventoryService');
+const { orderStock, existingVariants } = require('../inventory/orderStock');
+const { physicalUnits } = require('../orders/orderUnits');
 const outbox = require('../../core/outbox/outbox');
 const exchange = require('./returnExchange');
 const { storeFeatureOn } = require('../../core/middleware/storeFeatures');
@@ -40,10 +42,24 @@ async function orderIsDelivered(orderId, transaction) {
   return { order, delivered: everDelivered > 0 };
 }
 
+/**
+ * How many of each order line returns already cover, refused ones aside
+ * (Map: order item id → quantity). Read under the order's lock before a new
+ * return is written, the merchant's or the shopper's, so the same pieces
+ * cannot be returned twice.
+ */
+async function returnedUnits(workspaceId, orderId, transaction) {
+  const earlier = await db.ReturnRequest.findAll({ where: { orderId, workspaceId, status: { [Op.ne]: 'rejected' } }, attributes: ['items'], transaction });
+  const asked = new Map();
+  for (const r of earlier) for (const l of r.items || []) asked.set(l.orderItemId, (asked.get(l.orderItemId) || 0) + Number(l.quantity));
+  return asked;
+}
+
 async function createReturn(workspaceId, orderId, { reasonCode, reasonDetail, items, resolution: asked = 'refund' }, req) {
   // An exchange only while exchanges are on; off, a return is a refund, as before.
   const resolution = asked === 'exchange' && exchange.exchangesOn() ? 'exchange' : 'refund';
   return db.sequelize.transaction(async (transaction) => {
+    await db.Order.findOne({ where: { id: orderId, workspaceId }, attributes: ['id'], lock: transaction.LOCK.UPDATE, transaction });
     const { order, delivered } = await orderIsDelivered(orderId, transaction);
     if (!order || order.workspaceId !== workspaceId) throw new NotFoundError('Order');
     if (!delivered) {
@@ -51,15 +67,19 @@ async function createReturn(workspaceId, orderId, { reasonCode, reasonDetail, it
     }
 
     // Every line must reference a real item on this order and not ask for more
-    // units than were ordered.
+    // units than were ordered and not returned yet.
     const orderItems = await db.OrderItem.findAll({ where: { orderId: order.id }, transaction });
     const byId = new Map(orderItems.map((oi) => [oi.id, oi]));
+    const asked = await returnedUnits(workspaceId, order.id, transaction);
     for (const line of items) {
       const oi = byId.get(line.orderItemId);
       if (!oi) throw new ValidationError([{ field: 'items.orderItemId', message: 'Order item is not on this order' }]);
-      if (line.quantity > oi.quantity) {
-        throw new ValidationError([{ field: 'items.quantity', message: `At most ${oi.quantity} can be returned for this line` }]);
+      const left = Math.max(0, oi.quantity - (asked.get(oi.id) || 0));
+      if (line.quantity > left) {
+        throw new ValidationError([{ field: 'items.quantity', message: left ? `At most ${left} can be returned for this line` : 'This line is in a return already' }]);
       }
+      // A line named twice counts twice.
+      asked.set(oi.id, (asked.get(oi.id) || 0) + line.quantity);
     }
 
     // An exchange names, per line, the variant of the same product to send instead (returnExchange.js).
@@ -152,6 +172,30 @@ async function moderateReturn(workspaceId, returnId, { action, note = null, noti
   });
 }
 
+/**
+ * The pieces returned lines put back, as the order took them: an offer line
+ * counts offers, and an offer can hold several pieces or several variants
+ * (orders/orderUnits.js). When the offer is the only one of its order, what
+ * it held is read from the order's own stock movements, so an offer the
+ * merchant changed since gives back what was sold.
+ */
+async function returnedPieces(workspaceId, orderId, returned, orderItems, transaction) {
+  const offerIds = [...new Set(orderItems.map((oi) => oi.offerId).filter(Boolean))];
+  const pieces = await physicalUnits(returned, transaction);
+  if (offerIds.length !== 1) return pieces;
+  const { reserved, stamped } = await orderStock(workspaceId, orderId, transaction);
+  if (!stamped) return pieces;
+  const inOffers = new Map(reserved);
+  for (const oi of orderItems) if (!oi.offerId && oi.variantId) inOffers.set(oi.variantId, (inOffers.get(oi.variantId) || 0) - oi.quantity);
+  const sold = orderItems.filter((oi) => oi.offerId);
+  const offers = sold.reduce((sum, oi) => sum + oi.quantity, 0);
+  const perOffer = [...inOffers].filter(([, quantity]) => quantity !== 0).map(([variantId, quantity]) => ({ variantId, quantity: quantity / offers }));
+  // Lines of one offer in different variants: each holds its own, as its line says.
+  const clear = new Set(sold.map((oi) => oi.variantId)).size === 1 && perOffer.length > 0 && perOffer.every((p) => p.quantity > 0 && Number.isInteger(p.quantity));
+  if (!clear) return pieces;
+  return returned.flatMap((line) => (line.offerId ? perOffer.map((p) => ({ variantId: p.variantId, quantity: p.quantity * line.quantity })) : [line]));
+}
+
 // Separate restock step — approving a return never moves stock. Adds the
 // units back via inventoryService.returnRestock and stamps restockedAt so
 // it can't run twice.
@@ -176,14 +220,21 @@ async function restockReturn(workspaceId, returnId, req) {
     const orderItems = await db.OrderItem.findAll({ where: { orderId: ret.orderId }, transaction });
     const byId = new Map(orderItems.map((oi) => [oi.id, oi]));
 
-    for (const line of ret.items) {
-      const oi = byId.get(line.orderItemId);
-      if (!oi || !oi.variantId) continue;
+    const returned = ret.items
+      .map((line) => ({ line, oi: byId.get(line.orderItemId) }))
+      .filter(({ oi }) => oi && oi.variantId)
+      .map(({ line, oi }) => ({ variantId: oi.variantId, offerId: oi.offerId, quantity: line.quantity }));
+    const held = await returnedPieces(workspaceId, ret.orderId, returned, orderItems, transaction);
+    // A variant deleted since has no stock to go back to.
+    const present = await existingVariants(workspaceId, held.map((p) => p.variantId), transaction);
+    const pieces = held.filter((p) => present.has(p.variantId));
+    await inventoryService.lockVariants(workspaceId, pieces.map((p) => p.variantId), transaction);
+    for (const piece of pieces) {
       await inventoryService.returnRestock(
         {
           workspaceId,
-          variantId: oi.variantId,
-          quantity: line.quantity,
+          variantId: piece.variantId,
+          quantity: piece.quantity,
           referenceType: 'return_restock',
           referenceId: ret.id,
           actorUserId: req.user.id,
@@ -212,6 +263,7 @@ async function restockReturn(workspaceId, returnId, req) {
 
 module.exports = {
   REASON_CODES,
+  returnedUnits,
   createReturn,
   listReturnsForOrder,
   listReturns,

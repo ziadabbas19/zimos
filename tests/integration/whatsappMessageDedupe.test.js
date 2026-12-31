@@ -146,6 +146,33 @@ describe('the webhook and a message delivered twice', () => {
   });
 });
 
+describe('a reply that could not be handled', () => {
+  const contact = async (workspaceId) => (await db.Customer.create({ workspaceId, fullName: 'Mona', phone: '201055551234', phoneNormalized: '201055551234', marketingConsent: true })).id;
+
+  it('a STOP that failed is taken when Meta sends the message again', async () => {
+    const { workspace } = await connected();
+    const id = await contact(workspace.id);
+    jest.spyOn(db.MarketingOptOut, 'findOrCreate').mockRejectedValueOnce(new Error('connection lost'));
+    expect((await signed(workspace.id, inbound('wamid.stop', 'STOP'))).status).toBe(500);
+
+    await signed(workspace.id, inbound('wamid.stop', 'STOP')).expect(200);
+    expect(await db.MarketingOptOut.count({ where: { workspaceId: workspace.id, phoneNormalized: '201055551234' } })).toBe(1);
+    expect((await db.Customer.findByPk(id)).marketingConsent).toBe(false);
+    expect(await db.WhatsappMessage.count({ where: { workspaceId: workspace.id, waMessageId: 'wamid.stop' } })).toBe(1);
+  });
+
+  it('so is a tap on "Confirm order" that could not be queued', async () => {
+    const { workspace } = await connected();
+    const tap = inbound('wamid.tap', '');
+    Object.assign(tap.entry[0].changes[0].value.messages[0], { type: 'button', button: { text: 'Confirm order', payload: 'Confirm order' } });
+    const add = jest.spyOn(queue, 'add').mockRejectedValueOnce(new Error('connection lost'));
+    expect((await signed(workspace.id, tap)).status).toBe(500);
+    await signed(workspace.id, tap).expect(200);
+    const taps = add.mock.calls.filter(([, job]) => job === 'whatsapp.quick_reply');
+    expect(taps.map(([, , , options]) => options.dedupeKey)).toEqual(['waqr:wamid.tap', 'waqr:wamid.tap']);
+  });
+});
+
 describe("the bot's job", () => {
   it("is keyed by Meta's message id, so a second delivery queues nothing new", async () => {
     const { workspace } = await connected();

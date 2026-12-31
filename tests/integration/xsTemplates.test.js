@@ -37,8 +37,10 @@ async function addXsTemplate(H, version = xsTemplateVersion()) {
   return { template: created.body.template, added };
 }
 
-/** A merchant's store built from a template version. */
+/** A merchant's store built from a template version, once its template is in the gallery. */
 async function storeFrom(versionId) {
+  const { templateId } = await db.TemplateVersion.findByPk(versionId);
+  await db.Template.update({ isPublished: true }, { where: { id: templateId } });
   const auth = await registerAndActivate();
   const ws = await createWorkspace(auth.accessToken, 'XS Store');
   const H = bearer(auth.accessToken);

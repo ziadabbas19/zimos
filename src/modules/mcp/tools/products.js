@@ -25,7 +25,10 @@ const variantOut = (v) => ({
   price: major(v.priceAmount),
   compareAtPrice: major(v.compareAtAmount),
   sku: v.sku || null,
+  // What is left to sell, and what it is made of: update_variant writes the shelf, not what is left.
   stock: v.stockOnHand - v.reservedStock,
+  onShelf: v.stockOnHand,
+  reserved: v.reservedStock,
   status: v.status,
 });
 
@@ -39,6 +42,8 @@ const productLine = (p) => {
     price: prices.length ? major(Math.min(...prices)) : null,
     ...(new Set(prices).size > 1 ? { highestPrice: major(Math.max(...prices)) } : {}),
     stock: variants.reduce((sum, v) => sum + v.stockOnHand - v.reservedStock, 0),
+    onShelf: variants.reduce((sum, v) => sum + v.stockOnHand, 0),
+    reserved: variants.reduce((sum, v) => sum + v.reservedStock, 0),
     variants: variants.length,
     pictures: (p.media || []).length,
   };
@@ -271,7 +276,7 @@ module.exports = [
       price: price(),
       compareAtPrice: price().allow(null).description('null removes it'),
       sku: sku(),
-      stock: stockCount().description('The new count on the shelf, not a difference'),
+      stock: stockCount().description('The new count on the shelf (`onShelf` in what you read, not `stock`, which leaves out what orders hold), not a difference'),
     }).min(2),
     run: updateVariant,
   },

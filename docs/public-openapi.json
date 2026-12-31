@@ -587,7 +587,7 @@
           "Orders"
         ],
         "summary": "Move an order to another stage",
-        "description": "**Scope:** `orders:update` or `orders:write`",
+        "description": "Moving an order to `cancelled` needs the `orders:delete` (or `orders:write`) scope as well, like `POST /orders/{orderId}/cancel`.\n\n**Scope:** `orders:update` or `orders:write`",
         "parameters": [
           {
             "name": "orderId",

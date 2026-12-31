@@ -23,6 +23,19 @@ async function lockVariant(variantId, workspaceId, transaction) {
   return variant;
 }
 
+/**
+ * Holds every variant a change is about to touch, in id order, before the first
+ * of them moves. Two orders that sell the same products in another order then
+ * wait for each other instead of each holding the row the other needs, which
+ * Postgres ends by refusing one of them. Whatever moves the stock of several
+ * variants calls it first; one that no longer exists is left to the change itself.
+ */
+async function lockVariants(workspaceId, variantIds, transaction) {
+  const ids = [...new Set(variantIds.filter(Boolean))];
+  if (ids.length < 2) return;
+  await db.ProductVariant.findAll({ where: { id: ids, workspaceId }, attributes: ['id'], order: [['id', 'ASC']], lock: transaction.LOCK.UPDATE, transaction });
+}
+
 // A decrease of the total may not take units another location or a transfer
 // in transit holds: the default location must cover it (modules/stockLocations).
 const assertDefaultCovers = (variant, newStockOnHand, transaction) =>
@@ -194,4 +207,4 @@ async function commitAtLocation({ workspaceId, location, variantId, quantity, re
   return commit({ workspaceId, variantId, quantity, referenceType, referenceId, actorUserId }, transaction);
 }
 
-module.exports = { reserve, release, commit, commitAtLocation, restock, returnRestock, adjustStock, lockVariant };
+module.exports = { reserve, release, commit, commitAtLocation, restock, returnRestock, adjustStock, lockVariant, lockVariants };

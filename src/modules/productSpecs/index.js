@@ -13,6 +13,7 @@ const { requirePermission } = require('../../core/middleware/rbac');
 const { PERMISSIONS } = require('../../core/security/permissions');
 const { NotFoundError, ValidationError } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
+const { notHiddenSql } = require('../catalog/productPage');
 const { loadPublicProducts } = require('../storefront/publicProduct');
 const { requireStoreFeature } = require('../../core/middleware/storeFeatures');
 
@@ -147,7 +148,7 @@ store.get('/filters', validate({ query: Joi.object({ collectionId: Joi.string().
     if (!keys.length) return [];
     const rows = await db.sequelize.query(
       `SELECT s.spec_key_id AS "keyId", s.value, COUNT(*)::int AS products
-         FROM product_specs s JOIN products p ON p.id = s.product_id AND p.status = 'active'
+         FROM product_specs s JOIN products p ON p.id = s.product_id AND p.status = 'active' AND ${notHiddenSql('p')}
         WHERE s.workspace_id = :ws AND s.spec_key_id IN (:keys)
           ${req.query.collectionId ? 'AND EXISTS (SELECT 1 FROM product_collections pc WHERE pc.product_id = p.id AND pc.collection_id = :c)' : ''}
         GROUP BY 1, 2 ORDER BY 1, 2`,
@@ -174,7 +175,7 @@ store.get(
     const conds = [...byKey.keys()].map((k, i) => `EXISTS (SELECT 1 FROM product_specs s${i} WHERE s${i}.product_id = p.id AND s${i}.spec_key_id = :k${i} AND s${i}.value IN (:v${i}))`);
     const replacements = { ws, c: req.query.collectionId || null, limit: req.query.limit, offset: (req.query.page - 1) * req.query.limit };
     [...byKey.entries()].forEach(([k, vs], i) => { replacements[`k${i}`] = k; replacements[`v${i}`] = vs; });
-    const where = `p.workspace_id = :ws AND p.status = 'active' AND COALESCE((p.page_settings ->> 'hidden')::boolean, false) = false AND ${conds.join(' AND ')}
+    const where = `p.workspace_id = :ws AND p.status = 'active' AND ${notHiddenSql('p')} AND ${conds.join(' AND ')}
       ${req.query.collectionId ? 'AND EXISTS (SELECT 1 FROM product_collections pc WHERE pc.product_id = p.id AND pc.collection_id = :c)' : ''}`;
     const [{ total }] = await db.sequelize.query(`SELECT COUNT(*)::int AS total FROM products p WHERE ${where}`, { replacements, type: QueryTypes.SELECT });
     const ids = (await db.sequelize.query(`SELECT p.id FROM products p WHERE ${where} ORDER BY p.created_at DESC LIMIT :limit OFFSET :offset`, { replacements, type: QueryTypes.SELECT })).map((r) => r.id);

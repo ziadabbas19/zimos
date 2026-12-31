@@ -210,6 +210,20 @@ describe('Kashier webhooks', () => {
     expect(await db.PaymentEvent.count({ where: { orderId: order.id } })).toBe(1);
   });
 
+  it("another store's callback with the same transaction number does not hide this store's payment", async () => {
+    const other = await store();
+    const mine = await store();
+    const theirs = await placeOnline(other);
+    expect((await hook(other, fake.webhook(theirs.session, { transactionId: 'TX-SHARED-1' }))).body.outcome).toBe('paid');
+
+    const placed = await placeOnline(mine);
+    const first = await hook(mine, fake.webhook(placed.session, { transactionId: 'TX-SHARED-1' }));
+    expect(first.body.outcome).toBe('paid');
+    expect(await db.PaymentEvent.count({ where: { workspaceId: mine.wid } })).toBe(1);
+    await hook(mine, fake.webhook(placed.session, { transactionId: 'TX-SHARED-1' }));
+    expect(await db.PaymentEvent.count({ where: { workspaceId: mine.wid } })).toBe(1);
+  });
+
   it('refuses a forged webhook and changes nothing', async () => {
     const ctx = await store();
     const placed = await placeOnline(ctx);

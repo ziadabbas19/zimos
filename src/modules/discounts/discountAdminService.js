@@ -3,8 +3,10 @@
 const db = require('../../db/models');
 const { scoped } = require('../../core/utils/scopedRepository');
 const { recordAudit } = require('../audit/auditService');
+const { storeDates } = require('./discountDates');
 
-async function createDiscount(workspaceId, data, req) {
+async function createDiscount(workspaceId, input, req) {
+  const data = await storeDates(workspaceId, input);
   const discount = await db.Discount.create({ ...data, workspaceId });
   await recordAudit({ workspaceId, actorUserId: req.user.id, action: 'discount.create', entityType: 'Discount', entityId: discount.id, after: data, req });
   return discount;
@@ -28,7 +30,7 @@ async function setDiscountStatus(workspaceId, discountId, status, req) {
 async function updateDiscount(workspaceId, discountId, data, req) {
   const discount = await scoped(db.Discount, workspaceId).findByPkOrThrow(discountId);
   const before = discount.toJSON();
-  await discount.update(data);
+  await discount.update(await storeDates(workspaceId, data));
   await recordAudit({ workspaceId, actorUserId: req.user.id, action: 'discount.update', entityType: 'Discount', entityId: discount.id, before, after: discount.toJSON(), req });
   return discount;
 }

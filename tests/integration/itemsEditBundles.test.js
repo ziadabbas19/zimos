@@ -57,6 +57,16 @@ describe('editing items of an order with a quantity bundle', () => {
     expect(Number(line.lineDiscountAmount)).toBe(600);
   });
 
+  it('offers a refund of what was paid for the pieces, not of their price before the bundle', async () => {
+    const ctx = await storeWithBundle();
+    const order = await place(ctx, [{ variantId: ctx.variant.id, quantity: 2 }]);
+    const line = await db.OrderItem.findOne({ where: { orderId: order.id } });
+    const quote = async (quantity) =>
+      Number((await request(app).post(`${ctx.base}/orders/${order.id}/refund-quote`).set(ctx.H).send({ lines: [{ orderItemId: line.id, quantity }] }).expect(200)).body.quote.amount);
+    expect(await quote(1)).toBe(900);
+    expect(await quote(2)).toBe(1800);
+  });
+
   it('keeps an untouched product at its bundle price as sold, even after the bundle ends', async () => {
     const ctx = await storeWithBundle();
     const order = await place(ctx, [{ variantId: ctx.variant.id, quantity: 2 }]);
@@ -70,5 +80,19 @@ describe('editing items of an order with a quantity bundle', () => {
     const after = await db.Order.findByPk(order.id);
     expect(Number(after.subtotalAmount)).toBe(1800 + 2000);
     expect(after.discountsSnapshot.filter((d) => d.kind === 'bundle')).toHaveLength(1);
+  });
+});
+
+describe('editing items of an order placed in a funnel', () => {
+  it("keeps the funnel's own delivery price", async () => {
+    const ctx = await setupWorkspaceWithProduct({ price: 10000, stock: 50 });
+    const here = { ...ctx, H: bearer(ctx.auth.accessToken), base: `/api/v1/workspaces/${ctx.workspace.id}` };
+    const group = await db.ShippingProfile.create({ workspaceId: ctx.workspace.id, name: 'Funnel', flatAmount: 7700 });
+    const funnel = await db.Funnel.create({ workspaceId: ctx.workspace.id, name: 'F', status: 'published', settings: { shippingProfileId: group.id } });
+    const order = await place(here, [{ variantId: ctx.variant.id, quantity: 1 }]);
+    await db.Order.update({ funnelId: funnel.id }, { where: { id: order.id } });
+
+    expect((await edit(here, order.id, [{ variantId: ctx.variant.id, quantity: 2 }])).status).toBe(200);
+    expect(Number((await db.Order.findByPk(order.id)).shippingAmount)).toBe(7700);
   });
 });

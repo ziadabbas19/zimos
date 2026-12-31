@@ -26,7 +26,7 @@ const { AppError, ValidationError } = require('../../core/errors/AppError');
  *
  * An offer can be a bump only if it sells at a set price, has lines, belongs
  * to an active product and that product asks the shopper nothing (a tick box
- * has no room for custom fields).
+ * has no room for custom fields or a menu choice that must be made).
  */
 
 const SETTINGS_KEY = 'order_bump';
@@ -59,9 +59,15 @@ function readStoreBump(settings) {
   };
 }
 
+/** Marks the offers whose product has a menu choice that must be made, for bumpProblem. */
+async function markNeedsChoice(workspaceId, offers, transaction) {
+  const needing = await require('../catalog/menuOptions').needingChoice(workspaceId, offers.map((offer) => offer.productId), transaction);
+  for (const offer of offers) offer.needsChoice = needing.has(offer.productId);
+}
+
 /** The offer with everything the checks and the storefront card need. */
 async function loadBumpOffer(workspaceId, offerId, transaction) {
-  return db.Offer.findOne({
+  const offer = await db.Offer.findOne({
     where: { id: offerId, workspaceId },
     include: [
       { model: db.Product, as: 'product', attributes: ['id', 'name', 'slug', 'status', 'media', 'customFields'] },
@@ -91,11 +97,14 @@ async function loadBumpOffer(workspaceId, offerId, transaction) {
     ],
     ...(transaction ? { transaction } : {}),
   });
+  if (offer) await markNeedsChoice(workspaceId, [offer], transaction);
+  return offer;
 }
 
 /**
  * Why this offer cannot be a bump, or null when it can:
- * 'not_found' | 'inactive' | 'no_price' | 'no_lines' | 'custom_fields'.
+ * 'not_found' | 'inactive' | 'no_price' | 'no_lines' | 'custom_fields' | 'menu_options'.
+ * The offer comes from loadBumpOffer, or was given to markNeedsChoice.
  */
 function bumpProblem(offer) {
   if (!offer) return 'not_found';
@@ -104,6 +113,7 @@ function bumpProblem(offer) {
   const lines = offer.lines || [];
   if (lines.length === 0 || lines.some((l) => !l.variant || l.variant.status !== 'active')) return 'no_lines';
   if (Array.isArray(offer.product.customFields) && offer.product.customFields.length > 0) return 'custom_fields';
+  if (offer.needsChoice) return 'menu_options';
   return null;
 }
 
@@ -113,6 +123,7 @@ const PROBLEM_MESSAGES = {
   no_price: 'Only an offer with a set price can be an order bump',
   no_lines: 'This offer has no active variants',
   custom_fields: 'A product that asks the shopper for custom details cannot be an order bump',
+  menu_options: 'A product with options the shopper must pick cannot be an order bump',
 };
 
 /** For the settings PATCH and the funnel step: refuses an offer that cannot be a bump (422). */
@@ -225,6 +236,8 @@ module.exports = {
   SETTINGS_KEY,
   orderBumpSettingsSchema,
   readStoreBump,
+  loadBumpOffer,
+  markNeedsChoice,
   bumpProblem,
   assertBumpOfferUsable,
   presentBump,

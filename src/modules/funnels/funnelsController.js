@@ -36,15 +36,15 @@ const deleteFunnel = asyncHandler(async (req, res) => {
 // --- steps ---
 const createStep = asyncHandler(async (req, res) => {
   const step = await service.createStep(req.tenant.workspaceId, req.params.funnelId, req.body, req);
-  res.status(201).json({ step });
+  res.status(201).json({ step: service.withDraftVersion(step) });
 });
 
 const listSteps = asyncHandler(async (req, res) => {
-  res.json({ steps: await service.listSteps(req.tenant.workspaceId, req.params.funnelId) });
+  res.json({ steps: (await service.listSteps(req.tenant.workspaceId, req.params.funnelId)).map(service.withDraftVersion) });
 });
 
 const getStep = asyncHandler(async (req, res) => {
-  res.json({ step: await service.getStep(req.tenant.workspaceId, req.params.funnelId, req.params.stepId) });
+  res.json({ step: service.withDraftVersion(await service.getStep(req.tenant.workspaceId, req.params.funnelId, req.params.stepId)) });
 });
 
 const updateStep = asyncHandler(async (req, res) => {
@@ -55,7 +55,7 @@ const updateStep = asyncHandler(async (req, res) => {
     req.body,
     req
   );
-  res.json({ step });
+  res.json({ step: service.withDraftVersion(step) });
 });
 
 const deleteStep = asyncHandler(async (req, res) => {
@@ -89,7 +89,7 @@ const deleteEdge = asyncHandler(async (req, res) => {
 
 // --- publish / revisions / rollback / pause ---
 const publishFunnel = asyncHandler(async (req, res) => {
-  const { funnel, revision } = await service.publishFunnel(
+  const { funnel, revision, steps } = await service.publishFunnel(
     req.tenant.workspaceId,
     req.params.funnelId,
     req.user.id,
@@ -104,6 +104,8 @@ const publishFunnel = asyncHandler(async (req, res) => {
       note: revision.note,
       createdAt: revision.createdAt,
     },
+    // Only the steps whose page the publish changed: a countdown's hours became a date.
+    steps,
   });
 });
 

@@ -274,6 +274,20 @@ describe('POST /websites with templateVersionId', () => {
 
     expect(await db.Website.count({ where: { workspaceId: ws.id } })).toBe(0); // rolled back
   });
+
+  it('refuses an unpublished template and one that is not free, by the id of a version too', async () => {
+    const auth = await registerAndActivate();
+    const ws = await createWorkspace(auth.accessToken, 'Early Bird');
+    const use = async (options) => {
+      const { version } = await makeTemplate(options);
+      return request(app).post(`/api/v1/workspaces/${ws.id}/websites`).set(bearer(auth.accessToken)).send({ name: 'X', templateVersionId: version.id });
+    };
+    expect((await use({ name: 'Not Out Yet', published: false })).status).toBe(404);
+    const paid = await use({ name: 'Paid One', gallery: { isFree: false, priceAmount: 50000 } });
+    expect(paid.status).toBe(402);
+    expect(paid.body.error.code).toBe('TEMPLATE_PURCHASE_UNAVAILABLE');
+    expect(await db.Website.count({ where: { workspaceId: ws.id } })).toBe(0);
+  });
 });
 
 describe('PATCH /api/v1/workspaces/:workspaceId', () => {

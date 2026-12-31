@@ -375,6 +375,9 @@ async function presentTrackedOrder(workspaceId, order) {
     subtotalAmount: String(order.subtotalAmount),
     discountAmount: String(order.discountAmount),
     shippingAmount: String(order.shippingAmount),
+    // Added on top of the prices; 0 when they hold it already.
+    taxAmount: String(order.taxAmount),
+    paymentMethod: order.paymentMethod,
     // The store had no price for this delivery: the confirmation call settles it, so the zero is not "free".
     shippingPending: order.confirmationState === 'pending' && (order.shippingSnapshot || {}).rule === RULES.NO_RATE,
     totalAmount: String(order.totalAmount),

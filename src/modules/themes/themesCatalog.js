@@ -13,6 +13,7 @@ const { requirePlatformPermission: can } = require('../../core/middleware/platfo
 const { PLATFORM_PERMISSIONS: P } = require('../../core/security/platformPermissions');
 const { AppError, NotFoundError } = require('../../core/errors/AppError');
 const { recordAudit } = require('../audit/auditService');
+const { changeWorkspace } = require('../workspaces/workspaceSettings');
 
 /*
  * The theme catalog (SPEC §8.1, migration 191). A theme is code the
@@ -84,10 +85,12 @@ async function activate(workspaceId, key, req) {
   if (key !== ORIGINAL && !(await db.Theme.findOne({ where: { key, isActive: true }, attributes: ['id'] }))) {
     throw new AppError('THEME_UNAVAILABLE', 'This theme is not available', 422);
   }
-  const themeSettings = { ...(workspace.themeSettings || {}) };
-  if (key === ORIGINAL) delete themeSettings.storeTheme;
-  else themeSettings.storeTheme = key;
-  await workspace.update({ themeSettings });
+  await changeWorkspace(workspaceId, (current) => {
+    const themeSettings = { ...(current.themeSettings || {}) };
+    if (key === ORIGINAL) delete themeSettings.storeTheme;
+    else themeSettings.storeTheme = key;
+    return { themeSettings };
+  });
   await db.WorkspaceTheme.findOrCreate({ where: { workspaceId, themeKey: key }, defaults: { workspaceId, themeKey: key, source: 'free' } });
   // entityType Workspace: the storefront cache lets go of the store (storefrontCache.js).
   await recordAudit({

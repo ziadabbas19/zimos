@@ -9,7 +9,9 @@ const { stampCountdowns } = require('../pages/countdownDeadline');
  * its test runs on a published funnel. Its countdown's "N hours" becomes a
  * date then: when the test is created or changed on a live funnel, or when
  * the funnel is published with the test running. The control (variant A) is
- * the step's own page, stamped by the funnel's publish.
+ * the step's own page, stamped by the funnel's publish. Its "HTML code" sections
+ * go live at the same moments, with their code as it is then
+ * (customCode/htmlBlocks.stampForPublish).
  */
 
 /** The variants with each page's countdown durations turned into dates; `changed` false when none were. */
@@ -26,10 +28,25 @@ function stampVariants(variants, now = new Date()) {
   return { variants: next, changed };
 }
 
+const pageOf = (variant) => (variant && variant.data && variant.data.builderData) || null;
+
+/** The variants with every "HTML code" section naming the code it goes live with. */
+async function withLiveCode(workspaceId, variants, transaction) {
+  const out = [];
+  for (const variant of variants) {
+    const tree = pageOf(variant);
+    out.push(tree ? { ...variant, data: { ...variant.data, builderData: await require('../customCode/htmlBlocks').stampForPublish(workspaceId, tree, { transaction }) } } : variant);
+  }
+  return out;
+}
+
 /** For a test being saved: stamped when its funnel is live, untouched on a draft funnel. */
 async function forSave(workspaceId, funnelId, variants, transaction) {
   const funnel = await db.Funnel.findOne({ where: { id: funnelId, workspaceId }, attributes: ['status'], transaction });
-  return funnel && funnel.status === 'published' ? stampVariants(variants).variants : variants;
+  if (funnel && funnel.status === 'published') return withLiveCode(workspaceId, stampVariants(variants).variants, transaction);
+  // A copied "HTML code" section gets its own copy of the code, as in the step's own page.
+  for (const variant of variants) if (pageOf(variant)) await require('../customCode/htmlBlocks').keepCopies(workspaceId, pageOf(variant), { transaction });
+  return variants;
 }
 
 /**
@@ -49,7 +66,7 @@ async function stampRunning(workspaceId, funnelId, transaction) {
       const tree = variant && variant.data && variant.data.builderData;
       linked.push(tree ? { ...variant, data: { ...variant.data, builderData: await resolveLinkedSections(workspaceId, tree, { transaction, stampCountdowns: true, funnelId }) } } : variant);
     }
-    const { variants } = stampVariants(linked);
+    const variants = await withLiveCode(workspaceId, stampVariants(linked).variants, transaction);
     if (JSON.stringify(variants) !== JSON.stringify(test.variants)) await test.update({ variants }, { transaction });
   }
 }

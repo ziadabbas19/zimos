@@ -364,3 +364,19 @@ describe('writes that would save "••••" (FE-H2..H4) and the shipment dra
     expectLocked(await api(store, 'put', `/orders/${orderId}/shipment-draft`).send({ carrierCode: 'manual', notes: 'Fragile' }));
   });
 });
+
+describe('the Analytics list reports', () => {
+  it('list a hidden customer without the name, and with it once the store pays', async () => {
+    env.storeFeatures.push('analytics_board');
+    const { store, customerId } = await lockedOrder();
+    const now = Date.now();
+    const range = `from=${new Date(now - 86400000).toISOString()}&to=${new Date(now + 60000).toISOString()}`;
+    const rows = async (name) => (await api(store, 'get', `/analytics/reports/list/${name}?${range}`)).body.report.rows.filter((r) => r.customerId === customerId);
+
+    for (const name of ['one_time_customers', 'sales_by_customer']) {
+      expect([name, await rows(name)]).toEqual([name, [expect.objectContaining({ customer: MASK, contactLocked: true })]]);
+    }
+    await h.renew(store);
+    expect((await rows('one_time_customers'))[0].customer).toBe(CONTACT.fullName);
+  });
+});

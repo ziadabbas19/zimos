@@ -10,6 +10,7 @@ const { DESTINATION_INDEPENDENT } = require('../shipping/shippingRules');
 const { AppError, NotFoundError, ValidationError } = require('../../core/errors/AppError');
 const { add } = require('../../core/utils/money');
 const { normalizePhone } = require('../../core/utils/phone');
+const latinDigits = require('../../core/utils/latinDigits');
 const { storeFeatureOn } = require('../../core/middleware/storeFeatures');
 const logger = require('../../core/utils/logger');
 const fraudRules = require('../fraud/fraudRules');
@@ -25,7 +26,7 @@ const orderStock = require('../inventory/orderStock');
 const customerService = require('../customers/customerService');
 const discountService = require('../discounts/discountService');
 const { calculateShippingAmount } = require('../shipping/shippingPricing');
-const { calculateTax, taxableLines } = require('../tax/taxService');
+const { calculateTax, taxableLines, taxForOrder } = require('../tax/taxService');
 const { completeOrderInTransaction } = require('./orderCompletion');
 const { recordAudit } = require('../audit/auditService');
 const { setConfirmationState, trackStage } = require('./orderStateService');
@@ -175,6 +176,8 @@ async function priceLine(workspaceId, line, transaction, { forSale = true } = {}
     offerName: null,
     quantity,
     unitPriceAmount,
+    // What of it is priced extras: a fixed bundle price does not cover them (bundles/bundlePricing.js). Never stored.
+    extrasAmount: fieldsDelta,
     unitCostAmount: variant.costAmount,
     lineTotalAmount: lineTotal,
     consumedInventory: [{ variantId: variant.id, quantity }],
@@ -196,6 +199,24 @@ function couponShipsFree(order) {
     ((order.discountsSnapshot || []).some((d) => d && d.kind !== 'bundle' && d.type === 'free_shipping') ||
       // A cart reward's free shipping holds the same way (modules/cartRewards).
       require('../cartRewards/cartRewardRules').placedRewardShipsFree(order.discountsSnapshot));
+}
+
+/**
+ * What an order's delivery costs once its lines change, from the standard
+ * price worked out for the new lines (calculateShippingAmount), by the rules
+ * the order was placed with: a pickup order pays none, a delivery area keeps
+ * the fee it was ordered at, and the shipping option the shopper picked is
+ * priced again (standard when the store no longer offers it).
+ *
+ * @returns {Promise<{ amount: number, option: object|null }>} option: its new snapshot
+ */
+async function redelivery(workspaceId, order, shipping, transaction) {
+  if (storePickup.isPickup(order)) return { amount: 0, option: null };
+  const { zone, option } = order.shippingSnapshot || {};
+  // Free shipping and an offer's own price win over the area's fee, as at checkout.
+  if (zone) return { amount: DESTINATION_INDEPENDENT.includes(shipping.rule) ? shipping.amount : Number(zone.feeAmount), option: null };
+  const chosen = option && option.key ? await require('../shipping/shippingOptions').choose(workspaceId, option.key, shipping, transaction).catch(() => null) : null;
+  return chosen ? { amount: chosen.amount, option: chosen.snapshot } : { amount: shipping.amount, option: null };
 }
 
 function productShippingRule(product, units) {
@@ -310,6 +331,8 @@ async function createOrder(workspaceId, payload, req, options = {}) {
     // and what staff allowed to may set by hand: { unitPrices: Map(variantId → minor units), discountAmount }.
     customer: knownCustomer = null,
     staffPricing = null,
+    // The cart the order is made from (storefront checkout): one cart makes one order.
+    cartId = null,
   } = options;
   const { items, contact, paymentMethod, discountCode, funnelId, websiteId, notes } = payload;
   // Store pickup (shipping/storePickup.js): no address and no shipping fee, whatever was sent.
@@ -327,6 +350,7 @@ async function createOrder(workspaceId, payload, req, options = {}) {
   const isTest = orderMeta.isTestRequest(req, workspaceId);
 
   const run = async (transaction) => {
+    if (cartId) await require('../cart/cartService').takeForOrder(workspaceId, cartId, transaction);
     if (pickup) await storePickup.assertAvailable(workspaceId, transaction);
     // Opening hours (shipping/storeHours.js): a closed store takes no shopper orders. An add-on to an
     // order just placed, and an order staff type in, are not refused.
@@ -447,22 +471,22 @@ async function createOrder(workspaceId, payload, req, options = {}) {
       }
     }
 
-    // Price every line and consume/reserve inventory for it. Consuming
-    // inventory inside the same transaction as pricing/order-row creation
-    // means a failure anywhere rolls the reservation back too — no orphaned
-    // reservations from a half-completed order.
+    // Price every line, then reserve what they all hold. Reserving inside the
+    // same transaction as pricing/order-row creation means a failure anywhere
+    // rolls the reservation back too — no orphaned reservations from a
+    // half-completed order.
     const pricedLines = [];
+    // The order bump line (checkout/orderBump.js) is added by the server
+    // only; staff and cart items never carry the flag. When its offer can
+    // no longer be sold, the shopper hears about the add-on, not a generic
+    // "not found" / "out of stock".
+    const bumpFailure = (isOrderBump, err) =>
+      isOrderBump && (err instanceof NotFoundError || (err && err.code === 'INSUFFICIENT_STOCK')) ? orderBumpUnavailable() : err;
     for (const item of items) {
-      // The order bump line (checkout/orderBump.js) is added by the server
-      // only; staff and cart items never carry the flag. When its offer can
-      // no longer be sold, the shopper hears about the add-on, not a generic
-      // "not found" / "out of stock".
       const isOrderBump = item.isOrderBump === true;
-      const bumpFailure = (err) =>
-        isOrderBump && (err instanceof NotFoundError || (err && err.code === 'INSUFFICIENT_STOCK')) ? orderBumpUnavailable() : err;
       // The shopper's own checkout must answer the product's required menu groups (catalog/menuOptions.js).
       const line = await priceLine(workspaceId, { ...item, enforceRequiredOptions: Boolean(customFields.enforceRequired) }, transaction).catch((err) => {
-        throw bumpFailure(err);
+        throw bumpFailure(isOrderBump, err);
       });
       line.isOrderBump = isOrderBump;
       // A price staff typed at the till, for a plain variant line (never an offer's).
@@ -489,6 +513,9 @@ async function createOrder(workspaceId, payload, req, options = {}) {
         );
       }
       pricedLines.push(line);
+    }
+    await inventoryService.lockVariants(workspaceId, pricedLines.flatMap((l) => [l.variantId, ...l.consumedInventory.map((c) => c.variantId)]), transaction);
+    for (const line of pricedLines) {
       for (const consumed of line.consumedInventory) {
         await inventoryService
           .reserve(
@@ -503,7 +530,7 @@ async function createOrder(workspaceId, payload, req, options = {}) {
             transaction
           )
           .catch((err) => {
-            throw bumpFailure(err);
+            throw bumpFailure(line.isOrderBump, err);
           });
       }
     }
@@ -671,16 +698,13 @@ async function createOrder(workspaceId, payload, req, options = {}) {
       : (zone && zone.etaMinutes) ||
         storeHours.etaMinutes(((await db.Workspace.findByPk(workspaceId, { attributes: ['id', 'settings'], transaction })) || {}).settings);
 
-    const { taxAmount } = await calculateTax(workspaceId, {
+    const { taxAmount } = await taxForOrder(workspaceId, {
       country: shippingAddress ? shippingAddress.country : null,
       region: shippingAddress ? shippingAddress.province : null,
-      // Taxed on what the shopper pays: the reward's and the code's or automatic discount come off first.
-      lines: await taxableLines(
-        rewardDiscount + manualDiscount ? require('../cartRewards/cartRewardCheckout').linesAfterReward(pricedLines, rewardDiscount + manualDiscount) : pricedLines,
-        discountAmount,
-        discountRecord,
-        transaction
-      ),
+      lines: pricedLines,
+      takenOff: rewardDiscount + manualDiscount,
+      discountAmount,
+      discount: discountRecord,
       shippingAmount,
       transaction,
     });
@@ -838,6 +862,8 @@ async function createOrder(workspaceId, payload, req, options = {}) {
         { discount: discountRecord ? { discountId: discountRecord.id, amountAllocated: discountAmount } : null },
         transaction
       );
+      // With the order, not after it: the same cart waiting in another tab must find it ordered.
+      if (cartId) await require('../cart/cartService').markConverted(workspaceId, cartId, order.id, transaction);
     }
 
     // The pay-per-order fee, after Order.create and as this transaction's
@@ -941,6 +967,7 @@ async function addLineToOpenOrder(workspaceId, order, lineInput, { isUpsell = fa
     if (added.length) await limits.assertWithin(workspaceId, lines, order.contactSnapshot || {}, transaction, { excludeOrderId: order.id, onlyProductIds: added });
   }
   const newLine = await priceLine(workspaceId, lineInput, transaction);
+  await inventoryService.lockVariants(workspaceId, [newLine.variantId, ...newLine.consumedInventory.map((c) => c.variantId)], transaction);
   for (const consumed of newLine.consumedInventory) {
     await inventoryService.reserve(
       {
@@ -1028,8 +1055,7 @@ async function addLineToOpenOrder(workspaceId, order, lineInput, { isUpsell = fa
     funnelId: order.funnelId || null,
     transaction,
   });
-  // A pickup order has no delivery fee, with or without the new line.
-  const shippingAmount = storePickup.isPickup(order) ? 0 : shipping.amount;
+  const { amount: shippingAmount, option } = await redelivery(workspaceId, order, shipping, transaction);
   const { taxAmount } = await calculateTax(workspaceId, {
     country: address ? address.country : null,
     region: address ? address.province : null,
@@ -1084,9 +1110,9 @@ async function addLineToOpenOrder(workspaceId, order, lineInput, { isUpsell = fa
       totalWeightGrams: shipping.weightGrams,
       weightTierSnapshot: shipping.tier,
       weightEstimated: shipping.weightEstimated,
-      // Over what the order was placed with: the option, the zone, the delivery
-      // estimate and free shipping a code granted stay for the next change.
-      shippingSnapshot: { ...(order.shippingSnapshot || {}), ...shippingSnapshot(shipping) },
+      // Over what the order was placed with: the option (at its new price), the zone,
+      // the delivery estimate and free shipping a code granted stay for the next change.
+      shippingSnapshot: { ...(order.shippingSnapshot || {}), ...shippingSnapshot(shipping), ...(option ? { option } : {}) },
     },
     { transaction }
   );
@@ -1230,7 +1256,7 @@ const bareDay = (value) => (/^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null);
  */
 function applySearchAndDates(conditions, bind, { q, from, to }, lockCtx = null) {
   if (q) {
-    const term = q.trim();
+    const term = latinDigits(q).trim();
     const arms = [];
     // A locked order is never found by its customer's name, email or phone
     // (orderLock.visibleSql; TRUE while nothing is locked).
@@ -1788,6 +1814,7 @@ module.exports = {
   generateOrderNumber,
   generateTrackingCode,
   priceLine,
+  redelivery,
   couponShipsFree,
   placedDiscount,
   askGatewayBeforeCancel,

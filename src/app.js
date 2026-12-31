@@ -255,6 +255,8 @@ v1.use('/email-campaigns', require('./modules/emailCampaigns/campaignRoutes').pu
 v1.use('/workspaces/:workspaceId/fraud', fraudRoutes);
 v1.use('/workspaces/:workspaceId/support', supportRoutes);
 v1.use('/workspaces/:workspaceId/billing', workspaceBillingRoutes);
+// "Refer & earn": the owner's own referral code and what it earned (STORE_FEATURES merchant_referrals).
+v1.use('/workspaces/:workspaceId/merchant-referrals', require('./modules/referrals/merchantReferrals').router);
 v1.use('/workspaces/:workspaceId/checkout-sessions', checkoutSessionRoutes);
 v1.use('/workspaces/:workspaceId/carriers', carrierRoutes);
 v1.use('/workspaces/:workspaceId/shipment-batches', require('./modules/shipping/bulkShipRoutes'));

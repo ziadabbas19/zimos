@@ -56,17 +56,29 @@ async function loadCombo(workspaceId, comboId, transaction) {
 }
 
 /**
+ * Of these products, the ones (ids, a Set) that need something of the shopper
+ * a combo has nowhere to ask for: a required custom field or menu choice.
+ */
+async function needingInput(workspaceId, products, transaction) {
+  const rows = products.filter(Boolean);
+  const asking = await require('../catalog/menuOptions').needingChoice(workspaceId, rows.map((product) => product.id), transaction);
+  for (const product of rows) if ((product.customFields || []).some((f) => f && f.required)) asking.add(product.id);
+  return asking;
+}
+
+/**
  * The variants a combo bought once holds: [{ item, variant }] with the
  * shopper's picks (`selection` [{ itemId, variantId }]) for the components
- * that let them choose. 422 COMBO_UNAVAILABLE when a component is gone or
- * not for sale, COMBO_VARIANT_REQUIRED when a pick is missing or not one of
+ * that let them choose. 422 COMBO_UNAVAILABLE when a component is gone, not
+ * for sale or needs the shopper's input, COMBO_VARIANT_REQUIRED when a pick is missing or not one of
  * that product's variants.
  */
 async function resolveComponents(workspaceId, combo, selection, transaction) {
   const picks = new Map((Array.isArray(selection) ? selection : []).map((s) => [s && s.itemId, s && s.variantId]));
   const out = [];
+  const asking = await needingInput(workspaceId, combo.items.map((item) => item.product), transaction);
   for (const item of combo.items) {
-    if (!item.productId || !item.product || item.product.status !== 'active') {
+    if (!item.productId || !item.product || item.product.status !== 'active' || asking.has(item.productId)) {
       throw comboError('COMBO_UNAVAILABLE', 'A product of this combo is no longer for sale', 422, [{ field: 'comboId', itemId: item.id }]);
     }
     const variantId = item.pickVariant ? picks.get(item.id) : item.variantId;
@@ -165,4 +177,4 @@ function priceComponents(combo, components) {
   return { full, total, saving: full - total };
 }
 
-module.exports = { MAX_COMPONENTS, COMBO, comboUnitTotal, loadCombo, resolveComponents, activeCombo, expandItems, comboOf, applyComboPricing, priceComponents };
+module.exports = { MAX_COMPONENTS, COMBO, comboUnitTotal, loadCombo, needingInput, resolveComponents, activeCombo, expandItems, comboOf, applyComboPricing, priceComponents };

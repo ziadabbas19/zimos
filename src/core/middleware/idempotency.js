@@ -5,6 +5,16 @@ const asyncHandler = require('express-async-handler');
 const db = require('../../db/models');
 const { IdempotencyKeyReplayError, AppError } = require('../errors/AppError');
 
+// A request still "processing" after this long died with its process: no answer is coming.
+const ABANDONED_MS = 5 * 60 * 1000;
+
+/**
+ * Whether an answer is kept for the next request with the key. A failure of
+ * ours (500 and up) is not, nor is being asked for the phone code (428): the
+ * same request may go through the next time.
+ */
+const isFinal = (status) => status < 500 && status !== 428;
+
 function hashBody(body) {
   return crypto.createHash('sha256').update(JSON.stringify(body || {})).digest('hex');
 }
@@ -14,7 +24,8 @@ function hashBody(body) {
  * (unique on workspace_id + scope + key) before running the handler, so only
  * the request that wins the insert race executes; the rest wait for and
  * replay its stored response. Reusing a key with a different body is
- * rejected rather than replaying a mismatched response.
+ * rejected rather than replaying a mismatched response. A request that failed
+ * on our side leaves its key open: the same request sent again runs.
  */
 function idempotent(scope) {
   return (handler) =>
@@ -57,27 +68,32 @@ function idempotent(scope) {
         if (existing.status === 'completed') {
           return res.status(existing.responseStatus).json(existing.responseBody);
         }
+        record = await claimAgain(existing);
         // Still processing after the poll window — ask the client to retry
         // rather than double-executing or hanging indefinitely.
-        throw new AppError('IDEMPOTENCY_KEY_IN_PROGRESS', 'Request with this key is still being processed', 409);
+        if (!record) throw new AppError('IDEMPOTENCY_KEY_IN_PROGRESS', 'Request with this key is still being processed', 409);
       }
 
       // Capture the JSON response so we can store it against this key.
       const originalJson = res.json.bind(res);
       res.json = (body) => {
         record
-          .update({ status: 'completed', responseStatus: res.statusCode, responseBody: body })
+          .update(isFinal(res.statusCode) ? { status: 'completed', responseStatus: res.statusCode, responseBody: body } : { status: 'failed' })
           .catch(() => {});
         return originalJson(body);
       };
 
-      try {
-        await handler(req, res, next);
-      } catch (err) {
-        await record.update({ status: 'failed' }).catch(() => {});
-        throw err;
-      }
+      // A refusal it throws is answered by the error handler, through the same res.json.
+      await handler(req, res, next);
     });
+}
+
+/** Takes over a key whose request failed or died: only one of the requests asking gets it; null for the others. */
+async function claimAgain(row) {
+  const abandoned = row.status === 'processing' && Date.now() - new Date(row.updatedAt).getTime() > ABANDONED_MS;
+  if (row.status !== 'failed' && !abandoned) return null;
+  const [taken] = await db.IdempotencyKey.update({ status: 'processing' }, { where: { id: row.id, status: row.status, updatedAt: row.updatedAt } });
+  return taken ? row.reload() : null;
 }
 
 async function pollForCompletion(workspaceId, scope, key, attempts = 10, delayMs = 150) {

@@ -66,7 +66,7 @@ router.get(
   asyncHandler(async (req, res) => {
     const needs = neededPermission(req.params.name);
     if (needs && !req.tenant.hasPermission(needs)) throw new AuthorizationError();
-    res.json({ report: await getListReport(req.tenant.workspaceId, req.params.name, req.query) });
+    res.json({ report: await getListReport(req.tenant.workspaceId, req.params.name, req.query, { reveal: req.tenant.hasPermission(PERMISSIONS.CUSTOMERS_REVEAL_SENSITIVE) }) });
   })
 );
 

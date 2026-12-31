@@ -20,6 +20,11 @@ describe('redactUrl', () => {
     expect(redactUrl('/api/v1/workspaces/w/whatsapp/inbox/stream?ticket=t.k.n')).toBe('/api/v1/workspaces/w/whatsapp/inbox/stream?ticket=[redacted]');
   });
 
+  it("hides a shopper's phone and an order's tracking token", () => {
+    expect(redactUrl('/api/v1/store/ws-1/track?number=1024&phone=01012345678')).toBe('/api/v1/store/ws-1/track?number=1024&phone=[redacted]');
+    expect(redactUrl('/api/v1/store/ws-1/track?t=abc.def&lang=ar')).toBe('/api/v1/store/ws-1/track?t=[redacted]&lang=ar');
+  });
+
   it('still hides the webhook tokens and gateway signatures as before', () => {
     expect(redactUrl('/api/v1/webhooks/payments/paymob/secret-token?hmac=abc')).toBe('/api/v1/webhooks/payments/paymob/[redacted]?hmac=[redacted]');
     expect(redactUrl('/api/v1/store/ws-1/products?page=2')).toBe('/api/v1/store/ws-1/products?page=2');

@@ -1,5 +1,7 @@
 'use strict';
 
+const latinDigits = require('./latinDigits');
+
 // Shorter than any real subscriber number. Checked before the country code is
 // added, which would otherwise pad junk ("abc", "123") into a plausible-looking
 // value that every such input shares.
@@ -17,8 +19,9 @@ function hasCallingCode(digits) {
 
 function normalizePhone(raw, defaultCountryCode = require('./storeCountry').currentCallingCode()) {
   if (!raw) return null;
-  if (String(raw).replace(/\D/g, '').length < MIN_PHONE_DIGITS) return null;
-  let digits = String(raw).replace(/[^\d+]/g, '');
+  // An Arabic keyboard types ٠١٠… for 010….
+  let digits = latinDigits(raw).replace(/[^\d+]/g, '');
+  if (digits.replace(/\D/g, '').length < MIN_PHONE_DIGITS) return null;
   digits = digits.replace(/^\+/, '');
 
   if (digits.startsWith('00')) digits = digits.slice(2);

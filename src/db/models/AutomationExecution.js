@@ -12,6 +12,8 @@ module.exports = (sequelize, DataTypes) => {
       trigger: { type: DataTypes.STRING(100), allowNull: false },
       orderId: { type: DataTypes.UUID, allowNull: true, field: 'order_id' },
       checkoutSessionId: { type: DataTypes.UUID, allowNull: true, field: 'checkout_session_id' },
+      // The outbox event that started it: one execution per rule and event (migration 784).
+      eventId: { type: DataTypes.UUID, allowNull: true, field: 'event_id' },
       // running | waiting | completed | stopped
       status: { type: DataTypes.STRING(20), allowNull: false, defaultValue: 'running' },
       // The rule's steps as they were when the execution started: editing the

@@ -178,6 +178,10 @@ const SKIP_REASONS = {
  * funnel sells it, it is gone already — is skipped with the reason and the
  * others go on. Any other error undoes the whole chunk.
  *
+ * Only an archived product is deleted for good here: the dashboard offers it
+ * from the archive, and ticks made in another tab must not take live products
+ * with them.
+ *
  * Returns `deleted` (archived, or removed for good), `skipped` [{ id, name,
  * reason, funnelIds? }] and the `nextCursor` to send for the next chunk.
  */
@@ -209,6 +213,10 @@ async function bulkDeleteProducts(workspaceId, { mode, productIds, filter, curso
       for (const product of products) {
         if (mode === 'archive' && product.status === 'archived') {
           skipped.push({ id: product.id, name: product.name, reason: 'already_archived' });
+          continue;
+        }
+        if (mode === 'permanent' && product.status !== 'archived') {
+          skipped.push({ id: product.id, name: product.name, reason: 'not_archived' });
           continue;
         }
         try {

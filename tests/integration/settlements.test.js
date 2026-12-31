@@ -5,6 +5,7 @@
 // payments and marks the orders paid; an order can only be settled once.
 
 const { app, request, setupWorkspaceWithProduct } = require('../helpers/factories');
+const db = require('../../src/db/models');
 
 const bearer = (t) => ({ Authorization: `Bearer ${t}` });
 
@@ -117,5 +118,29 @@ describe('confirming a settlement after an order was paid another way', () => {
 
     const audit = await db.AuditLog.findOne({ where: { action: 'settlement.confirm', entityId: s.id } });
     expect(audit.metadata.notApplied.map((r) => r.orderId).sort()).toEqual([a.id, c.id].sort());
+  });
+
+  it('an edit or a delete that meets a confirm waits for it, then is refused', async () => {
+    const { auth, workspace, variant } = await setupWorkspaceWithProduct({ price: 30000, stock: 20 });
+    const order = await deliveredOrder(auth, workspace.id, variant.id, 'manual');
+    const base = `/api/v1/workspaces/${workspace.id}/settlements`;
+    const created = await request(app).post(base).set(bearer(auth.accessToken)).send({ carrierCode: 'manual', lines: [{ orderId: order.id }] });
+    const id = created.body.settlement.id;
+
+    // A confirm half way through: the row is locked and turns confirmed when it commits.
+    const confirming = await db.sequelize.transaction();
+    const row = await db.CodSettlement.findByPk(id, { transaction: confirming, lock: confirming.LOCK.UPDATE });
+    const edit = request(app).patch(`${base}/${id}`).set(bearer(auth.accessToken)).send({ lines: [{ orderId: order.id, collectedAmount: 1 }] }).then((r) => r);
+    const remove = request(app).delete(`${base}/${id}`).set(bearer(auth.accessToken)).then((r) => r);
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await row.update({ status: 'confirmed', confirmedAt: new Date() }, { transaction: confirming });
+    await confirming.commit();
+
+    for (const res of await Promise.all([edit, remove])) {
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('SETTLEMENT_CONFIRMED');
+    }
+    const lines = await db.CodSettlementLine.findAll({ where: { settlementId: id } });
+    expect(lines.map((l) => Number(l.collectedAmount))).toEqual([created.body.settlement.collectedAmount]);
   });
 });

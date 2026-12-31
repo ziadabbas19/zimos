@@ -1,6 +1,7 @@
 'use strict';
 
 const merchantNotificationEvents = require('./merchantNotificationEvents');
+const merchantNotificationService = require('./merchantNotificationService');
 const orderEmailService = require('./orderEmailService');
 const pushConfig = require('./push/pushConfig');
 
@@ -22,7 +23,7 @@ module.exports = {
       handle: () => require('./push/pushService').cleanup(),
     },
     {
-      // What already reached each teammate's devices, older than 3 days, is forgotten (push/pushDigest.js). Nothing while off.
+      // What already reached each teammate, older than 3 days, is forgotten (push/pushDigest.js).
       name: 'push.forget_sent_keys',
       everyMs: DAY,
       handle: () => pushDigest().forgetSentKeys(),
@@ -35,6 +36,8 @@ module.exports = {
     },
   ],
   processors: [
+    // One teammate's email or WhatsApp of a bell notification (merchantNotificationService.js).
+    { queue: 'notifications', name: merchantNotificationService.SEND_JOB, handle: (job) => merchantNotificationService.sendQueued(job.workspaceId, job.payload) },
     // The end of a window: the gathered device notifications go as one (push/pushDigest.js).
     { queue: 'notifications', name: 'push.flush', handle: (job) => pushDigest().flush(job.payload.digestId) },
     // One device the push service asked to come back to.

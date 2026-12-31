@@ -187,22 +187,26 @@ const CODE_SETTINGS = ['headCode', 'bodyCode'];
  * one of them, so the other settings stay where they were: funnels.manage.
  */
 async function saveSettings(workspaceId, funnelId, body, req, { codeRefusal = null } = {}) {
-  const funnel = await db.Funnel.findOne({ where: { id: funnelId, workspaceId } });
-  if (!funnel) throw new NotFoundError('Funnel');
-  const before = resolveSettings(funnel);
-  // Sent back as it is stored, a script is not a change: a form that saves
-  // every field at once still saves the others.
-  const changesCode = CODE_SETTINGS.some((key) => body[key] !== undefined && text(body[key]) !== before[key]);
-  if (changesCode && codeRefusal) throw codeRefusal;
   if (body.shippingProfileId) {
     const profile = await db.ShippingProfile.findOne({ where: { id: body.shippingProfileId, workspaceId }, attributes: ['id'] });
     if (!profile) throw new NotFoundError('Shipping group');
   }
-  const next = { ...DEFAULT_SETTINGS, ...before };
-  for (const key of Object.keys(DEFAULT_SETTINGS)) {
-    if (body[key] !== undefined) next[key] = text(body[key]);
-  }
-  await funnel.update({ settings: { ...(funnel.settings || {}), ...next } });
+  const { funnel, before, next } = await db.sequelize.transaction(async (transaction) => {
+    // Locked: settings is one JSON value, and two saves at once would each write back what the other had not seen.
+    const locked = await db.Funnel.findOne({ where: { id: funnelId, workspaceId }, transaction, lock: transaction.LOCK.UPDATE });
+    if (!locked) throw new NotFoundError('Funnel');
+    const stored = resolveSettings(locked);
+    // Sent back as it is stored, a script is not a change: a form that saves
+    // every field at once still saves the others.
+    const changesCode = CODE_SETTINGS.some((key) => body[key] !== undefined && text(body[key]) !== stored[key]);
+    if (changesCode && codeRefusal) throw codeRefusal;
+    const settings = { ...DEFAULT_SETTINGS, ...stored };
+    for (const key of Object.keys(DEFAULT_SETTINGS)) {
+      if (body[key] !== undefined) settings[key] = text(body[key]);
+    }
+    await locked.update({ settings: { ...(locked.settings || {}), ...settings } }, { transaction });
+    return { funnel: locked, before: stored, next: settings };
+  });
   await recordAudit({
     workspaceId,
     actorUserId: req.user.id,

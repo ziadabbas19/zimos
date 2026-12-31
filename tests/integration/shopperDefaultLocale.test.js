@@ -124,6 +124,14 @@ describe("the store's default language for shoppers", () => {
     expect(await other.cartNames('en')).toEqual(['Blue Shirt', 'Blue Shirt']);
   });
 
+  it('answers in its own language once the store stops offering the one a shopper had picked', async () => {
+    const store = await setup();
+    expect((await store.product('en')).body.product.name).toBe('Blue Shirt');
+    const row = await db.Workspace.findOne();
+    await row.update({ settings: { ...(row.settings || {}), store_languages: [] } });
+    expect((await store.product('en')).body.product.name).toBe('Test Product');
+  });
+
   it('ignores a default the store does not offer, or one that is not a language', async () => {
     const french = await setup({ shopperDisplay: { locale: 'fr' } });
     expect((await french.product()).body.product.name).toBe('Test Product');

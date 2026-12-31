@@ -18,6 +18,7 @@ const { recordAudit } = require('../audit/auditService');
 const { effectiveVariantPrice } = require('../catalog/productPage');
 const logger = require('../../core/utils/logger');
 const { requireStoreFeature, storeFeatureOn } = require('../../core/middleware/storeFeatures');
+const { changeSetting } = require('../workspaces/workspaceSettings');
 
 /*
  * Customer referral program. settings.customer_referrals =
@@ -110,10 +111,12 @@ async function applyAtCheckout(workspace, items, code, orderBody, shopper) {
 
   let out = items;
   if (s.friend.percentOff > 0) {
-    const ids = items.filter((i) => !i.offerId && i.variantId).map((i) => i.variantId);
+    // A combo's lines keep the combo's price (combos/comboPricing.js), as for a VIP tier (vipTiers).
+    const COMBO = Symbol.for('zimos.combo');
+    const ids = items.filter((i) => !i.offerId && !i[COMBO] && i.variantId).map((i) => i.variantId);
     const variants = new Map((await db.ProductVariant.findAll({ where: { id: ids, workspaceId: workspace.id }, include: [{ model: db.Product, as: 'product', attributes: ['id', 'pageSettings'] }] })).map((v) => [v.id, v]));
     out = items.map((item) => {
-      const v = !item.offerId && variants.get(item.variantId);
+      const v = !item.offerId && !item[COMBO] && variants.get(item.variantId);
       if (!v) return item;
       const current = item[PINNED] !== undefined ? Number(item[PINNED]) : Number(effectiveVariantPrice(v, v.product).priceAmount);
       if (current === 0) return item;
@@ -213,11 +216,12 @@ staff.put(
   asyncHandler(async (req, res) => {
     const b = req.body;
     if (b.enabled && !b.friend.percentOff && !b.friend.freeShipping) throw new ValidationError([{ field: 'friend', message: 'Give the friend a percent off or free shipping' }]);
-    const workspace = await db.Workspace.findByPk(req.tenant.workspaceId);
-    if (b.enabled && b.referrer.type === 'points' && !require('../loyalty/loyaltyService').settingsOf(workspace).enabled) {
-      throw new ValidationError([{ field: 'referrer.type', message: 'Turn on loyalty points first, or reward with store credit' }]);
-    }
-    await workspace.update({ settings: { ...(workspace.settings || {}), customer_referrals: b } });
+    const workspace = await changeSetting(req.tenant.workspaceId, 'customer_referrals', (current) => {
+      if (b.enabled && b.referrer.type === 'points' && !require('../loyalty/loyaltyService').settingsOf(current).enabled) {
+        throw new ValidationError([{ field: 'referrer.type', message: 'Turn on loyalty points first, or reward with store credit' }]);
+      }
+      return b;
+    });
     await recordAudit({ workspaceId: workspace.id, actorUserId: req.user.id, action: 'customer_referrals.update', entityType: 'Workspace', entityId: workspace.id, after: b, req });
     res.json(settingsOf(workspace));
   })

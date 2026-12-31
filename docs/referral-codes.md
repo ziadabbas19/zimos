@@ -37,6 +37,7 @@ One path: sign-up (`POST /workspaces` `referralCode`), plans page (`POST /billin
 | `REFERRAL_CODE_LIMIT_REACHED` | `uses_count >= max_uses` (checked by the same UPDATE that raises the count) |
 | `REFERRAL_CODE_NEW_MERCHANTS_ONLY` / `_EXISTING_MERCHANTS_ONLY` | audience. New = the owner has no other store and no paid subscription charge on any store |
 | `REFERRAL_CODE_NOT_FOR_PLAN` / `_NOT_FOR_CYCLE` / `_BELOW_MIN_PRICE` | restrictions, judged against the plan being chosen |
+| `REFERRAL_CODE_OWN` | a store owner's own code (below) on a store of theirs: same account, email or phone |
 | `REFERRAL_CODE_TRIAL_ONLY` | extra trial days on a store that is not trialing or a draft |
 | `REFERRAL_CODE_ALREADY_USED` | `details.by`: `store` / `account` / `email` |
 | `REFERRAL_CODE_ALREADY_SET` (409) | the store's current code still discounts a payment to come |
@@ -44,6 +45,19 @@ One path: sign-up (`POST /workspaces` `referralCode`), plans page (`POST /billin
 
 The same code again is a no-op (200 `attached: false`). A charge already priced keeps its price. Entering a code with
 an agent and `links_agent` links a store that has no open agent link; an existing link is never replaced by a code.
+
+## A store owner's own code ("Refer & earn")
+
+Migration **790**, `STORE_FEATURES` **`merchant_referrals`**, `merchantReferrals.js`. The owner makes one code from the
+dashboard (`origin = 'merchant'`, one an account); it earns the default commission on every payment of a store that
+joins with it, on the same ledger, and is paid and marked paid in the console like an agent's. It gives no discount and
+no platform role, and waits for no review. Whichever way `REFERRAL_CODES_V2_ENABLED` is set it is for new merchants
+only and never for a store of its owner's.
+
+| Route (owner only) | |
+|---|---|
+| `GET /workspaces/:ws/merchant-referrals` (`limit`, `offset`) | the code (null before it is made), its share, the totals, the stores that joined |
+| `POST /workspaces/:ws/merchant-referrals/code` | makes the code; 200 with the same one when there is one |
 
 ## Console
 

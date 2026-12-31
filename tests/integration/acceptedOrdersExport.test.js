@@ -41,7 +41,8 @@ async function placeOrder(ctx, { fullName = 'Plain Buyer', addressLine = '1 Tahr
   return res.body.order;
 }
 
-const today = () => new Date().toISOString().slice(0, 10);
+// The store's own day: in UTC it is still yesterday for the first hours after midnight there.
+const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date());
 const exportUrl = (ctx, query) => `/api/v1/workspaces/${ctx.ws}/orders/export?preset=accepted&from=${today()}&to=${today()}${query || ''}`;
 
 /** The XML of one file inside an .xlsx (a zip of deflated entries). */

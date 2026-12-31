@@ -2,6 +2,7 @@
 
 const { app, request, setupWorkspaceWithProduct } = require('../helpers/factories');
 const db = require('../../src/db/models');
+const { idempotent } = require('../../src/core/middleware/idempotency');
 
 describe('Idempotent order creation', () => {
   it('requires an Idempotency-Key header', async () => {
@@ -73,6 +74,62 @@ describe('Idempotent order creation', () => {
     // Inventory should reflect exactly one reservation of 1 unit, not six.
     const v = await db.ProductVariant.findByPk(variant.id);
     expect(v.reservedStock).toBe(1);
+  });
+
+  it('keeps a refusal, but runs again after a failure of ours, a phone code asked for, or a process that died', async () => {
+    const { workspace } = await setupWorkspaceWithProduct({ stock: 10 });
+    const { AppError } = require('../../src/core/errors/AppError');
+    const { errorHandler } = require('../../src/core/middleware/errorHandler');
+    let runs = 0;
+    let act;
+    const express = require('express');
+    const small = express();
+    small.use(express.json(), (req, res, next) => {
+      req.tenant = { workspaceId: workspace.id };
+      next();
+    });
+    small.post('/', idempotent('test')(async (req, res) => {
+      runs += 1;
+      await act(res);
+    }));
+    small.use(errorHandler);
+    const send = async (key) => {
+      const res = await request(small).post('/').set('Idempotency-Key', key).send({ a: 1 });
+      // The answer is stored just after it is sent.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return [res.status, runs];
+    };
+    const ok = (res) => res.status(201).json({ ok: true });
+    const fails = (error) => () => {
+      throw error;
+    };
+
+    act = fails(new AppError('NO', 'no', 409));
+    expect(await send('refused')).toEqual([409, 1]);
+    act = ok;
+    expect(await send('refused')).toEqual([409, 1]);
+
+    runs = 0;
+    act = fails(new Error('database gone'));
+    expect(await send('failed')).toEqual([500, 1]);
+    act = fails(new AppError('OTP_REQUIRED', 'code', 428));
+    expect(await send('failed')).toEqual([428, 2]);
+    act = ok;
+    expect(await send('failed')).toEqual([201, 3]);
+    expect(await send('failed')).toEqual([201, 3]);
+
+    // Left "processing": still running a moment ago, dead long ago. Two asking at once: one runs.
+    runs = 0;
+    act = async (res) => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      ok(res);
+    };
+    const row = await db.IdempotencyKey.findOne({ where: { key: 'failed' } });
+    await row.update({ status: 'processing' });
+    expect(await send('failed')).toEqual([409, 0]);
+    await db.sequelize.query("UPDATE idempotency_keys SET updated_at = date_trunc('milliseconds', now()) - interval '10 minutes' WHERE id = :id", { replacements: { id: row.id } });
+    await Promise.all([send('failed'), send('failed')]);
+    expect(runs).toBe(1);
   });
 
   it('reusing the same key with a DIFFERENT payload is rejected rather than silently replayed', async () => {

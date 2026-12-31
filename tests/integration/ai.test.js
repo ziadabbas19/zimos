@@ -148,6 +148,20 @@ describe('AI_ENABLED on, sandbox provider', () => {
     expect(usage.body).toMatchObject({ used: 1, provider: { available: true, name: 'sandbox', sandbox: true }, daily: { limit: 50, used: 1, remaining: 49 } });
   });
 
+  it('an order check that cannot be queued leaves the order it is part of alone', async () => {
+    const { workspace } = await setupWorkspaceWithProduct();
+    const spy = jest
+      .spyOn(db.FeatureFlag, 'findOne')
+      .mockImplementationOnce(({ transaction }) => db.sequelize.query('SELECT 1 FROM no_such_table', { transaction }));
+    const seen = await db.sequelize.transaction(async (transaction) => {
+      expect(await aiOrderCheck.queueFor(workspace.id, crypto.randomUUID(), 'moderate', transaction)).toBe(false);
+      // The order's own transaction still answers.
+      return db.Workspace.findByPk(workspace.id, { transaction });
+    });
+    spy.mockRestore();
+    expect(seen.id).toBe(workspace.id);
+  });
+
   it('names a product from its photos when it has no name yet, and still asks for one of the two', async () => {
     const { auth, workspace } = await setupWorkspaceWithProduct();
     const post = (input) => request(app).post(`/api/v1/workspaces/${workspace.id}/ai/jobs`).set(bearer(auth.accessToken)).send({ feature: 'product', input });

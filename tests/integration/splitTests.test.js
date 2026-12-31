@@ -4,8 +4,9 @@
 // served to the shoppers of a published funnel as soon as it is saved, so
 // saving one takes funnels.publish, and its audit row carries the page.
 
-const { app, request, registerAndActivate, createWorkspace, addMemberWithRole } = require('../helpers/factories');
+const { app, request, registerAndActivate, createWorkspace, createProductWithVariant, addMemberWithRole } = require('../helpers/factories');
 const db = require('../../src/db/models');
+const orderService = require('../../src/modules/orders/orderService');
 
 const bearer = (token) => ({ Authorization: `Bearer ${token}` });
 
@@ -103,5 +104,59 @@ describe('split tests', () => {
     const update = await db.AuditLog.findOne({ where: { action: 'split_test.update', entityId: started.body.experiment.id } });
     expect(update.beforeState.variants.find((v) => v.key === 'B').pageDigest).toBe(variant.pageDigest);
     expect(JSON.stringify(update.afterState.variants.find((v) => v.key === 'B').builderData)).toContain('Second headline');
+  });
+
+  it('a test on an offer after the checkout counts the orders that took it', async () => {
+    const ctx = await setup();
+    const { product, variant } = await createProductWithVariant(ctx.owner.accessToken, ctx.workspace.id, { price: 12000, stock: 20 });
+    const offer = await db.Offer.create({ workspaceId: ctx.workspace.id, productId: product.id, name: 'Upsell', pricingMode: 'fixed', priceAmount: 6000, currency: 'EGP', status: 'active' });
+    await db.OfferVariant.create({ offerId: offer.id, variantId: variant.id, quantity: 1 });
+
+    const funnel = (await request(app).post(`${ctx.base}/funnels`).set(ctx.H).send({ name: 'Upsell test' })).body.funnel;
+    const url = `${ctx.base}/funnels/${funnel.id}`;
+    const step = (body) => request(app).post(`${url}/steps`).set(ctx.H).send({ name: body.key, builderData: tree(body.key), ...body });
+    const edge = (fromStepKey, toStepKey, type) => request(app).post(`${url}/edges`).set(ctx.H).send({ fromStepKey, toStepKey, condition: { type } });
+    await step({ key: 'checkout', stepType: 'checkout' });
+    await step({ key: 'upsell', stepType: 'upsell', offerId: offer.id });
+    await step({ key: 'thanks', stepType: 'thank_you' });
+    await edge('checkout', 'upsell', 'always');
+    await edge('upsell', 'thanks', 'accepted_offer');
+    await edge('upsell', 'thanks', 'declined_offer');
+    expect((await request(app).post(`${url}/publish`).set(ctx.H).send({})).status).toBe(201);
+    const testOf = async (stepKey) => (await request(app).post(`${ctx.base}/experiments`).set(ctx.H).send({ ...ctx.test(), funnelId: funnel.id, stepKey })).body.experiment.id;
+    const upsell = await testOf('upsell');
+    const thanks = await testOf('thanks');
+    await db.Experiment.update({ autoWinner: { enabled: true, afterVisits: 2, metric: 'conversion_rate' } }, { where: { id: thanks } });
+
+    const buy = async (visitorId, answer) => {
+      const { order } = await orderService.createOrder(
+        ctx.workspace.id,
+        {
+          items: [{ variantId: variant.id, quantity: 1 }],
+          contact: { fullName: 'Buyer', phone: `0102000${visitorId}` },
+          shippingAddress: { country: 'EG', city: 'Cairo', addressLine: '1 A St' },
+          paymentMethod: 'cod',
+        },
+        { user: null, headers: {}, ip: null }
+      );
+      const store = `/api/v1/store/${ctx.workspace.id}/funnels/${funnel.id}/sessions`;
+      const sid = (await request(app).post(store).send({ visitorId })).body.session.id;
+      const advance = (outcome) => request(app).post(`${store}/${sid}/advance`).send({ outcome });
+      expect((await advance({ type: 'completed_checkout', orderId: order.id })).status).toBe(200);
+      const answered = await advance({ type: answer });
+      expect(answered.status).toBe(200);
+      return answered.body.followOnOrder;
+    };
+    const took = await buy('1001', 'accepted_offer');
+    await buy('1002', 'declined_offer');
+
+    const resultOf = async (id) => (await request(app).get(`${ctx.base}/experiments/${id}`).set(ctx.H)).body;
+    const seen = await db.ExperimentAssignment.findAll({ where: { experimentId: upsell }, order: [['visitorId', 'ASC']] });
+    expect(seen.map((a) => [a.visitorId, a.orderId])).toEqual([['1001', took.id], ['1002', null]]);
+    const b = (await resultOf(upsell)).results.variants.find((v) => v.key === 'B');
+    expect(b).toMatchObject({ visits: 2, orders: 1, revenueAmount: String(took.totalAmount) });
+    // The page after the offer sold nothing itself, so no winner was picked on it.
+    expect((await db.Experiment.findByPk(thanks)).status).toBe('running');
+    expect((await resultOf(thanks)).results.variants.find((v) => v.key === 'B')).toMatchObject({ visits: 2, orders: 0 });
   });
 });

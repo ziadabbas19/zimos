@@ -7,6 +7,7 @@ const env = require('../../config/env');
 const { AppError, NotFoundError, ValidationError } = require('../../core/errors/AppError');
 const logger = require('../../core/utils/logger');
 const { recordAudit } = require('../audit/auditService');
+const outbox = require('../../core/outbox/outbox');
 const orderStock = require('../inventory/orderStock');
 const { completeOrderInTransaction, afterOrderCompleted } = require('../orders/orderCompletion');
 const { setFinancialState } = require('../orders/orderStateService');
@@ -520,7 +521,7 @@ async function expireOrder(orderId, { skipLocked = false } = {}) {
   const { unknown } = await inquireOpenAttempts(order.id);
   if (unknown > 0) return 'unknown';
 
-  return db.sequelize.transaction(async (transaction) => {
+  const outcome = await db.sequelize.transaction(async (transaction) => {
     const locked = await db.Order.findOne({
       where: { id: orderId },
       transaction,
@@ -550,8 +551,12 @@ async function expireOrder(orderId, { skipLocked = false } = {}) {
     });
     // The pay-per-order fee goes back to the store (billing/walletService).
     await wallet.reverseOrderFee(locked, { reason: 'payment_expired' }, transaction);
+    await outbox.record(transaction, 'order.payment_failed', { workspaceId: locked.workspaceId, orderId: locked.id });
     return 'expired';
   });
+  // The merchant sees the shopper among the lost orders. Never throws.
+  if (outcome === 'expired') await require('../checkoutSessions/lostOrderService').fileUnpaidOrder(orderId);
+  return outcome;
 }
 
 /**

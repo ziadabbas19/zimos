@@ -2,7 +2,14 @@
 
 const Joi = require('joi');
 const carrierHttp = require('./carrierHttp');
-const { CarrierAuthError, CarrierPermissionError, CarrierError, sanitizeCarrierMessage } = require('./carrierErrors');
+const {
+  CarrierAuthError,
+  CarrierPermissionError,
+  CarrierError,
+  bookingUnclear,
+  checkBeforeRebooking,
+  sanitizeCarrierMessage,
+} = require('./carrierErrors');
 const { AppError } = require('../../../core/errors/AppError');
 const { assertInt } = require('../../../core/utils/money');
 const { normalizePhone } = require('../../../core/utils/phone');
@@ -156,7 +163,9 @@ function failFrom(res, creds, { action } = {}) {
         : ' Check the API key\'s access level in Bosta\'s dashboard.';
     return new CarrierPermissionError(`Bosta refused this action for the connected API key.${hint}`);
   }
-  return new CarrierError(message ? `Bosta: ${message}` : `Bosta returned HTTP ${res.status}`, {
+  const said = message ? `Bosta: ${message}` : `Bosta returned HTTP ${res.status}`;
+  const unclear = action === 'create' && bookingUnclear(res);
+  return new CarrierError(unclear ? `${said.replace(/[.\s]+$/, '')}. ${checkBeforeRebooking('Bosta', 'delivery')}` : said, {
     carrierErrorCode: Number.isFinite(code) ? code : null,
     httpStatus: res.status,
   });
@@ -171,8 +180,7 @@ async function call(creds, { method = 'GET', path, body, retry = false, action, 
       // No answer to a create: Bosta may or may not have the delivery. We
       // record nothing, so say where to look before booking again.
       throw new CarrierError(
-        `Bosta did not respond (${err.message || 'network error'}). The delivery may still have been created — ` +
-          'check your Bosta dashboard before booking this order again.'
+        `Bosta did not respond (${err.message || 'network error'}). ${checkBeforeRebooking('Bosta', 'delivery')}`
       );
     }
     throw new CarrierError(`Bosta did not respond (${err.message || 'network error'})`);
@@ -408,7 +416,7 @@ async function createShipment(creds, input) {
     timeoutMs: carrierHttp.CREATE_TIMEOUT_MS,
   });
   if (!data || data.trackingNumber == null) {
-    throw new CarrierError('Bosta accepted the delivery but returned no tracking number');
+    throw new CarrierError(`Bosta accepted the delivery but returned no tracking number. ${checkBeforeRebooking('Bosta', 'delivery')}`);
   }
   return {
     trackingNumber: String(data.trackingNumber),

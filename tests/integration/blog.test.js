@@ -56,6 +56,12 @@ describe('blog', () => {
     const productBlock = post.body.post.blocks.find((b) => b.type === 'product');
     expect(productBlock.product).toMatchObject({ name: product.name, slug: product.slug });
 
+    // Hidden from the store's lists: its block drops out, as one that is gone.
+    const stored = await db.Product.findByPk(product.id);
+    await stored.update({ pageSettings: { ...(stored.pageSettings || {}), hidden: true } });
+    require('../../src/modules/storefront/storefrontCache').invalidate(workspace.id);
+    expect((await request(app).get(`${store}/posts/summer-linen`)).body.post.blocks.some((b) => b.type === 'product')).toBe(false);
+
     expect(await sitemapPaths(workspace.id)).toEqual(expect.arrayContaining(['/blog', '/blog/summer-linen']));
     expect(await sitemapPaths(workspace.id)).not.toContain('/blog/autumn');
   });

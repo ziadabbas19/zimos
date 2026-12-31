@@ -164,7 +164,8 @@ router.get('/inventory-value', requirePermission(PERMISSIONS.FINANCIAL_REPORTS_V
  * `days` (30, 60, 90 or 180): the units and the value tied up at cost, the
  * last sale date (null = never sold) and the days since. A sale = a line of
  * an order that is not cancelled and not a test. Variants created inside the
- * window are left out (too new to judge) unless includeNew.
+ * window are left out (too new to judge) unless includeNew. The cost and the
+ * value at cost are null for whoever may not see the inventory value above.
  */
 router.get(
   '/slow-stock',
@@ -172,6 +173,7 @@ router.get(
   validate({ params: Joi.object(ws), query: Joi.object({ days: Joi.number().valid(30, 60, 90, 180).default(60), includeNew: Joi.boolean().default(false), format: range.format, limit: Joi.number().integer().min(1).max(2000).default(500) }) }),
   asyncHandler(async (req, res) => {
     const c = await contextOf(req);
+    const money = req.tenant.hasPermission(PERMISSIONS.FINANCIAL_REPORTS_VIEW);
     const days = req.query.days;
     const rows = await run(
       `SELECT v.id AS "variantId", p.id AS "productId", p.name AS "productName", v.sku, v.option_values AS options,
@@ -191,6 +193,7 @@ router.get(
     const since = Date.now() - days * 86400000;
     const list = rows
       .filter((r) => !r.lastSoldAt || new Date(r.lastSoldAt).getTime() < since)
+      .map((r) => (money ? r : { ...r, unitCost: null }))
       .map((r) => ({
         variantId: r.variantId, productId: r.productId, productName: r.productName, sku: r.sku, options: r.options,
         freeUnits: r.free, unitCost: r.unitCost == null ? null : String(r.unitCost),
@@ -200,10 +203,10 @@ router.get(
       }))
       .sort((a, b) => Number(b.valueTiedUp || 0) - Number(a.valueTiedUp || 0) || b.freeUnits - a.freeUnits)
       .slice(0, req.query.limit);
-    if (req.query.format === 'csv') return sendCsv(res, `slow-stock-${days}d`, ['productName', 'sku', 'freeUnits', 'unitCost', 'valueTiedUp', 'lastSoldAt', 'daysSinceSale'], list.map((r) => ({ ...r, productName: [r.productName, Object.values(r.options || {}).join(' / ')].filter(Boolean).join(' — ') })));
+    if (req.query.format === 'csv') return sendCsv(res, `slow-stock-${days}d`, ['productName', 'sku', 'freeUnits', ...(money ? ['unitCost', 'valueTiedUp'] : []), 'lastSoldAt', 'daysSinceSale'], list.map((r) => ({ ...r, productName: [r.productName, Object.values(r.options || {}).join(' / ')].filter(Boolean).join(' — ') })));
     return res.json({
       days, currency: c.currency,
-      totals: { variants: list.length, units: list.reduce((n, r) => n + r.freeUnits, 0), valueTiedUp: String(list.reduce((n, r) => n + Number(r.valueTiedUp || 0), 0)), neverSold: list.filter((r) => r.neverSold).length, withoutCost: list.filter((r) => r.unitCost == null).length },
+      totals: { variants: list.length, units: list.reduce((n, r) => n + r.freeUnits, 0), valueTiedUp: money ? String(list.reduce((n, r) => n + Number(r.valueTiedUp || 0), 0)) : null, neverSold: list.filter((r) => r.neverSold).length, withoutCost: money ? list.filter((r) => r.unitCost == null).length : null },
       variants: list,
     });
   })

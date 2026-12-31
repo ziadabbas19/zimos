@@ -65,7 +65,7 @@ const deletePage = asyncHandler(async (req, res) => {
 
 // --- publish / revisions / rollback ---
 const publishWebsite = asyncHandler(async (req, res) => {
-  const { website, revision } = await service.publishWebsite(
+  const { website, revision, pages } = await service.publishWebsite(
     req.tenant.workspaceId,
     req.params.websiteId,
     req.user.id,
@@ -75,6 +75,8 @@ const publishWebsite = asyncHandler(async (req, res) => {
   res.status(201).json({
     website: service.withLookVersion(website),
     revision: { id: revision.id, revisionNumber: revision.revisionNumber, note: revision.note, createdAt: revision.createdAt },
+    // Only the pages whose draft the publish changed: a countdown's hours became a date.
+    pages,
   });
 });
 

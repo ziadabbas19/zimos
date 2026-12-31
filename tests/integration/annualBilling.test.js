@@ -118,7 +118,10 @@ describe('choosing annual billing', () => {
 
     await request(app).post(`/api/v1/admin/charges/${invoice.id}/record-payment`).set(admin.H).send({ amountReceived: 269100 }).expect(200);
     const sub = await db.Subscription.findOne({ where: { workspaceId: wid } });
-    expect(new Date(sub.currentPeriodEnd).getTime()).toBe(end.getTime());
+    // The year is counted from the payment, not from when the charge was written.
+    await invoice.reload();
+    expect(new Date(sub.currentPeriodEnd).getTime()).toBe(new Date(invoice.periodEnd).getTime());
+    expect(new Date(invoice.periodEnd).getUTCFullYear() - new Date(invoice.periodStart).getUTCFullYear()).toBe(1);
     const [row] = await db.AgentCommission.findAll({ where: { workspaceId: wid } });
     // 30% of the annual amount paid.
     expect(Number(row.amountPaid)).toBe(269100);

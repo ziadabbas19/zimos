@@ -36,9 +36,10 @@ const optionsInputSchema = Joi.array()
 
 const invalid = (problem, message) => new AppError('OPTIONS_INVALID', message, 422, [{ field: 'options', ...problem }]);
 
-const effectiveMin = (g) => Math.max(Number(g.minSelect) || 0, g.required ? 1 : 0);
+/** How many must be picked: never more than the choices still on (a group whose choices are all off asks for none). */
+const effectiveMin = (g) => Math.min(Math.max(Number(g.minSelect) || 0, g.required ? 1 : 0), (g.choices || []).length);
 
-/** A product's active groups with their active choices, in their order. */
+/** The active groups of a product (or several) with their active choices, in their order. */
 async function activeGroups(workspaceId, productId, transaction) {
   const groups = await db.ProductOptionGroup.findAll({
     where: { workspaceId, productId, active: true },
@@ -60,8 +61,12 @@ async function activeGroups(workspaceId, productId, transaction) {
  * units. 422 OPTIONS_INVALID with what is wrong.
  */
 async function resolveSelection(workspaceId, productId, rawInput, { enforceRequired = false, transaction } = {}) {
+  return selectionOf(await activeGroups(workspaceId, productId, transaction), rawInput, enforceRequired);
+}
+
+/** resolveSelection on a menu already read. */
+function selectionOf(groups, rawInput, enforceRequired) {
   const input = Array.isArray(rawInput) ? rawInput : [];
-  const groups = await activeGroups(workspaceId, productId, transaction);
   if (groups.length === 0 && input.length === 0) return { input: null, snapshot: null, deltaPerUnit: 0 };
 
   const byGroup = new Map(groups.map((g) => [g.id, g]));
@@ -101,6 +106,30 @@ async function resolveSelection(workspaceId, productId, rawInput, { enforceRequi
     delta += chosen.reduce((sum, c) => sum + Number(c.priceDeltaAmount), 0);
   }
   return { input: normalized.length ? normalized : null, snapshot: snapshot.length ? snapshot : null, deltaPerUnit: delta };
+}
+
+/** Of these products, the ones (ids, a Set) that cannot be ordered without a pick: for whatever has nowhere to ask for one (an order bump, a combo). */
+async function needingChoice(workspaceId, productIds, transaction) {
+  const groups = await activeGroups(workspaceId, [...new Set(productIds.filter(Boolean))], transaction);
+  return new Set(groups.filter((g) => effectiveMin(g) > 0).map((g) => g.productId));
+}
+
+/**
+ * Of these cart lines ([{ id, productId, selection }]), the ones (ids, a Set)
+ * whose picks the order would refuse now: a choice switched off or deleted
+ * since, or a required group added after the line was.
+ */
+async function staleSelections(workspaceId, lines) {
+  const groups = await activeGroups(workspaceId, [...new Set(lines.map((l) => l.productId))]);
+  const stale = lines.filter(({ productId, selection }) => {
+    try {
+      selectionOf(groups.filter((g) => g.productId === productId), selection, true);
+      return false;
+    } catch {
+      return true;
+    }
+  });
+  return new Set(stale.map((l) => l.id));
 }
 
 /** Whether two cart lines' picks are the same (normalized input or null). */
@@ -281,6 +310,8 @@ module.exports = {
   optionsInputSchema,
   groupsBodySchema,
   resolveSelection,
+  needingChoice,
+  staleSelections,
   sameSelection,
   optionsLabel,
   choiceIndex,

@@ -3,7 +3,7 @@
 // Customer referrals (modules/customerReferrals, STORE_FEATURES customer_referrals): a shopper's
 // invite code gives a friend an offer on their first order; the inviter is rewarded on delivery.
 
-const { app, request, setupWorkspaceWithProduct } = require('../helpers/factories');
+const { app, request, setupWorkspaceWithProduct, createProductWithVariant } = require('../helpers/factories');
 const db = require('../../src/db/models');
 const env = require('../../src/config/env');
 const notify = require('../../src/modules/notifications/notify');
@@ -70,6 +70,27 @@ describe('customer referrals', () => {
     expect(Number((await db.Customer.findByPk(customerId)).storeCreditAmount)).toBe(2000);
     const list = await request(app).get(`/api/v1/workspaces/${workspace.id}/customer-referrals/list`).set(H);
     expect(list.body.referrals).toEqual([expect.objectContaining({ status: 'rewarded', reward: { type: 'store_credit', amount: 2000 } })]);
+  });
+
+  it('on: a combo keeps its own price; the friend saves on what is bought beside it', async () => {
+    env.storeFeatures.push('shopper_accounts', 'customer_referrals');
+    env.combos.enabled = true;
+    try {
+      const { workspace, auth, product, variant, H, T, buy } = await inviter('01015150012');
+      const other = await createProductWithVariant(auth.accessToken, workspace.id, { price: 10000, stock: 5 });
+      const made = await request(app)
+        .post(`/api/v1/workspaces/${workspace.id}/combos`)
+        .set(H)
+        .send({ name: 'Pair', status: 'active', items: [{ productId: product.id, variantId: variant.id, quantity: 1 }, { productId: other.product.id, variantId: other.variant.id, quantity: 1 }], pricingMode: 'percent_off', priceValue: 2000 })
+        .expect(201);
+      const { code } = (await request(app).get(`/api/v1/store/${workspace.id}/account/referral`).set(T)).body;
+      const placed = await buy('01015150013', { referralCode: code, item: { comboId: made.body.combo.id, quantity: 1 }, extraItems: [{ variantId: variant.id, quantity: 1 }] });
+      expect(placed.status).toBe(201);
+      // 200.00 less 20%, and 100.00 less the friend's 10%.
+      expect(Number((await db.Order.findByPk(placed.body.order.id)).subtotalAmount)).toBe(16000 + 9000);
+    } finally {
+      env.combos.enabled = false;
+    }
   });
 
   it('on: a friend order cancelled before delivery voids the invite; points need loyalty on', async () => {

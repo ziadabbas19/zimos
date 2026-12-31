@@ -93,6 +93,26 @@ describe('opening a return', () => {
 });
 
 describe('listing returns', () => {
+  it('takes each piece once: earlier returns count, refused ones do not, and a line named twice counts twice', async () => {
+    const { auth, workspace, variant } = await setupWorkspaceWithProduct({ stock: 10 });
+    const order = await placeOrder(auth.accessToken, workspace.id, variant.id, 2);
+    await markDelivered(auth.accessToken, workspace.id, order.id);
+    const { id } = await db.OrderItem.findOne({ where: { orderId: order.id } });
+    const open = (...quantities) => openReturn(auth.accessToken, workspace.id, order.id, { items: quantities.map((quantity) => ({ orderItemId: id, quantity })) });
+    const decide = (ret, action) => request(app).patch(`/api/v1/workspaces/${workspace.id}/returns/${ret.id}`).set(bearer(auth.accessToken)).send({ action }).expect(200);
+
+    expect((await open(2, 2)).status).toBe(422);
+    const refused = await open(1, 1);
+    expect(refused.status).toBe(201);
+    expect((await open(1)).status).toBe(422);
+    await decide(refused.body.return, 'reject');
+
+    // Both at once: the second waits for the first and finds nothing left.
+    const both = await Promise.all([open(2), open(2)]);
+    expect(both.map((r) => r.status).sort()).toEqual([201, 422]);
+    expect(await db.ReturnRequest.count({ where: { orderId: order.id, status: 'requested' } })).toBe(1);
+  });
+
   it('lists per-order and workspace-wide, filterable by status', async () => {
     const { auth, workspace, variant } = await setupWorkspaceWithProduct({ stock: 20 });
     const order = await placeOrder(auth.accessToken, workspace.id, variant.id);

@@ -66,6 +66,35 @@ describe('granting special terms', () => {
     }
     expect(await db.SubscriptionTerm.count()).toBe(0);
   });
+
+  it('sent again with its Idempotency-Key gives the first grant back and grants nothing', async () => {
+    const { wid } = await setup();
+    const admin = await makePlatformUser('admin');
+    const send = (body, key) => grant(admin, wid, body).set('Idempotency-Key', key);
+    const months = { kind: 'free_months', months: 2, note: 'Launch promo' };
+
+    const first = await send(months, 'terms-1');
+    expect([first.status, first.body.replayed]).toEqual([201, false]);
+    const periodEnd = (await subOf(wid)).currentPeriodEnd;
+
+    const again = await send(months, 'terms-1');
+    expect([again.status, again.body.replayed, again.body.term.id]).toEqual([200, true, first.body.term.id]);
+    expect((await subOf(wid)).currentPeriodEnd).toEqual(periodEnd);
+    expect(await db.AuditLog.count({ where: { action: 'subscription.special_terms_grant' } })).toBe(1);
+
+    const other = await send({ ...months, months: 3 }, 'terms-1');
+    expect([other.status, other.body.error.code]).toEqual([409, 'IDEMPOTENCY_KEY_REUSED']);
+
+    // A price: the retry is the first grant, not "a special price is already in effect".
+    const price = { kind: 'price_override', priceAmount: 100, charges: 2, note: 'Deal' };
+    const priced = await send(price, 'terms-2');
+    expect(priced.status).toBe(201);
+    expect((await send(price, 'terms-2')).body).toMatchObject({ replayed: true, term: { id: priced.body.term.id } });
+
+    // The same terms under a new key are a new grant.
+    expect((await send(months, 'terms-3')).status).toBe(201);
+    expect(await db.SubscriptionTerm.count()).toBe(3);
+  });
 });
 
 describe('free months', () => {

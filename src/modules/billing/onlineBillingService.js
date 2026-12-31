@@ -142,13 +142,28 @@ async function startingGateway(method) {
   return adapter;
 }
 
+/** The charge to pay, settled, when nothing is due on it; null when there is something to pay. */
+async function settleIfNothingDue(workspaceId, req) {
+  const { pending, quote } = await charges.quoteCharge(workspaceId);
+  const due = pending ? (await charges.payableNow(pending)).amount : quote.amount;
+  if (due > 0) return null;
+  const { invoice } = await charges.createCharge(workspaceId, { req, byMerchant: true });
+  return invoice.status === 'paid' ? invoice : null;
+}
+
 /**
  * The merchant's Pay button. Resolves { payment, reused }: `reused` when the
  * same checkout is handed back for a second press within a minute. An older
  * checkout still in progress is superseded (its link may still be paid: that
- * payment still settles the charge, or is caught as a duplicate).
+ * payment still settles the charge, or is caught as a duplicate). A charge
+ * that comes to nothing (a code that takes the whole price) opens no checkout
+ * and needs no gateway: it is settled, and resolves { payment: null, invoice },
+ * or 409 NOTHING_TO_PAY while the current period still has time to run.
  */
 async function startPayment(workspaceId, { lang, method } = {}, req) {
+  const free = await settleIfNothingDue(workspaceId, req);
+  if (free) return { payment: null, reused: false, invoice: require('./merchantPlansService').serializeInvoice(free) };
+
   const adapter = await startingGateway(method);
   adapter.assertCanStart();
 

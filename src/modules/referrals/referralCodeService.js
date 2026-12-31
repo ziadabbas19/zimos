@@ -105,6 +105,8 @@ function codeFields(code) {
     commissionRateBp: code.commissionRateBp,
     effectiveCommissionRateBp: commissionRateFor(code),
     active: code.active,
+    // 'merchant': a store owner's own (merchantReferrals).
+    origin: code.origin || 'console',
     // Second kind (migration 725). `terms` null = the first kind; `effectiveTerms`
     // is what prices it either way (its schedules, or its one discount and rate).
     kind: code.terms ? 'schedule' : 'legacy',
@@ -308,12 +310,14 @@ function firstPaymentTerms(fields, commissionRateBp) {
  * `agentId` null: a code with no agent (second kind only). `own`: an account
  * making its own code, which may hold any role that has the feature. From anyone
  * but a creator it starts pending, switched off until it is approved.
+ * `merchant`: a store owner's own code (merchantReferrals), which needs no
+ * platform role and no review: nothing of it is their choice.
  */
-async function createCodeInTransaction(agentId, body, req, transaction, { own = false } = {}) {
-  const approvalStatus = isCreator(req.user) ? 'approved' : 'pending';
+async function createCodeInTransaction(agentId, body, req, transaction, { own = false, merchant = false } = {}) {
+  const approvalStatus = merchant || isCreator(req.user) ? 'approved' : 'pending';
   const v2 = v2Enabled();
   if (!v2 && (agentId == null || V2_FIELDS.some((key) => key !== 'agentId' && has(body, key)))) throw v2Disabled();
-  if (agentId != null && !own) await assertAgent(agentId, transaction);
+  if (agentId != null && !own && !merchant) await assertAgent(agentId, transaction);
 
   const code = normalizeCode(body.code);
   if (!CODE_PATTERN.test(code)) {
@@ -350,6 +354,7 @@ async function createCodeInTransaction(agentId, body, req, transaction, { own = 
       ...second,
       active: approvalStatus === 'approved' ? (body.active === undefined ? true : body.active) : false,
       approvalStatus,
+      origin: merchant ? 'merchant' : 'console',
       createdByUserId: req.user.id,
       updatedByUserId: req.user.id,
     },

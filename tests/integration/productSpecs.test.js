@@ -3,6 +3,7 @@
 // Product specifications and comparison (modules/productSpecs, STORE_FEATURES product_specs).
 
 const { app, request, setupWorkspaceWithProduct, createProductWithVariant } = require('../helpers/factories');
+const db = require('../../src/db/models');
 const env = require('../../src/config/env');
 
 afterEach(() => {
@@ -50,5 +51,11 @@ describe('product specifications', () => {
     const differs = Object.fromEntries(compare.body.keys.map((k) => [k.name.en, k.differs]));
     expect(differs).toEqual({ Material: true, Weight: false });
     expect((await request(app).get(`${store}/compare`).query({ productIds: a.id })).status).toBe(422);
+
+    // A hidden product offers no value to filter by, as it is in no result.
+    const hidden = await db.Product.findByPk(b.id);
+    await hidden.update({ pageSettings: { ...(hidden.pageSettings || {}), hidden: true } });
+    require('../../src/modules/storefront/storefrontCache').invalidate(workspace.id);
+    expect((await request(app).get(`${store}/filters`)).body.filters[0].values).toEqual([{ value: 'Cotton', products: 1 }]);
   });
 });

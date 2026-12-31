@@ -111,6 +111,46 @@ describe('/analytics/reports board', () => {
     expect(orders.governorate[0].orders).toBe(1);
   });
 
+  it('keeps the orders with no governorate as one row, so the split adds up', async () => {
+    const [here, nowhere, before] = [await place(ctx), await place(ctx, { phone: '01112345678' }), await place(ctx, { at: ago(9), phone: '01212345678' })];
+    await db.Order.update({ shippingAddressSnapshot: { country: 'EG', addressLine: 'Somewhere' } }, { where: { id: [nowhere.id, before.id] } });
+
+    const { governorate } = (await get('/board', week())).body.report.orders;
+    expect(governorate).toHaveLength(2);
+    expect(governorate.find((r) => r.key === null)).toMatchObject({ orders: 1, sales: Number(nowhere.totalAmount), previous: { orders: 1 } });
+    const explored = (await get('/explore', { ...week(), by: 'governorate' })).body.report.rows;
+    expect(explored.reduce((n, r) => n + r.sales, 0)).toBe(Number(here.totalAmount) + Number(nowhere.totalAmount));
+
+    const delivery = (await get('/delivery', week())).body.report;
+    expect(delivery.governorates.reduce((n, r) => n + r.orders, 0)).toBe(delivery.totals.orders);
+    expect(delivery.governorates.find((r) => r.name === null).orders).toBe(1);
+  });
+
+  it('a customer listed by their phone, having no name, is partly hidden without customers.reveal_sensitive', async () => {
+    const order = await place(ctx);
+    const { customerId } = await db.Order.findByPk(order.id);
+    await db.Customer.update({ fullName: null }, { where: { id: customerId } });
+    const member = await addMemberWithRole(ctx.auth.accessToken, ctx.workspace.id, 'editor');
+    const role = await db.Role.create({ workspaceId: ctx.workspace.id, key: 'reader', name: 'Reader', permissions: ['analytics.view', 'customers.view'] });
+    await db.Membership.update({ roleId: role.id }, { where: { workspaceId: ctx.workspace.id, userId: member.userId } });
+    const [seen] = (await get('/list/one_time_customers', week())).body.report.rows;
+    expect(seen).toMatchObject({ customerId, customer: '201012345678' });
+    expect(seen).not.toHaveProperty('byPhone');
+    const [hidden] = (await get('/list/one_time_customers', week(), member.accessToken)).body.report.rows;
+    expect(hidden.customer).toMatch(/^201\*+678$/);
+  });
+
+  it("the overview's top sources count the same orders as the lists beside them", async () => {
+    const [real, test, gone] = [await place(ctx), await place(ctx, { phone: '01112345678' }), await place(ctx, { phone: '01212345678' })];
+    await db.Order.update({ isTest: true }, { where: { id: test.id } });
+    await db.Order.update({ cancelledAt: new Date() }, { where: { id: gone.id } });
+    for (const order of [real, test, gone]) await visit(ctx, { source: 'google', orderId: order.id });
+    const res = await request(app).get(`/api/v1/workspaces/${ctx.workspace.id}/analytics/overview`).set(bearer(ctx.auth.accessToken)).query(week());
+    expect(res.status).toBe(200);
+    const body = res.body.overview || res.body;
+    expect(body.topSources).toEqual([expect.objectContaining({ source: 'google', visits: 3, orders: 1, sales: Number(real.totalAmount) })]);
+  });
+
   it('has no comparison when none is asked for, and reads the dates of a custom one', async () => {
     const order = await place(ctx, { at: ago(40) });
     await place(ctx, { phone: '01112345678' });

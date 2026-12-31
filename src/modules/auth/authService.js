@@ -371,20 +371,21 @@ async function loginWithGoogle(code, req) {
       // password account gets activated here too — otherwise it stays stuck as
       // pending forever (Google login never goes through resend-verification).
       //
-      // A password account that never confirmed its email or phone may not
-      // be this person's: anyone can sign up with an address they don't own.
-      // So its password goes and every session (each holds a refresh token)
-      // is ended: from here on only the Google owner signs in. An access
-      // token already issued runs until it expires. A confirmed account keeps
-      // its password.
-      const unconfirmed = !byEmail.emailVerifiedAt && !byEmail.phoneVerifiedAt;
+      // A password account that never confirmed its email may not be this
+      // person's: anyone can sign up with an address they don't own, and
+      // confirm a phone of their own on it. So its password goes, its phone no
+      // longer counts as confirmed (it could reset the password by SMS) and
+      // every session (each holds a refresh token) is ended: from here on only
+      // the Google owner signs in. An access token already issued runs until
+      // it expires. An account with its email confirmed keeps its password.
+      const unconfirmed = !byEmail.emailVerifiedAt;
       await db.sequelize.transaction(async (transaction) => {
         await byEmail.update(
           {
             googleId: profile.googleId,
             ...(byEmail.status === 'pending_verification' ? { status: 'active' } : {}),
             emailVerifiedAt: new Date(),
-            ...(unconfirmed ? { passwordHash: null } : {}),
+            ...(unconfirmed ? { passwordHash: null, phoneVerifiedAt: null } : {}),
           },
           { transaction }
         );
@@ -397,11 +398,8 @@ async function loginWithGoogle(code, req) {
           // Whatever second step the unconfirmed account had set up goes with its password.
           const devicesForgotten = await db.TrustedDevice.destroy({ where: { userId: byEmail.id }, transaction });
           const [challengesClosed] = await db.LoginChallenge.update({ consumedAt: now }, { where: { userId: byEmail.id, consumedAt: null }, transaction });
-          const [twoFactorReset] = await db.UserTwoFactor.update(
-            { mode: 'off', totpSecretSealed: null, pendingSecretSealed: null, enabledAt: null, backupCodes: [], backupCodesCreatedAt: null },
-            { where: { userId: byEmail.id, mode: { [Op.ne]: 'off' } }, transaction }
-          );
-          linkMetadata = { unconfirmedAccount: true, passwordRemoved: true, sessionsRevoked: revoked, devicesForgotten, challengesClosed, twoFactorReset: twoFactorReset > 0 };
+          const twoFactorReset = await dropSecondStep(byEmail.id, transaction);
+          linkMetadata = { unconfirmedAccount: true, passwordRemoved: true, sessionsRevoked: revoked, devicesForgotten, challengesClosed, twoFactorReset };
         }
       });
       user = byEmail;
@@ -598,8 +596,9 @@ async function endOtherSessions(userId, req) {
   return ended;
 }
 
+/** The latest sessions; every sign-in leaves a row, so an old account has thousands. */
 async function listSessions(userId) {
-  const sessions = await db.Session.findAll({ where: { userId }, order: [['createdAt', 'DESC']] });
+  const sessions = await db.Session.findAll({ where: { userId }, order: [['createdAt', 'DESC']], limit: 100 });
   return sessions.map((s) => ({
     id: s.id,
     userAgent: s.userAgent,
@@ -691,6 +690,15 @@ async function sendPasswordResetLink(email, { locale } = {}) {
   });
 }
 
+/** Turns an account's second step off, whatever it was. Returns whether there was one. */
+async function dropSecondStep(userId, transaction) {
+  const [dropped] = await db.UserTwoFactor.update(
+    { mode: 'off', totpSecretSealed: null, pendingSecretSealed: null, enabledAt: null, backupCodes: [], backupCodesCreatedAt: null },
+    { where: { userId, mode: { [Op.ne]: 'off' } }, transaction }
+  );
+  return dropped > 0;
+}
+
 function invalidResetToken() {
   return new AppError('INVALID_RESET_TOKEN', 'Password reset token is invalid or expired', 400);
 }
@@ -701,7 +709,10 @@ function invalidResetToken() {
  * password changes, every session (each holds a refresh token) ends, and the
  * account's other open reset links stop working. The link reached the
  * address's owner, so an email not confirmed yet counts as confirmed (and a
- * pending account becomes active); the audit row says so.
+ * pending account becomes active); the audit row says so. Whoever signed up
+ * with that email may have been somebody else: the phone and the second step
+ * they set on the account go, as when its owner first comes with Google
+ * (loginWithGoogle) — that phone could reset the password again by SMS.
  */
 async function resetPassword(rawToken, newPassword, req) {
   const tokenHash = hashToken(rawToken);
@@ -721,7 +732,7 @@ async function resetPassword(rawToken, newPassword, req) {
     await user.update(
       {
         passwordHash,
-        ...(confirmsEmail ? { emailVerifiedAt: now } : {}),
+        ...(confirmsEmail ? { emailVerifiedAt: now, phoneVerifiedAt: null } : {}),
         ...(user.status === 'pending_verification' ? { status: 'active' } : {}),
       },
       { transaction }
@@ -737,7 +748,8 @@ async function resetPassword(rawToken, newPassword, req) {
       { revokedAt: now },
       { where: { userId: user.id, revokedAt: null }, transaction }
     );
-    // Two-step sign-in stays on; every browser asks for it again (twoFactorRecovery.js).
+    const twoFactorReset = confirmsEmail && (await dropSecondStep(user.id, transaction));
+    // Two-step sign-in of a confirmed account stays on; every browser asks for it again (twoFactorRecovery.js).
     await db.TrustedDevice.destroy({ where: { userId: user.id }, transaction });
     // A sign-in that passed the old password and waits for its code ends here, and the
     // account's wrong second-step codes stop counting, once a day.
@@ -747,7 +759,7 @@ async function resetPassword(rawToken, newPassword, req) {
       action: 'user.password_reset',
       entityType: 'User',
       entityId: user.id,
-      metadata: { emailConfirmed: confirmsEmail, sessionsRevoked },
+      metadata: { emailConfirmed: confirmsEmail, sessionsRevoked, ...(twoFactorReset ? { twoFactorReset } : {}) },
       req,
       transaction,
     });
@@ -803,8 +815,8 @@ async function confirmVerificationCode(user, code, req) {
 // --- Confirming a signed-in account's email --------------------------------
 // An account signed in before confirming its email (sign-up codes off, or an
 // older account) confirms it with the same codes, limits included, from the
-// dashboard's banner. Confirmed by email or by phone counts, as everywhere
-// (signupPolicy.isVerified).
+// dashboard's banner. One confirmed by its phone alone can confirm its email
+// here too: joining somebody's store by invitation needs the email itself.
 
 function alreadyConfirmed() {
   return new ConflictError('This account is already confirmed.', 'ALREADY_VERIFIED');
@@ -812,7 +824,7 @@ function alreadyConfirmed() {
 
 /** POST /auth/me/email/send-code */
 async function sendAccountCode(user, { locale } = {}, req) {
-  if (signupPolicy.isVerified(user)) throw alreadyConfirmed();
+  if (user.emailVerifiedAt) throw alreadyConfirmed();
   if (!verificationCodes.emailReady()) {
     throw new AppError('EMAIL_UNAVAILABLE', 'Codes cannot be sent by email right now. Try again later.', 503);
   }
@@ -822,7 +834,7 @@ async function sendAccountCode(user, { locale } = {}, req) {
 
 /** POST /auth/me/email/confirm — no new tokens: the session goes on as it is. */
 async function confirmAccountCode(user, code, req) {
-  if (signupPolicy.isVerified(user)) throw alreadyConfirmed();
+  if (user.emailVerifiedAt) throw alreadyConfirmed();
   const { channel } = await verificationCodes.confirmCode(user, code, { req });
   await markConfirmed(user, channel, {}, req);
   return { user: user.toSafeJSON(), confirmed: true };
@@ -864,15 +876,24 @@ async function confirmPhoneVerification(user, phone, code, req) {
 
 // --- Password reset by SMS ------------------------------------------------
 
+/**
+ * The account a phone opens: one that confirmed it, the latest when several
+ * did. A number only typed into an account opens nothing.
+ */
+async function holderOfPhone(phone) {
+  const normalized = normalizePhone(phone);
+  return normalized
+    ? db.User.findOne({ where: { phone: normalized, phoneVerifiedAt: { [Op.ne]: null } }, order: [['phoneVerifiedAt', 'DESC']] })
+    : null;
+}
+
 async function requestPasswordResetSms(phone) {
   // Before the lookup, so this answer too is the same for every phone.
   if (!verificationCodes.smsReady()) {
     throw new AppError('SMS_UNAVAILABLE', 'Codes cannot be sent by SMS right now. Try again later.', 503);
   }
-  const normalized = normalizePhone(phone);
-  const user = normalized ? await db.User.findOne({ where: { phone: normalized } }) : null;
   // Enumeration-safe: same response whether or not a verified phone matches.
-  if (user && user.phoneVerifiedAt) {
+  if (await holderOfPhone(phone)) {
     await otpService.generateAndSendOtp(phone, 'password_reset');
   }
   return { success: true };
@@ -880,8 +901,8 @@ async function requestPasswordResetSms(phone) {
 
 async function resetPasswordSms(phone, code, newPassword) {
   await otpService.verifyOtp(phone, 'password_reset', code);
-  const normalized = normalizePhone(phone);
-  const user = await db.User.findOne({ where: { phone: normalized } });
+  // A code sent before the phone stopped being the account's (loginWithGoogle) opens nothing.
+  const user = await holderOfPhone(phone);
   if (!user) throw new AppError('INVALID_CODE', 'That code is not valid', 422);
 
   await user.update({ passwordHash: await hashPassword(newPassword) });

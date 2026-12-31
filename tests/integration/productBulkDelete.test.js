@@ -145,6 +145,26 @@ describe('POST /catalog/products/bulk-delete — ticked products', () => {
     expect(res.body.skipped).toEqual([{ id: archived.id, name: archived.name, reason: 'already_archived' }]);
   });
 
+  it('permanent: a product that is not archived is left on the store, with the reason', async () => {
+    const { workspace, H } = await freshWorkspace();
+    const [live] = await insertProducts(workspace.id, 1, { name: 'Live', status: 'active' });
+    const [draft] = await insertProducts(workspace.id, 1, { name: 'Draft' });
+    const [old] = await insertProducts(workspace.id, 1, { name: 'Old', status: 'archived' });
+
+    const res = await bulkDelete(H, workspace.id, { mode: 'permanent', productIds: [live.id, draft.id, old.id] });
+    expect(res.status).toBe(200);
+    expect(res.body.deleted).toBe(1);
+    expect(res.body.skipped).toHaveLength(2);
+    expect(res.body.skipped).toEqual(
+      expect.arrayContaining([
+        { id: live.id, name: live.name, reason: 'not_archived' },
+        { id: draft.id, name: draft.name, reason: 'not_archived' },
+      ])
+    );
+    expect((await db.Product.findByPk(live.id)).status).toBe('active');
+    expect(await db.Product.findByPk(old.id)).toBeNull();
+  });
+
   it('permanent: deletes what the single delete would, skips orders and funnels with the reason', async () => {
     const { auth, workspace, H } = await freshWorkspace();
     const plain = await createProductWithVariant(auth.accessToken, workspace.id);
@@ -152,6 +172,7 @@ describe('POST /catalog/products/bulk-delete — ticked products', () => {
     const funnelled = await createProductWithVariant(auth.accessToken, workspace.id);
     await placeOrder(H, workspace.id, ordered.variant.id);
     const funnel = await sellInFunnel(H, workspace.id, funnelled.product.id, funnelled.variant.id);
+    await db.Product.update({ status: 'archived' }, { where: { workspaceId: workspace.id } });
 
     const res = await bulkDelete(H, workspace.id, {
       mode: 'permanent',
@@ -171,14 +192,14 @@ describe('POST /catalog/products/bulk-delete — ticked products', () => {
     expect(await db.ProductVariant.findByPk(plain.variant.id)).toBeNull();
     expect(await db.AuditLog.count({ where: { action: 'product.delete_permanent', entityId: plain.product.id } })).toBe(1);
     // The refused ones are untouched: their savepoints were rolled back, not the chunk.
-    expect((await db.Product.findByPk(ordered.product.id)).status).toBe(ordered.product.status);
+    expect((await db.Product.findByPk(ordered.product.id)).status).toBe('archived');
     expect(await db.ProductVariant.findByPk(funnelled.variant.id)).not.toBeNull();
   });
 
   it("another store's product, or one that is gone, is skipped as not_found and left alone", async () => {
     const { workspace, H } = await freshWorkspace();
     const other = await freshWorkspace();
-    const [mine] = await insertProducts(workspace.id, 1);
+    const [mine] = await insertProducts(workspace.id, 1, { status: 'archived' });
     const [theirs] = await insertProducts(other.workspace.id, 1);
     const gone = '00000000-0000-4000-8000-000000000000';
 
@@ -198,10 +219,10 @@ describe('POST /catalog/products/bulk-delete — ticked products', () => {
 describe('POST /catalog/products/bulk-delete — every product the filters match', () => {
   it('works through the matches a chunk at a time, following nextCursor', async () => {
     const { workspace, H } = await freshWorkspace();
-    await insertProducts(workspace.id, BULK_DELETE_CHUNK + 1, { name: 'Bulk', status: 'active' });
-    const { body: counted } = await request(app).get(`${catalog(workspace.id)}/products/count`).query({ status: 'draft,active' }).set(H);
+    await insertProducts(workspace.id, BULK_DELETE_CHUNK + 1, { name: 'Bulk', status: 'archived' });
+    const { body: counted } = await request(app).get(`${catalog(workspace.id)}/products/count`).query({ status: 'archived' }).set(H);
     expect(counted.count).toBe(BULK_DELETE_CHUNK + 1);
-    const filter = { status: ['draft', 'active'], createdBefore: counted.asOf };
+    const filter = { status: ['archived'], createdBefore: counted.asOf };
 
     const first = await bulkDelete(H, workspace.id, { mode: 'permanent', filter });
     expect(first.status).toBe(200);
@@ -232,6 +253,7 @@ describe('POST /catalog/products/bulk-delete — every product the filters match
     const { auth, workspace, H } = await freshWorkspace();
     const ordered = await createProductWithVariant(auth.accessToken, workspace.id);
     await placeOrder(H, workspace.id, ordered.variant.id);
+    await db.Product.update({ status: 'archived' }, { where: { id: ordered.product.id } });
     const { body: counted } = await request(app).get(`${catalog(workspace.id)}/products/count`).set(H);
 
     const res = await bulkDelete(H, workspace.id, { mode: 'permanent', filter: { createdBefore: counted.asOf } });

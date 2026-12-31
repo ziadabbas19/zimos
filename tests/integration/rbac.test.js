@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, request, registerAndActivate, createWorkspace, createProductWithVariant } = require('../helpers/factories');
+const { app, request, registerAndActivate, createWorkspace, createProductWithVariant, addMemberWithRole } = require('../helpers/factories');
 const db = require('../../src/db/models');
 
 /**
@@ -88,5 +88,42 @@ describe('RBAC', () => {
       .send({ roleId: managerRole.id });
     expect(demoteRes.status).toBe(409);
     expect(demoteRes.body.error.code).toBe('LAST_OWNER');
+
+    const removeRes = await request(app).delete(`/api/v1/workspaces/${workspace.id}/members/${ownerMembership.id}`).set('Authorization', `Bearer ${owner.accessToken}`);
+    expect(removeRes.status).toBe(409);
+    expect(removeRes.body.error.code).toBe('LAST_OWNER');
+  });
+
+  it('an Owner invite nobody accepted can be changed and cancelled by the only Owner', async () => {
+    const owner = await registerAndActivate();
+    const workspace = await createWorkspace(owner.accessToken, 'Wrong Address');
+    const roles = Object.fromEntries((await db.Role.findAll({ where: { workspaceId: workspace.id } })).map((r) => [r.key, r.id]));
+    const members = `/api/v1/workspaces/${workspace.id}/members`;
+    const call = (method, path, body) => request(app)[method](`${members}${path}`).set('Authorization', `Bearer ${owner.accessToken}`).send(body);
+    expect((await call('post', '', { email: 'wrong-address@example.com', roleId: roles.owner })).status).toBe(201);
+    const invite = await db.Membership.findOne({ where: { workspaceId: workspace.id, status: 'invited' } });
+
+    expect((await call('patch', `/${invite.id}`, { roleId: roles.editor })).status).toBe(200);
+    expect((await call('patch', `/${invite.id}`, { roleId: roles.owner })).status).toBe(200);
+    expect((await call('delete', `/${invite.id}`)).status).toBe(200);
+    expect(await db.Membership.count({ where: { workspaceId: workspace.id } })).toBe(1);
+  });
+
+  it('two Owners who remove each other at the same moment leave one', async () => {
+    const first = await registerAndActivate();
+    const workspace = await createWorkspace(first.accessToken, 'Two Owners');
+    const second = await addMemberWithRole(first.accessToken, workspace.id, 'owner');
+    const idOf = async (userId) => (await db.Membership.findOne({ where: { workspaceId: workspace.id, userId } })).id;
+    const [firstId, secondId] = [await idOf(first.userId), await idOf(second.userId)];
+
+    // The second Owner's removal of the first is written and not finished when the first one's request comes in.
+    const transaction = await db.sequelize.transaction();
+    await db.Membership.destroy({ where: { id: firstId }, transaction });
+    const removal = request(app).delete(`/api/v1/workspaces/${workspace.id}/members/${secondId}`).set('Authorization', `Bearer ${first.accessToken}`).then((res) => res.status);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    await transaction.commit();
+
+    expect(await removal).toBe(403);
+    expect(await db.Membership.count({ where: { workspaceId: workspace.id, status: 'active' } })).toBe(1);
   });
 });
